@@ -215,7 +215,7 @@ else
   kept=$(jq -c '.probe // null' "${record:-/dev/null}" 2>/dev/null || true)
 fi
 started=$(jq -r '.startedAt // empty | floor' "$sessions/$pid.json" 2>/dev/null || true)
-peer=null peer_queue=null
+peer=null
 claude_report_since=""
 previous_claude=null
 if [ "$provider" = codex ] || [ "$provider" = agy ]; then
@@ -237,7 +237,6 @@ if [ -n "$record" ] && { [ "$(jq -r '.sessionId // empty' "$record")" = "$sid" ]
 fi
 if [ -n "$same_holder" ] && { [ -n "$rebind" ] || caller_matches_claim "$record"; }; then
   peer=$(jq -c '.peerMessage // null' "$record")
-  peer_queue=$(jq -c '.peerQueue // null' "$record")
 fi
 # The same holder keeps its claim's id through a re-claim, a rebind and a resume; any other session gets a new one.
 claim_id=""
@@ -266,7 +265,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg claude_report_since "$claude_report_since" --argjson previous_claude "$previous_claude" \
   --arg agy_pane "$agy_pane" --arg agy_socket "$agy_socket" --arg agy_dir "$agy_dir" --arg agy_pid "$agy_pid" --arg agy_start "$agy_start" \
   --arg agy_home "$agy_home" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
-  --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson peer "$peer" --argjson peer_queue "$peer_queue" --arg claim_id "$claim_id" \
+  --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
   '{root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
     sessionId: $sid, claimId: $claim_id, claimedAt: $at}
    + (if $provider == "codex" then {codexHome: $codex_home, dir: $codex_dir, name: $name, claudeReportSince: $claude_report_since,
@@ -276,8 +275,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
                                     claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
       else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)} end)
    + (if $probe == null then {} else {probe: $probe} end)
-   + (if $peer == null then {} else {peerMessage: $peer} end)
-   + (if $peer_queue == null then {} else {peerQueue: $peer_queue} end)' > "$state.tmp"
+   + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"
 mv "$state.tmp" "$state"
 logged=""
 if [ -n "$displaced" ]; then

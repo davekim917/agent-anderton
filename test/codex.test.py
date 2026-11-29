@@ -834,12 +834,6 @@ class WorkerTest(unittest.TestCase):
         self.client.items["follow-up"][-1] = message("RESULT: retry check added in the second PR")
         self.assertEqual((0, []), self.inbound())
 
-    def test_a_thread_that_holds_an_anderton_role_makes_no_report(self):
-        self.reported_launch()
-        self.typed_turn("follow-up", "Also add the retry check.", 1795000000250)
-        self.client.items["follow-up"][-1] = message("RESULT: retry check added in the second PR")
-        self.assertEqual(4, self.inbound("--holds-role")[0])
-
     def test_a_question_block_or_answer_after_a_typed_turn_leaves_it_held(self):
         for kind in ("QUESTION", "ANSWER", "BLOCKED"):
             with self.subTest(kind=kind):

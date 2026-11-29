@@ -59,7 +59,8 @@ refuses a second.
   tab. It runs the repo's full merge gate exactly as the repository's Anderton does: a
   fresh independent review against stated criteria, a delta review on each fix round, never
   approving its own work over a changes-requested verdict, then the gate's receipt and the
-  merge. Deploys alone go to the repository's Anderton, as `DEPLOY:` and what ships.
+  merge. Its deploy requests go to the repository's Anderton, as `DEPLOY:` and what ships;
+  that is the one step of its own work it hands over.
 - **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
 **Message another Anderton only about something you both touch.** Everything else stays in
@@ -85,9 +86,12 @@ your judgment.
 Send with `scripts/role-message.sh --to <name or scope> '<message>'`. It reaches any live
 Anderton on this machine, in any repository, project or workgroup, whatever runtime either
 of you runs; `--root <path>` narrows the address to one repository, and with no `--to` it
-goes to the repository's Anderton of `--root`, or of your own repository. The recipient's
-watch delivers it when that Anderton is idle, and a second message waits behind the first.
-Between two Claude sessions, SendMessage to the other's name works too.
+goes to the repository's Anderton of `--root`, or of your own repository. A name or scope is
+looked up in your own repository first. The message goes into the role's mailbox, and the
+recipient's watch delivers it, oldest first, when that Anderton is idle. It is addressed to the
+role, not the session: if another session takes the role over before delivery, that session
+receives it, as the role's holder. Between two Claude sessions, SendMessage to the other's name
+works too.
 
 ## 2. The four jobs
 

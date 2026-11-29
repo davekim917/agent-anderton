@@ -112,7 +112,6 @@ conversation_gate() {
     *) check=("$anderton_scripts/claude-worker.py" inbound-since-report "$record" --home "$home") ;;
   esac
   if [ -n "$reviewed" ]; then check+=(--reviewed-through "$reviewed"); fi
-  if worker_holds_role "$record"; then check+=(--holds-role); fi
   errors=$(mktemp "$hold_file.err.XXXXXX")
   found=$("${check[@]}" 2>"$errors") || status=$?
   error=$(head -c 400 "$errors")

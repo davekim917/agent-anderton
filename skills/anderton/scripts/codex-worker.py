@@ -516,10 +516,9 @@ def record_sent_direction(worker, client_id):
     ledger["ids"] = [*ledger["ids"], client_id][-DIRECTION_LEDGER_SIZE:]
 
 
-def inbound_since_report(client, worker, through_ms=None, holds_role=False):
+def inbound_since_report(client, worker, through_ms=None):
     """The user messages in the worker's thread since its last RESULT: that its Anderton did not send, oldest first:
-    a completed turn whose final message is a RESULT: ends the scan; a question, a block or an answer does not, nor
-    any reply from a thread that holds an Anderton role, whose RESULT: is one Anderton's message to another. The Anderton's are its launch brief and the
+    a completed turn whose final message is a RESULT: ends the scan; a question, a block or an answer does not. The Anderton's are its launch brief and the
     directions worker.sh recorded sending, known by their client ids. Only on a record from before that ledger, whose
     finished directions left no id behind, does the text worker.sh adds mark a direction."""
     if not worker.get("id"):
@@ -535,8 +534,7 @@ def inbound_since_report(client, worker, through_ms=None, holds_role=False):
     first = first[0]["id"] if first else None
     held = []
     for turn in client.pages("thread/turns/list", threadId=thread, sortDirection="desc", limit=20, itemsView="notLoaded"):
-        if not holds_role and turn["status"] == "completed" and \
-                (final_report(client, thread, turn["id"]) or "").startswith("RESULT:"):
+        if turn["status"] == "completed" and (final_report(client, thread, turn["id"]) or "").startswith("RESULT:"):
             break
         # An item without a time of its own may have arrived any time until its turn ended.
         turn_end = (turn.get("completedAt") or 0) * 1000 or int(time.time() * 1000)
@@ -752,7 +750,6 @@ def main():
     inbound = commands.add_parser("inbound-since-report")
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--reviewed-through")
-    inbound.add_argument("--holds-role", action="store_true")
     for command in ("state", "inactive", "output", "message"):
         action = commands.add_parser(command)
         action.add_argument("record", type=Path)
@@ -852,7 +849,7 @@ def main():
             through = int(datetime.datetime.fromisoformat(args.reviewed_through.replace("Z", "+00:00")).timestamp() * 1000)
         worker = json.loads(args.record.read_text())
         with Codex(Path(worker["codexHome"])) as client:
-            held = inbound_since_report(client, worker, through, args.holds_role)
+            held = inbound_since_report(client, worker, through)
         print(json.dumps({"messages": held}))
         return 4 if held else 0
     elif args.command == "resume-on":

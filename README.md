@@ -467,8 +467,8 @@ Yes, one per project or workgroup. Open an Anderton for each thing you're workin
 - **A project's Anderton** owns its project's work and your calls on it. It reviews and merges that work
   itself, through the repo's full merge gate, exactly as the repository's Anderton would: a fresh
   independent review against stated criteria, a delta review on each fix round, never approving its own
-  work over a changes-requested verdict. Only deploys go to the repository's Anderton, as `DEPLOY:`,
-  since two sessions that both ship is the problem this exists to stop.
+  work over a changes-requested verdict. It sends its deploy requests to the repository's Anderton, as
+  `DEPLOY:`, since two sessions that both ship is the problem this exists to stop.
 - **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
 Andertons message each other only about something they both touch. A project's or workgroup's Anderton
@@ -484,12 +484,22 @@ script checks whether a message is warranted.
 
 `role-message.sh --to <name or scope> '<message>'` reaches any live Anderton on the machine, in any
 repository, project or workgroup, whatever runtime either end runs (`--root <path>` narrows it to one
-repository; with no `--to` it goes to the repository's Anderton). The recipient's watch delivers it when
-that Anderton is idle, and messages to one recipient queue in order. A name or scope is looked up in your own
-repository first. It refuses only a sender that holds no role, a blank message, a kind with nothing after it,
-a word-for-word repeat within `ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), a claim that is
-gone, and an address that matches no live Anderton or more than one, listing the live ones. Two Claude
-Andertons can also use `SendMessage`.
+repository; with no `--to` it goes to the repository's Anderton). A name or scope is looked up in your own
+repository first, and on the whole machine when no live Anderton there matches. Each message is its own file
+in the role's mailbox, `~/.claude/anderton/mailbox/<claim file name>/`, written whole and then renamed into
+place, so senders need no lock and never overwrite each other. The recipient's watch delivers the oldest first
+when that Anderton is idle and deletes it only on the delivery's receipt; a busy lock only delays it. A claim's
+re-claim, rebind, `/clear` or take-over never touches the mailbox, and a message is addressed to the role, so
+a session that takes the role over receives what its predecessor had not. It refuses only a sender that holds
+no role, a blank message, a kind with nothing after it, a word-for-word repeat to the same holder within
+`ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), a claim that is gone, and an address that
+matches no live Anderton or more than one, listing the live ones. Two Claude Andertons can also use
+`SendMessage`.
+
+While a recipient still runs an earlier version, the sender also fills the claim's `peerMessage` when it is
+empty, so the older watch delivers that message; the rest wait in the mailbox for the update, and can arrive
+after a later one. Once updated, a Claude Anderton's watch reads the earlier delivery's receipt and does not
+repeat it; a Codex or agy Anderton's has no receipt to read, so it can repeat that one message.
 
 <details>
 <summary><b>How it works</b></summary>
@@ -614,9 +624,9 @@ cannot read or compare with its base is kept too. Gitignored files don't count a
 Before it closes anything, `retire.sh` reads the worker's conversation since its last completion report (`RESULT:`) to
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a
 final reply that is one; for a Codex worker, a completed turn whose final message is one. A question, a block, an
-answer or any other send never clears a hold, from anyone: a worker that just asked is not done. Nor does any
-`RESULT:` from a worker session that an Anderton claim, live or not, names: that session is an Anderton, and its
-`RESULT:` is one Anderton's message to another. A message after it
+answer or any other send never clears a hold, from anyone: a worker that just asked is not done. Nor does a
+`RESULT:` the session sent while it held an Anderton role: `report-gate.sh` records each such send when it is
+made (`reports/role-sends/<session>/<tool id>`), so what the session holds at retirement does not change it. A message after it
 from anyone but that Anderton (typed in the worker's tab, a voice relay, another session, a Codex TUI turn)
 holds the retirement: it exits 4, lists each message's time and first line, and writes `<name>.held` beside the
 record, which `waiting.sh` (and so the watch) lists until the worker is retired. The Anderton's own messages are

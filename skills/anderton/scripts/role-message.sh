@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Queues a message for another live Anderton on this host, of any provider, in any repository: by its name or scope
 # (--to), by scope (--project), or the repository Anderton of --root or of the caller's own repository. The recipient's
-# watch delivers it: into a Codex thread's queue, an agy pane, or a Claude session's Stop hook. Messages to one recipient
-# wait in order behind the one being delivered.
+# watch delivers it, oldest first, from the role's mailbox (mailbox_dir): into a Codex thread's queue, an agy pane, or a
+# Claude session's Stop hook. A message is addressed to the role, so a successor holder receives what its predecessor
+# had not yet been given.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
@@ -88,9 +89,10 @@ resolve() {
 $(matches "${1:-}")
 EOF
 }
-# A name or scope is looked up in --root, else in the caller's own repository first and on the whole machine after.
+# A name or scope is looked up in --root, else in the caller's own repository first and, when no live Anderton there
+# matches, on the whole machine.
 resolve "${target_root:-$root}"
-if [ -z "$target_root" ] && [ "$found" -eq 0 ] && [ "$gone" -eq 0 ]; then resolve; fi
+if [ -z "$target_root" ] && [ -n "$to$scope" ] && [ "$found" -eq 0 ]; then resolve; fi
 if [ "$found" -ne 1 ]; then
   if [ "$found" -eq 0 ] && [ "$gone" -gt 0 ]; then
     echo "The destination Anderton no longer holds this role." >&2
@@ -108,31 +110,45 @@ if [ "$found" -ne 1 ]; then
 fi
 
 troot=$(jq -r '.root // empty' "$target")
-take_repository_lock "${troot:-$root}"
-if [ ! -f "$target" ] || [ "$(claim_state "$target")" = gone ]; then
-  echo "The destination Anderton no longer holds this role." >&2
-  exit 1
-fi
+troot=${troot:-${target_root:-$root}}
 tname=$(claim_name "$target")
-# Two answers can be the same short word to different questions; anything else sent twice in the window says nothing new.
-# The repository's Anderton is held nowhere.
+tsid=$(jq -r '.sessionId // empty' "$target")
+# Two answers can be the same short word to different questions; anything else sent twice in the window to the same
+# holder says nothing new. The repository's Anderton is held nowhere.
 window=${ANDERTON_REPEAT_WINDOW:-1800}
 case $window in '' | *[!0-9]*) window=1800 ;; esac
 mkdir -p "$holders/reports"
 hash=$(printf '%s' "$body" | cksum | tr -s ' ' '-')
-state="$holders/reports/$(printf 'role-message\n%s\n%s' "$source" "$target" | cksum | cut -d' ' -f1)"
-if [ "$kind" != ANSWER ] && [ "$(jq -r '.scope // empty' "$source")" != "" ] && [ -f "$state" ] && read -r at sum < "$state" && [ "$sum" = "$hash" ] &&
-  [ $(($(date +%s) - at)) -lt "$window" ]; then
+state="$holders/reports/$(printf 'role-message\n%s\n%s' "$source" "${tsid:-$target}" | cksum | cut -d' ' -f1)"
+if [ "$kind" != ANSWER ] && [ "$(jq -r '.scope // empty' "$source")" != "" ] && [ -f "$state" ] &&
+  read -r at sum < "$state" && [ "$sum" = "$hash" ] && [ $(($(date +%s) - at)) -lt "$window" ]; then
   echo "Not queued: it repeats, word for word, your last message to \"$tname\". Send again only when something changed, and say what." >&2
   exit 1
 fi
-token=$(python3 -c 'import uuid; print(uuid.uuid4())')
-updated=$(mktemp "$target.XXXXXX")
-jq --arg id "$token" --arg from "$(claim_name "$source")" --arg scope "$(jq -r '.scope // empty' "$source")" \
-  --arg root "$(jq -r '.root // empty' "$source")" --arg body "$body" "$peer_promote"'
-  | {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body} as $m
-  | if .peerMessage == null then .peerMessage = $m else .peerQueue = ((.peerQueue // []) + [$m]) end' "$target" > "$updated" &&
-  mv -f "$updated" "$target"
+mailbox=$(mailbox_dir "$target")
+mkdir -p "$mailbox"
+read -r ns token <<EOF
+$(python3 -c 'import time, uuid; print("%019d" % time.time_ns(), uuid.uuid4())')
+EOF
+message=$(jq -nc --arg id "$token" --arg from "$(claim_name "$source")" --arg scope "$(jq -r '.scope // empty' "$source")" \
+  --arg root "$(jq -r '.root // empty' "$source")" --arg body "$body" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+  {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body, sentAt: $at}')
+staged=$(mktemp "$mailbox/.incoming.XXXXXX")
+printf '%s\n' "$message" > "$staged"
+mv -f "$staged" "$mailbox/$ns-$token.json"
 printf '%s %s\n' "$(date +%s)" "$hash" >| "$state"
-ahead=$(jq '[.peerMessage // empty] + (.peerQueue // []) | length - 1' "$target")
-echo "Queued peer message $token for Anderton $tname ($(jq -r '.scope // "repository"' "$target") in $(jq -r '.root // empty' "$target")), $ahead ahead of it. Its watch delivers it when $tname is idle."
+# An earlier version's watch reads only the claim's peerMessage. While that is empty it carries this message too; the
+# mailbox file is what counts, so a lock this cannot take changes nothing.
+if jq -e '.peerMessage == null' "$target" >/dev/null 2>&1; then
+  (
+    take_repository_lock "$troot"
+    jq -e '.peerMessage == null' "$target" >/dev/null 2>&1 || exit 0
+    updated=$(mktemp "$target.XXXXXX")
+    jq --argjson m "$message" '.peerMessage = ($m | {id, from, text})' "$target" > "$updated" && mv -f "$updated" "$target"
+  ) 2>/dev/null || true
+fi
+ahead=0
+for f in "$mailbox"/[0-9]*.json; do
+  if [ -f "$f" ] && [ "$f" != "$mailbox/$ns-$token.json" ]; then ahead=$((ahead + 1)); fi
+done
+echo "Queued peer message $token for Anderton $tname ($(jq -r '.scope // "repository"' "$target") in $troot), $ahead ahead of it. Its watch delivers it when $tname is idle."

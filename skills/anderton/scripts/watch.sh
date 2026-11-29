@@ -242,6 +242,7 @@ agy_deliver() {
 }
 
 key=$(basename "$record" .json)
+mailbox=$(mailbox_dir "$record")
 watcher="$holders/$key.watch"
 parent_pid=$PPID
 [ "$runtime" = claude ] || parent_pid=0
@@ -457,13 +458,13 @@ probe_last() {
 message() {
   local from where
   if [ -n "$peer" ]; then
-    from=$(jq -r '.peerMessage.from // empty' "$record")
-    where=$(jq -r '.peerMessage | if .fromRoot == null then "" else " (\(.fromScope // "repository") in \(.fromRoot))" end' "$record")
+    from=$(jq -r '.from // empty' "$peer_file")
+    where=$(jq -r 'if .fromRoot == null then "" else " (\(.fromScope // "repository") in \(.fromRoot))" end' "$peer_file")
     printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$peer" "$from" "$where" \
-      "$(jq -r '.peerMessage.text // empty' "$record")"
+      "$(jq -r '.text // empty' "$peer_file")"
     if [ -n "$where" ]; then
       printf "\nTo reply: %q%s --root %q '<message>'\n" "$scripts/role-message.sh" \
-        "$(jq -r '.peerMessage.fromScope // empty | " --project \(@sh)"' "$record")" "$(jq -r '.peerMessage.fromRoot' "$record")"
+        "$(jq -r '.fromScope // empty | " --project \(@sh)"' "$peer_file")" "$(jq -r '.fromRoot' "$peer_file")"
     fi
   fi
   if [ -n "$new" ]; then
@@ -480,40 +481,85 @@ message() {
   fi
 }
 
-clear_peer() {
-  local expected=$1 updated
-  jq -e --arg id "$expected" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || return 0
-  updated=$(mktemp "$record.XXXXXX") || return 1
-  jq "del(.peerMessage) | $peer_promote" "$record" > "$updated" && mv -f "$updated" "$record"
+# The message being delivered, in peer and peer_file: the oldest in the role's mailbox. One an earlier version's sender
+# left only in the claim's peerMessage moves into the mailbox first, ahead of the rest, unless its delivery is done and
+# only that copy is left to clear.
+next_peer() {
+  local slot f found=""
+  peer="" peer_file=""
+  slot=$(jq -r '.peerMessage.id // empty' "$record" 2>/dev/null)
+  case $slot in *[!A-Za-z0-9-]*) slot="" ;; esac
+  for f in "$mailbox"/.delivered-*; do
+    if [ -e "$f" ] && [ "${f##*/.delivered-}" != "$slot" ]; then rm -f "$f"; fi
+  done
+  # A delivery that is done, but whose claim copy a busy lock kept there, gets that copy cleared now.
+  if [ -n "$slot" ] && [ -e "$mailbox/.delivered-$slot" ]; then
+    (take_repository_lock "$(project_root "$cwd")" && clear_slot "$slot") 2>/dev/null || true
+    jq -e --arg id "$slot" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || rm -f "$mailbox/.delivered-$slot"
+  elif [ -n "$slot" ]; then
+    for f in "$mailbox"/[0-9]*-"$slot".json; do
+      if [ -f "$f" ]; then found=1; fi
+    done
+    if [ -z "$found" ] && mkdir -p "$mailbox" && jq -c '.peerMessage' "$record" > "$mailbox/.incoming-$slot" 2>/dev/null; then
+      mv -f "$mailbox/.incoming-$slot" "$mailbox/0000000000000000000-$slot.json"
+    fi
+  fi
+  peer_file=$(mailbox_head "$mailbox")
+  [ -n "$peer_file" ] || return 0
+  peer=$(jq -r '.id // empty' "$peer_file" 2>/dev/null)
+  case $peer in
+    '' | *[!A-Za-z0-9-]*)
+      # Unreadable, it would hold every message behind it; it is kept aside, not deleted.
+      mv -f "$peer_file" "$mailbox/.unreadable-${peer_file##*/}"
+      peer="" peer_file=""
+      ;;
+  esac
 }
 
-# A head an earlier version's watch cleared without moving the next message up.
-promote_peer() {
+# finish_peer <id> [locked]: its delivery is done. The file goes only now; the claim's copy is cleared under the
+# repository lock, which a caller holding it says, and when the lock cannot be had the next pass tries again.
+finish_peer() {
+  local f
+  for f in "$mailbox"/[0-9]*-"$1".json; do
+    if [ -f "$f" ]; then mv -f "$f" "$mailbox/.delivered-$1"; fi
+  done
+  rm -f "$mailbox/.attempt-$1"
+  if jq -e --arg id "$1" '.peerMessage.id == $id' "$record" >/dev/null 2>&1; then
+    if [ -n "${2:-}" ]; then
+      clear_slot "$1"
+    else
+      (take_repository_lock "$(project_root "$cwd")" && clear_slot "$1") 2>/dev/null || true
+    fi
+  fi
+  jq -e --arg id "$1" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || rm -f "$mailbox/.delivered-$1"
+}
+
+clear_slot() {
   local updated
-  jq -e '.peerMessage == null and (.peerQueue // []) != []' "$record" >/dev/null 2>&1 || return 0
+  jq -e --arg id "$1" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || return 0
   updated=$(mktemp "$record.XXXXXX") || return 1
-  jq "$peer_promote" "$record" > "$updated" && mv -f "$updated" "$record"
+  jq 'del(.peerMessage)' "$record" > "$updated" && mv -f "$updated" "$record"
 }
 
+# True when the head is to be delivered now. Its receipt in the transcript finishes it, whoever delivered it, an earlier
+# version's watch included; one sent a minute ago with no receipt is sent again.
 claude_peer_ready() {
   local attempt status=0
   case $claude_transcript in "$home"/projects/*/"$sid.jsonl") ;; *) return 1 ;; esac
   [ -r "$claude_transcript" ] || return 1
-  attempt=$(jq -r '.peerMessage.attemptedAt // 0' "$record") || return 1
-  [ "$attempt" != 0 ] || return 0
+  attempt=$(cat "$mailbox/.attempt-$peer" 2>/dev/null)
+  case $attempt in '' | *[!0-9]*) attempt=0 ;; esac
   "$scripts/claude-worker.py" peer-received "$claude_transcript" "$sid" "$peer" || status=$?
   if [ "$status" = 0 ]; then
-    (take_repository_lock "$(project_root "$cwd")"; still_holds_role && clear_peer "$peer")
+    finish_peer "$peer"
     return 1
   fi
+  [ "$attempt" != 0 ] || return 0
   [ "$status" = 3 ] && [ "$(( $(date +%s) - attempt ))" -ge 60 ]
 }
 
 mark_peer_attempt() {
-  local updated
-  updated=$(mktemp "$record.XXXXXX") || return 1
-  jq --argjson now "$(date +%s)" '.peerMessage.attemptedAt = $now' "$record" > "$updated" &&
-    mv -f "$updated" "$record"
+  date +%s > "$mailbox/.attempt-$peer"
 }
 
 commit_blocked() {
@@ -543,7 +589,7 @@ deliver_pending() {
   (
     take_repository_lock "$(project_root "$cwd")"
     still_holds_role && "$scripts/codex-worker.py" notice "$record" "$pending" || exit 1
-    if [ -s "$pending/peer" ]; then clear_peer "$(cat "$pending/peer")"; fi
+    if [ -s "$pending/peer" ]; then finish_peer "$(cat "$pending/peer")" locked; fi
   ) || return 1
   new=$(cat "$pending/blocked")
   commit_blocked || return 1
@@ -622,10 +668,7 @@ while still_holds_role; do
   fi
   now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
-  if jq -e '.peerMessage == null and (.peerQueue // []) != []' "$record" >/dev/null 2>&1; then
-    (take_repository_lock "$(project_root "$cwd")"; still_holds_role && promote_peer) || true
-  fi
-  peer=$(jq -r '.peerMessage.id // empty' "$record" 2>/dev/null)
+  next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
   probe_news="" probe_alert="" probe_run=""
   # A reporting probe ends this watch. Give the least recently run probe the first chance to wake it. A session already
@@ -675,7 +718,7 @@ while still_holds_role; do
       # Delivered only to the claim this watch serves, into the pane it read with that claim, checked and prompted under
       # the repository lock; the block and probe bookmarks advance under the same lock, once the prompt has gone.
       if (take_repository_lock "$(project_root "$cwd")" 75 && still_holds_role && agy_deliver "$(message)" &&
-        { [ -z "$peer" ] || clear_peer "$peer" || true; } && rm -f "$blocked_backlog" && commit_blocked && commit_probe); then
+        { [ -z "$peer" ] || finish_peer "$peer" locked || true; } && rm -f "$blocked_backlog" && commit_blocked && commit_probe); then
         probe_run=""
       else
         # A busy or unreadable pane takes nothing: the blocks wait in the backlog, and the probe runs again later.
@@ -685,16 +728,12 @@ while still_holds_role; do
         probe_run=""
       fi
     else
+      # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
       if [ -n "$peer" ]; then
-        (
-          take_repository_lock "$(project_root "$cwd")"
-          still_holds_role && [ "$(jq -r '.peerMessage.id // empty' "$record")" = "$peer" ] || exit 1
-          mark_peer_attempt || exit 1
-          message >&2
-        ) || exit 0
-      else
-        message >&2
+        still_holds_role || exit 0
+        mark_peer_attempt
       fi
+      message >&2
       commit_blocked
       commit_probe
       exit 2

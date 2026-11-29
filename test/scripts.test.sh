@@ -918,8 +918,8 @@ check "a delivered send to the Anderton that opens with no kind is no report, so
   eval '[ "$status" -eq 4 ] && contains "the user: Hold the merge until I check the export."'
 hc_retire hc-peer --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# An Anderton's RESULT: is never a worker's report: not one it sends a worker, nor one a worker session that holds an
-# Anderton role sends another Anderton.
+# An Anderton's RESULT: is never a worker's report: not one it sends a worker, nor one a worker session sends while it
+# holds an Anderton role, which report-gate.sh records with the send; one sent holding none stays a report.
 hc_spawn hc-peer-result
 hc_report
 hc_add '{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"uds:/run/user/1000/cc-socks/1.sock","verifiedPeerPid":"1","name":"other-anderton","body":"RESULT: the host fix is deployed."},"message":{"role":"user","content":"Another Claude session sent a message:"}}'
@@ -930,15 +930,28 @@ hc_retire hc-peer-result --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 hc_spawn hc-role
 hc_report
 hc_typed "Keep the old export path until Friday."
-jq -nc --arg sid "$hc_sid" --arg root "$work/hc-role-root" '{root: $root, scope: "fixture-ops", provider: "claude", sessionId: $sid}' \
-  > "$CLAUDE_CONFIG_DIR/anderton/hc-role-claim.json"
-hc_report
+spawn; p_hr=$pid; hr_at="$(date +%s)000"; session "$p_hr" "$hc_sid" "$work/wt-hc-role" hc-role "$hr_at"
+hr_claim="$CLAUDE_CONFIG_DIR/anderton/hc-role-claim.json"
+jq -nc --arg sid "$hc_sid" --arg root "$alpha" --argjson pid "$p_hr" --argjson at "$hr_at" \
+  '{root: $root, scope: "fixture-ops", provider: "claude", sessionId: $sid, pid: $pid, startedAt: $at}' > "$hr_claim"
+send "$hc_sid" "$work/wt-hc-role" lead-session '"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"'
+check "report-gate records a send made while the sender holds an Anderton role" \
+  eval '[ "$status" -eq 0 ] && [ -e "$CLAUDE_CONFIG_DIR/anderton/reports/role-sends/$hc_sid/$call" ]'
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$call"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"}}]}}'
+hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"'"$call"'","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
+jq '.sessionId = "successor-session"' "$hr_claim" > "$hr_claim.tmp" && mv "$hr_claim.tmp" "$hr_claim"
 hc_retire hc-role
-check "a worker session that holds an Anderton role is still held after its RESULT: to another Anderton" \
+check "a RESULT: it sent holding a role leaves the hold, after a take-over of that role too" \
   eval '[ "$status" -eq 4 ] && contains "the user: Keep the old export path until Friday."'
-rm "$CLAUDE_CONFIG_DIR/anderton/hc-role-claim.json"
-hc_retire hc-role
-check "and once it holds none, the same RESULT: is its report again" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-role" ]'
+rm -f "$hr_claim"
+hc_retire hc-role --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+hc_spawn hc-role-late
+hc_typed "Add the retry check too."
+hc_report
+jq -nc --arg sid "$hc_sid" --arg root "$alpha" '{root: $root, scope: "fixture-ops", provider: "claude", sessionId: $sid}' > "$hr_claim"
+hc_retire hc-role-late
+check "a report it sent holding no role still counts once it claims one" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-role-late" ]'
+rm -f "$hr_claim"
 
 # Only a RESULT: says the work is done: a question, a block or an answer, from anyone, leaves the hold in place.
 for kind in QUESTION ANSWER BLOCKED; do
@@ -1679,6 +1692,7 @@ gate eeo-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_eh.sock" '"Thanks!"'
 check "to the holder's socket address" [ "$status" -eq 2 ]
 send eeo-1 "$epsilon" epsilon-host '"DIRECTION: Riley says hold off merging the cache change."'
 check "lets a person's direction through" [ "$status" -eq 0 ]
+check "and records none of its sends as an Anderton's, since it holds no role" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/reports/role-sends/eeo-1" ]
 send eeo-1 "$epsilon" epsilon-host '"QUESTION: merge the cache change today? I recommend yes."'
 check "lets a question to the holder through" [ "$status" -eq 0 ]
 check "printing nothing" [ -z "$out" ]
