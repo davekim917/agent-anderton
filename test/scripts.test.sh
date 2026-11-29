@@ -115,12 +115,15 @@ case "$1 $2" in
       { echo '{"error":{"code":"pane_not_found"}}'; exit 1; }
     # $FAKE_LOG.pane-extra.<pane> holds more of herdr's pane fields (tab_id, agent_session) as one JSON object.
     extra=$(cat "$FAKE_LOG.pane-extra.$3" 2>/dev/null || echo '{}')
+    # A <pane>.then file replaces those fields after this read, as if the pane changed between two reads.
+    if [ -f "$FAKE_LOG.pane-extra.$3.then" ]; then mv "$FAKE_LOG.pane-extra.$3.then" "$FAKE_LOG.pane-extra.$3"; fi
     jq -nc --arg p "$3" --arg t "$title" --argjson x "$extra" '{result: {pane: ({pane_id: $p, terminal_title: $t} + $x)}}'
     ;;
   "pane close")
     echo "pane $3" >> "$FAKE_LOG.closed"
     if [ -n "${FAKE_HERDR_CLOSE_FAIL:-}" ]; then exit 1; fi
     rm -f "$FAKE_LOG.agent-get.$3"
+    if [ -n "${FAKE_HERDR_CLOSE_ENDS:-}" ]; then echo '[]' > "$FAKE_AGENTS"; fi
     awk -v s="$sock" -v p="$3" '!($1 == s && $2 == p)' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.herdr-panes.tmp" 2>/dev/null || true
     mv "$FAKE_LOG.herdr-panes.tmp" "$FAKE_LOG.herdr-panes"
     ;;
@@ -1417,10 +1420,10 @@ run "$scripts/retire.sh" reuse-tab
 check "a herdr tab id now labelled for something else is not closed" no_match "w9:t9" "$FAKE_LOG.closed"
 check "and the worker is retired" [ "$status" -eq 0 ]
 
-# A tab relabelled after the Anderton's display name changed is still the worker's while its recorded pane stands in
-# it showing the worker's Claude session; a tab id showing another session, or a record without a pane, is not closed.
-renamed_tab() { # renamed_tab <name> <tab> <session herdr shows in pane w9:p5>
-  local f="$CLAUDE_CONFIG_DIR/anderton/workers/$1.json" sid
+# A tab relabelled after the Anderton's display name changed: retire.sh closes only the worker's own pane, and only
+# while herdr shows the worker's Claude session in it in the recorded tab, before and after its conversation is read.
+renamed_tab() { # renamed_tab <name> <tab> <jq: pane fields herdr shows, $t the tab, $sid the worker's session> [jq: fields after one read]
+  local f="$CLAUDE_CONFIG_DIR/anderton/workers/$1.json"
   run env "${herdr_env[@]}" FAKE_HERDR_TAB="$2" "$scripts/spawn.sh" --effort high "$1" <<'BRIEF'
 Task.
 BRIEF
@@ -1429,35 +1432,62 @@ BRIEF
     '. + {claudeSession: {id: $sid, transcript: $t}}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
   awk -v t="$2" '$2 != t' "$FAKE_LOG.tabs-open" > "$FAKE_LOG.t.tmp" && mv "$FAKE_LOG.t.tmp" "$FAKE_LOG.tabs-open"
   echo "$work/herdr.sock $2 other-anderton/$1" >> "$FAKE_LOG.tabs-open"
-  echo "$work/herdr.sock w9:p5 claude" >> "$FAKE_LOG.herdr-panes"
-  jq -nc --arg t "$2" --arg s "${3:-$sid}" '{tab_id: $t, agent_session: {value: $s}}' > "$FAKE_LOG.pane-extra.w9:p5"
+  awk '$2 != "w9:p5" && $2 != "w9:p6"' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.p.tmp" 2>/dev/null || true
+  mv "$FAKE_LOG.p.tmp" "$FAKE_LOG.herdr-panes"
+  printf '%s\n' "$work/herdr.sock w9:p5 claude" "$work/herdr.sock w9:p6 user-shell" >> "$FAKE_LOG.herdr-panes"
+  rm -f "$FAKE_LOG.pane-extra.w9:p5.then"
+  jq -nc --arg t "$2" --arg sid "$sid" "$3" > "$FAKE_LOG.pane-extra.w9:p5"
+  if [ -n "${4:-}" ]; then jq -nc --arg t "$2" --arg sid "$sid" "$4" > "$FAKE_LOG.pane-extra.w9:p5.then"; fi
   printf '[{"kind":"interactive","name":"%s","id":null,"cwd":"/","status":"busy"}]\n' "$1" > "$FAKE_AGENTS"
   : > "$FAKE_LOG.closed"
 }
-renamed_tab renamed-tab w9:t60
+kept() { # kept <name> <tab>: retire.sh refused, closing nothing, and left the worker's record, worktree and tab
+  [ "$status" -eq 1 ] && contains "Could not confirm" && [ ! -s "$FAKE_LOG.closed" ] &&
+    [ -d "$work/wt-$1" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json" ] && grep -q " $2 " "$FAKE_LOG.tabs-open"
+}
+shows='{tab_id: $t, agent_session: {value: $sid}}'
+renamed_tab renamed-tab w9:t60 "$shows"
 run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" renamed-tab
-check "a renamed herdr tab whose recorded pane shows the worker's session is closed and the worker retired" \
-  eval '[ "$status" -eq 0 ] && grep -qx "w9:t60" "$FAKE_LOG.closed" && [ ! -e "$work/wt-renamed-tab" ] &&
+check "a renamed herdr tab whose recorded pane shows the worker's session: that pane is closed and the worker retired" \
+  eval '[ "$status" -eq 0 ] && [ "$(cat "$FAKE_LOG.closed")" = "pane w9:p5" ] && [ ! -e "$work/wt-renamed-tab" ] &&
     [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/renamed-tab.json" ]'
-renamed_tab reused-renamed-tab w9:t61 someone-elses-session
+check "leaving the tab and the user's other pane in it open" \
+  eval 'grep -q " w9:t60 " "$FAKE_LOG.tabs-open" && grep -q " w9:p6 " "$FAKE_LOG.herdr-panes"'
+renamed_tab reused-renamed-tab w9:t61 '{tab_id: $t, agent_session: {value: "someone-elses-session"}}'
 run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" reused-renamed-tab
 check "a renamed tab whose pane shows another session is not closed, and the still-listed worker is kept" \
-  eval '[ "$status" -eq 1 ] && contains "Could not confirm" && ! grep -qx "w9:t61" "$FAKE_LOG.closed" &&
-    [ -d "$work/wt-reused-renamed-tab" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/reused-renamed-tab.json" ]'
-renamed_tab paneless-renamed-tab w9:t62
+  kept reused-renamed-tab w9:t61
+renamed_tab paneless-renamed-tab w9:t62 "$shows"
 f="$CLAUDE_CONFIG_DIR/anderton/workers/paneless-renamed-tab.json"
 jq -c 'del(.pane)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" paneless-renamed-tab
 check "a renamed tab recorded without its pane is not closed, even while the pane shows its session" \
-  eval '[ "$status" -eq 1 ] && contains "Could not confirm" && ! grep -qx "w9:t62" "$FAKE_LOG.closed" &&
-    [ -d "$work/wt-paneless-renamed-tab" ] && [ -f "$f" ]'
+  kept paneless-renamed-tab w9:t62
+renamed_tab replaced-renamed-tab w9:t63 "$shows" '{tab_id: $t, agent_session: {value: "someone-elses-session"}}'
+run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" replaced-renamed-tab
+check "a pane whose session is replaced while the conversation is read is not closed" kept replaced-renamed-tab w9:t63
+renamed_tab moved-renamed-tab w9:t64 "$shows" '{tab_id: "w9:t99", agent_session: {value: $sid}}'
 echo '[]' > "$FAKE_AGENTS"
-rm -f "$FAKE_LOG.pane-extra.w9:p5"
-awk '$2 != "w9:p5"' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.p.tmp" && mv "$FAKE_LOG.p.tmp" "$FAKE_LOG.herdr-panes"
-for n in reused-renamed-tab paneless-renamed-tab; do run "$scripts/retire.sh" "$n"; done
-check "both are retired once their sessions end, leaving the other tabs open" \
-  eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-reused-renamed-tab" ] && grep -q " w9:t61 " "$FAKE_LOG.tabs-open" &&
-    grep -q " w9:t62 " "$FAKE_LOG.tabs-open"'
+run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" moved-renamed-tab
+check "a pane moved to another tab while the conversation is read is not closed, and the unlisted worker is kept" \
+  kept moved-renamed-tab w9:t64
+renamed_tab stuck-renamed-tab w9:t65 "$shows"
+echo '[]' > "$FAKE_AGENTS"
+run env FAKE_HERDR_CLOSE_FAIL=1 "$scripts/retire.sh" stuck-renamed-tab
+check "a worker pane that did not close keeps the worker, though claude agents no longer lists its old name" \
+  eval '[ "$status" -eq 1 ] && contains "Could not confirm" && grep -qx "pane w9:p5" "$FAKE_LOG.closed" &&
+    [ -d "$work/wt-stuck-renamed-tab" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/stuck-renamed-tab.json" ]'
+renamed_tab murky-renamed-tab w9:t66 '{tab_id: $t}'
+echo '[]' > "$FAKE_AGENTS"
+run "$scripts/retire.sh" murky-renamed-tab
+check "a pane herdr describes without its session keeps the unlisted worker" kept murky-renamed-tab w9:t66
+echo '[]' > "$FAKE_AGENTS"
+rm -f "$FAKE_LOG.pane-extra.w9:p5" "$FAKE_LOG.pane-extra.w9:p5.then"
+awk '$2 != "w9:p5" && $2 != "w9:p6"' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.p.tmp" && mv "$FAKE_LOG.p.tmp" "$FAKE_LOG.herdr-panes"
+for n in reused paneless replaced moved stuck murky; do
+  run "$scripts/retire.sh" "$n-renamed-tab"
+  check "$n-renamed-tab is retired once its pane is gone and its session ended" [ "$status" -eq 0 ]
+done
 
 # An answer the check cannot read keeps the worker; a missing tmux socket means its server is gone.
 run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t10 "$scripts/spawn.sh" --effort high murky-tab <<'BRIEF'
