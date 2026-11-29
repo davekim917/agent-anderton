@@ -129,6 +129,10 @@ case "$1 $2" in
     ;;
   "tab get")
     if [ -n "${FAKE_HERDR_GET_GARBAGE:-}" ]; then echo "permission denied" >&2; exit 1; fi
+    # $FAKE_HERDR_GET_GARBAGE_ONCE: only the first read is unreadable.
+    if [ -n "${FAKE_HERDR_GET_GARBAGE_ONCE:-}" ] && [ ! -e "$FAKE_LOG.garbage-once" ]; then
+      : > "$FAKE_LOG.garbage-once"; echo "permission denied" >&2; exit 1
+    fi
     if [ -n "${FAKE_HERDR_NO_SERVER:-}" ]; then echo '{"error":{"code":"server_not_running"}}'; exit 1; fi
     label=$(awk -v s="$sock" -v t="$3" '$1 == s && $2 == t { print $3; exit }' "$FAKE_LOG.tabs-open" 2>/dev/null)
     if [ -n "$label" ]; then printf '{"result":{"tab":{"tab_id":"%s","label":"%s"}}}\n' "$3" "$label"; exit 0; fi
@@ -1481,10 +1485,16 @@ renamed_tab murky-renamed-tab w9:t66 '{tab_id: $t}'
 echo '[]' > "$FAKE_AGENTS"
 run "$scripts/retire.sh" murky-renamed-tab
 check "a pane herdr describes without its session keeps the unlisted worker" kept murky-renamed-tab w9:t66
+renamed_tab flaky-renamed-tab w9:t67 "$shows"
+echo '[]' > "$FAKE_AGENTS"
+run env FAKE_HERDR_GET_GARBAGE_ONCE=1 "$scripts/retire.sh" flaky-renamed-tab
+rm -f "$FAKE_LOG.garbage-once"
+check "a first tab read herdr garbles, then the renamed tab, with the pane still showing the session, keeps the unlisted worker" \
+  kept flaky-renamed-tab w9:t67
 echo '[]' > "$FAKE_AGENTS"
 rm -f "$FAKE_LOG.pane-extra.w9:p5" "$FAKE_LOG.pane-extra.w9:p5.then"
 awk '$2 != "w9:p5" && $2 != "w9:p6"' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.p.tmp" && mv "$FAKE_LOG.p.tmp" "$FAKE_LOG.herdr-panes"
-for n in reused paneless replaced moved stuck murky; do
+for n in reused paneless replaced moved stuck murky flaky; do
   run "$scripts/retire.sh" "$n-renamed-tab"
   check "$n-renamed-tab is retired once its pane is gone and its session ended" [ "$status" -eq 0 ]
 done
