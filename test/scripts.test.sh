@@ -1835,6 +1835,7 @@ check "from an ordinary session, lists the ordinary session" contains "Ordinary 
 check "from an ordinary session, still leaves out every holder" eval '! contains "Anderton question."'
 
 # Two claims by one session for different scopes at once: the one-role check must see the other's record.
+now_ms="$(date +%s)000"
 mkdir "$work/zeta"
 zeta="$work/zeta"
 spawn; p_z=$pid; session "$p_z" zzzz-1 "$zeta" zeta-session
