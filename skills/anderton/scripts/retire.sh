@@ -285,11 +285,40 @@ elif [ "$launcher" != bg ]; then
   fi
   # A session in a herdr tab or tmux window has no id for claude stop; closing its tab or window ends it. Only
   # a tab or window place_state recognises as the worker's is closed, in the server it was opened in.
-  if [ -z "$mixed" ] && [ "$(place_state "$launcher" "$socket" "$tab" "$label" "$server")" = present ]; then
+  place=""
+  if [ -z "$mixed" ]; then place=$(place_state "$launcher" "$socket" "$tab" "$label" "$server"); fi
+  claude_sid=$(jq -r '.claudeSession.id // empty' "$record")
+  if [ "$place" = present ]; then
     conversation_gate
     case $launcher in
       herdr) HERDR_SOCKET_PATH="$socket" herdr tab close "$tab" >/dev/null 2>&1 || true ;;
       tmux) tmux -S "$socket" kill-window -t "$tab" >/dev/null 2>&1 || true ;;
+    esac
+  elif [ "$place" = absent ] && [ "$launcher" = herdr ] && [ -n "$pane" ] && [ -n "$claude_sid" ]; then
+    # A relabelled tab can hold the user's other panes too: only the worker's own pane is closed, and only while
+    # herdr still shows its session there after the conversation is read.
+    shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
+    if [ "$shown" = match ]; then
+      conversation_gate
+      shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
+      if [ "$shown" = match ]; then HERDR_SOCKET_PATH="$socket" herdr pane close "$pane" >/dev/null 2>&1 || true; fi
+    fi
+  fi
+  # However the tab read went, a worker's pane still showing its session means it runs, whatever its tab is called
+  # now and whichever name claude agents lists it under.
+  if [ -z "$mixed" ] && [ "$launcher" = herdr ] && [ -n "$pane" ] && [ -n "$claude_sid" ]; then
+    shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      case $shown in gone | other) break ;; esac
+      sleep 0.5
+      shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
+    done
+    case $shown in
+      gone | other) ;;
+      *)
+        echo "Could not confirm '$name' stopped: herdr pane $pane in $socket still shows its Claude session $claude_sid or could not be read ($shown), so its worktree and record are kept. Close that pane yourself once nothing in it needs keeping, then rerun." >&2
+        exit 1
+        ;;
     esac
   fi
   if ! worker_gone "$launcher" "$socket" "$tab" "$name" "$server" "$label"; then

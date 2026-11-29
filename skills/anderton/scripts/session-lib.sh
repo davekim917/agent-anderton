@@ -220,6 +220,22 @@ codex_pane() {
   esac
 }
 
+# Where herdr pane $2 (socket $1) stands for the Claude worker recorded in tab $3 as session $4: match (in that tab,
+# showing that session), moved (that session, another tab), other (another session there), gone (no such pane or
+# server), or unknown (an error or an answer missing a field). The label of a worker's tab follows its Anderton's
+# display name, so a relabelled tab is the worker's only while this says match.
+herdr_claude_pane() {
+  local out state
+  out=$(HERDR_SOCKET_PATH="$1" herdr pane get "$2" 2>&1) || true
+  state=$(printf '%s' "$out" | jq -r --arg t "$3" --arg s "$4" '
+    if .error.code == "pane_not_found" or .error.code == "server_not_running" then "gone"
+    elif (.result.pane.tab_id | type) != "string" or (.result.pane.agent_session.value | type) != "string" then "unknown"
+    elif .result.pane.agent_session.value != $s then "other"
+    elif .result.pane.tab_id == $t then "match"
+    else "moved" end' 2>/dev/null) || state=""
+  echo "${state:-unknown}"
+}
+
 # True when codex_pane's answer $1 is the pane titled as Codex titles thread $2: its id cut to 29 characters and
 # "...", after "Action Required | " while it waits on the user.
 shows_thread() {
