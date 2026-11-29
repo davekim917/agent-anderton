@@ -285,14 +285,16 @@ elif [ "$launcher" != bg ]; then
   fi
   # A session in a herdr tab or tmux window has no id for claude stop; closing its tab or window ends it. Only
   # a tab or window place_state recognises as the worker's is closed, in the server it was opened in.
-  if [ -z "$mixed" ] && [ "$(place_state "$launcher" "$socket" "$tab" "$label" "$server")" = present ]; then
+  claude_sid=""
+  if [ -z "$mixed" ]; then claude_sid=$(jq -r '.claudeSession.id // empty' "$record"); fi
+  if [ -z "$mixed" ] && [ "$(place_state "$launcher" "$socket" "$tab" "$label" "$server" "$pane" "$claude_sid")" = present ]; then
     conversation_gate
     case $launcher in
       herdr) HERDR_SOCKET_PATH="$socket" herdr tab close "$tab" >/dev/null 2>&1 || true ;;
       tmux) tmux -S "$socket" kill-window -t "$tab" >/dev/null 2>&1 || true ;;
     esac
   fi
-  if ! worker_gone "$launcher" "$socket" "$tab" "$name" "$server" "$label"; then
+  if ! worker_gone "$launcher" "$socket" "$tab" "$name" "$server" "$label" "$pane" "$claude_sid"; then
     echo "Could not confirm '$name' stopped ($launcher ${tab:-(no id recorded)} in ${socket:-(no server recorded)}); kept its worktree and record." >&2
     exit 1
   fi

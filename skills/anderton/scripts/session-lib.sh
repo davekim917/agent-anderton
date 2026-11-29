@@ -801,8 +801,10 @@ session_gone() {
 # answer cannot be read. $1 herdr|tmux, $2 the server's socket, $3 the tab or window id, $5 the tmux server's pid.
 # A restarted server reuses ids, so the tab or window must also carry the worker's name (the herdr label, the
 # tmux window name) and, for tmux, belong to the same server process; an id holding anything else is absent.
+# The herdr label follows the Anderton's display name, so a tab under another label is still the worker's while its
+# pane $6 stands in that tab showing Claude session $7.
 place_state() {
-  local out
+  local out state
   if [ -z "$2" ] || [ -z "$3" ]; then
     echo unknown
     return
@@ -812,9 +814,15 @@ place_state() {
       if ! command -v herdr >/dev/null 2>&1; then
         echo unknown
       elif out=$(HERDR_SOCKET_PATH="$2" herdr tab get "$3" 2>&1); then
-        printf '%s' "$out" | jq -r --arg n "$4" '.result.tab.label as $l
-          | if $l == $n then "present" elif ($l | type) == "string" then "absent" else "unknown" end' 2>/dev/null ||
-          echo unknown
+        state=$(printf '%s' "$out" | jq -r --arg n "$4" '.result.tab.label as $l
+          | if $l == $n then "present" elif ($l | type) == "string" then "absent" else "unknown" end' 2>/dev/null) ||
+          state=unknown
+        if [ "$state" = absent ] && [ -n "${6:-}" ] && [ -n "${7:-}" ] &&
+          HERDR_SOCKET_PATH="$2" herdr pane get "$6" 2>/dev/null | jq -e --arg t "$3" --arg s "$7" \
+            '.result.pane.tab_id == $t and .result.pane.agent_session.value == $s' >/dev/null 2>&1; then
+          state=present
+        fi
+        echo "${state:-unknown}"
       elif printf '%s' "$out" | jq -e '.error.code == "tab_not_found" or .error.code == "server_not_running"' >/dev/null 2>&1; then
         echo absent
       else
@@ -990,13 +998,13 @@ EOF
 # True once worker $4's tab or window ($1 herdr|tmux, socket $2, id $3, tmux server pid $5) is absent from its
 # server, waiting up to 5 seconds, and no session named $4 is listed. A worker held at a startup prompt never
 # registers, so the session list alone would call it gone while its tab or window still runs.
-worker_gone() { # worker_gone <launcher> <socket> <tab> <name> [server] [label]: the label defaults to the name
+worker_gone() { # worker_gone <launcher> <socket> <tab> <name> [server] [label] [pane] [session]: label defaults to the name
   local _ label="${6:-$4}"
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if [ "$(place_state "$1" "$2" "$3" "$label" "${5:-}")" = absent ]; then break; fi
+    if [ "$(place_state "$1" "$2" "$3" "$label" "${5:-}" "${7:-}" "${8:-}")" = absent ]; then break; fi
     sleep 0.5
   done
-  [ "$(place_state "$1" "$2" "$3" "$label" "${5:-}")" = absent ] && session_gone "$4"
+  [ "$(place_state "$1" "$2" "$3" "$label" "${5:-}" "${7:-}" "${8:-}")" = absent ] && session_gone "$4"
 }
 
 # Native identity survives display renames. A launch without an identity can only be found by its old name
