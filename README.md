@@ -486,20 +486,22 @@ script checks whether a message is warranted.
 repository, project or workgroup, whatever runtime either end runs (`--root <path>` narrows it to one
 repository; with no `--to` it goes to the repository's Anderton). A name or scope is looked up in your own
 repository first, and on the whole machine when no live Anderton there matches. Each message is its own file
-in the role's mailbox, `~/.claude/anderton/mailbox/<claim file name>/`, written whole and then renamed into
-place, so senders need no lock and never overwrite each other. The recipient's watch delivers the oldest first
+in the role's mailbox, `~/.claude/anderton/mailbox/<role key>/`, keyed by repository and scope as the claim file is,
+written whole and then renamed into place, so senders need no lock and never overwrite each other. The recipient's watch delivers the oldest first
 when that Anderton is idle and deletes it only on the delivery's receipt; a busy lock only delays it. A claim's
 re-claim, rebind, `/clear` or take-over never touches the mailbox, and a message is addressed to the role, so
 a session that takes the role over receives what its predecessor had not. It refuses only a sender that holds
-no role, a blank message, a kind with nothing after it, a word-for-word repeat to the same holder within
+no role, a blank message, a kind with nothing after it, a word-for-word repeat between the same two sessions within
 `ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), a claim that is gone, and an address that
 matches no live Anderton or more than one, listing the live ones. Two Claude Andertons can also use
 `SendMessage`.
 
-While a recipient still runs an earlier version, the sender also fills the claim's `peerMessage` when it is
-empty, so the older watch delivers that message; the rest wait in the mailbox for the update, and can arrive
-after a later one. Once updated, a Claude Anderton's watch reads the earlier delivery's receipt and does not
-repeat it; a Codex or agy Anderton's has no receipt to read, so it can repeat that one message.
+Each message is written once, to the one place the recipient reads. A claim made by this version records its
+inbox (`"inbox": "mailbox-1"`) on every claim, re-claim and rebind. A claim without it is held by an earlier
+version, whose watch reads only the claim's single `peerMessage`: the message goes there, and while that is taken
+the send fails with "<name> runs an older agent-anderton with a message already pending; it needs
+/reload-plugins". A message an earlier version's sender left in `peerMessage` is moved into the mailbox and
+delivered once.
 
 <details>
 <summary><b>How it works</b></summary>
@@ -625,8 +627,10 @@ Before it closes anything, `retire.sh` reads the worker's conversation since its
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a
 final reply that is one; for a Codex worker, a completed turn whose final message is one. A question, a block, an
 answer or any other send never clears a hold, from anyone: a worker that just asked is not done. Nor does a
-`RESULT:` the session sent while it held an Anderton role: `report-gate.sh` records each such send when it is
-made (`reports/role-sends/<session>/<tool id>`), so what the session holds at retirement does not change it. A message after it
+`RESULT:` the session sent while it held an Anderton role: `report-gate.sh` records each such send before it is
+made (`reports/role-sends/<session>/<tool id>`), so what the session holds at retirement does not change it. A
+send counts only when it names the Anderton exactly, by name or by its socket; a listing reference after the name
+can pick someone else. A message after it
 from anyone but that Anderton (typed in the worker's tab, a voice relay, another session, a Codex TUI turn)
 holds the retirement: it exits 4, lists each message's time and first line, and writes `<name>.held` beside the
 record, which `waiting.sh` (and so the watch) lists until the worker is retired. The Anderton's own messages are

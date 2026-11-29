@@ -304,7 +304,7 @@ class Anderton:
     def addressed(self, to):
         if not isinstance(to, str):
             return False
-        if self.name and (to == self.name or to.startswith(self.name + " [")):
+        if self.name and to == self.name:
             return True
         match = SOCKET_PID.match(to)
         return bool(match and match.group(1) in self.processes)

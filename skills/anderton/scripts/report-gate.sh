@@ -32,26 +32,16 @@ EOF
   case $sid in */* | .*) exit 0 ;; esac
 
   if [ "$event" = PostToolUse ]; then
-    local target sum failed=""
-    [ -n "$id" ] || exit 0
-    # SendMessage reports a failed delivery as a normal result whose body says "success": false, so PostToolUse runs
-    # for it too. That body comes as an object, or as JSON inside the result's text.
-    if printf '%s' "$input" | jq -e '.tool_response | if type == "object" and has("success") then .success == false
-      else tostring | test("\\\\*\"success\\\\*\"\\s*:\\s*false") end' >/dev/null 2>&1; then failed=1; fi
-    # A send made while the sender held a role is one Anderton's message to another, never a worker's report, whatever
-    # the sender holds by the time the retirement scan reads it (claude-worker.py scan_inbound).
-    if [ -f "$pending/$id.role" ]; then
-      rm -f "$pending/$id.role"
-      if [ -z "$failed" ] && mkdir -p "$holders/reports/role-sends/$sid" 2>/dev/null; then
-        : >| "$holders/reports/role-sends/$sid/$id" 2>/dev/null
-      fi
-    fi
-    [ -f "$pending/$id" ] || exit 0
+    local target sum
+    [ -n "$id" ] && [ -f "$pending/$id" ] || exit 0
     { read -r target && read -r sum; } < "$pending/$id" 2>/dev/null || exit 0
     milestone=$(sed -n 3p "$pending/$id" 2>/dev/null)
     rm -f "$pending/$id"
     [ -n "$target" ] && [ -n "$sum" ] || exit 0
-    [ -z "$failed" ] || exit 0
+    # SendMessage reports a failed delivery as a normal result whose body says "success": false, so PostToolUse runs
+    # for it too. That body comes as an object, or as JSON inside the result's text.
+    if printf '%s' "$input" | jq -e '.tool_response | if type == "object" and has("success") then .success == false
+      else tostring | test("\\\\*\"success\\\\*\"\\s*:\\s*false") end' >/dev/null 2>&1; then exit 0; fi
     printf '%s %s\n' "$(date +%s)" "$sum" >| "$target" 2>/dev/null
     if [ -n "$milestone" ]; then emit_milestone "$milestone"; fi
     exit 0
@@ -81,11 +71,16 @@ EOF
   done <<EOF
 $(project_holders "$root")
 EOF
-  if [ -n "$own" ] && [ -n "$id" ] && mkdir -p "$pending" 2>/dev/null; then : >| "$pending/$id.role" 2>/dev/null; fi
+  # A send made while the sender holds a role is one Anderton's message to another, never a worker's report, whatever
+  # the sender holds by the time the retirement scan reads it (claude-worker.py scan_inbound). It is recorded before the
+  # send: a record for a send that then failed only keeps a worker held, never lets one go.
+  if [ -n "$own" ] && [ -n "$id" ] && mkdir -p "$holders/reports/role-sends/$sid" 2>/dev/null; then
+    : >| "$holders/reports/role-sends/$sid/$id" 2>/dev/null
+  fi
   if [ -n "$own" ] && to_role_holder "$own"; then
     peer_gate
     if [ "$own" = "$project" ]; then exit 0; fi
-    recipient=$peer_name rkey="pid:$peer_pid"
+    recipient=$peer_name rkey="session:$(jq -r '.sessionId // empty' "$sessions/$peer_pid.json" 2>/dev/null)"
   else
     worker_gate
   fi
@@ -133,7 +128,7 @@ worker_gate() {
       hname=$(jq -r '.name // empty' "$sessions/$hpid.json" 2>/dev/null)
       if addresses "$hpid" "$hname"; then
         recipient=${hname:-the Anderton}
-        rkey="pid:$hpid"
+        rkey="session:$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null)"
         to_repo=1
       fi
     fi

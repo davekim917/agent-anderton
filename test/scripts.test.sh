@@ -934,8 +934,8 @@ spawn; p_hr=$pid; hr_at="$(date +%s)000"; session "$p_hr" "$hc_sid" "$work/wt-hc
 hr_claim="$CLAUDE_CONFIG_DIR/anderton/hc-role-claim.json"
 jq -nc --arg sid "$hc_sid" --arg root "$alpha" --argjson pid "$p_hr" --argjson at "$hr_at" \
   '{root: $root, scope: "fixture-ops", provider: "claude", sessionId: $sid, pid: $pid, startedAt: $at}' > "$hr_claim"
-send "$hc_sid" "$work/wt-hc-role" lead-session '"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"'
-check "report-gate records a send made while the sender holds an Anderton role" \
+gate "$hc_sid" "$work/wt-hc-role" lead-session '"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"'
+check "report-gate records a send made while the sender holds an Anderton role before it is sent" \
   eval '[ "$status" -eq 0 ] && [ -e "$CLAUDE_CONFIG_DIR/anderton/reports/role-sends/$hc_sid/$call" ]'
 hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$call"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"}}]}}'
 hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"'"$call"'","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
@@ -952,6 +952,16 @@ jq -nc --arg sid "$hc_sid" --arg root "$alpha" '{root: $root, scope: "fixture-op
 hc_retire hc-role-late
 check "a report it sent holding no role still counts once it claims one" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-role-late" ]'
 rm -f "$hr_claim"
+# A report names its Anderton exactly: a listing reference after the name can pick another session.
+hc_spawn hc-listing
+hc_report
+hc_typed "Check the logout path too."
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-listing","name":"SendMessage","input":{"to":"lead-session [zz9]","message":"RESULT: logout path checked"}}]}}'
+hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-listing","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
+hc_retire hc-listing
+check "a RESULT: to the Anderton's name with a listing reference is no report" \
+  eval '[ "$status" -eq 4 ] && contains "the user: Check the logout path too."'
+hc_retire hc-listing --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Only a RESULT: says the work is done: a question, a block or an answer, from anyone, leaves the hold in place.
 for kind in QUESTION ANSWER BLOCKED; do
@@ -1792,7 +1802,7 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-host.json" "$CLAUDE_CONFIG_DI
 # An Anderton in another repository is reached the same way, though the sender is recorded as its worker.
 mkdir "$work/eta"
 eta="$work/eta"
-spawn; p_wg=$pid; session "$p_wg" ewg-1 "$eta" eta-workgroup "$(date +%s)000"
+spawn; p_wg=$pid; wg_at="$(date +%s)000"; session "$p_wg" ewg-1 "$eta" eta-workgroup "$wg_at"
 claim_status ewg-1 "$p_wg" --project workgroup:fixture-ops
 check "a workgroup's Anderton claims its role in another repository" [ "$status" -eq 0 ]
 jq -nc --arg d "$epsilon" '{name: "epsilon-fleet-a", dir: $d, spawner: "eta-workgroup", spawnerSession: "ewg-1"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
@@ -1802,6 +1812,9 @@ send eea-1 "$epsilon" eta-workgroup '"RESULT: the export fix is merged, https://
 check "or with a RESULT:" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 send eea-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_wg.sock" '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
 check "but the same message again, by socket, is held as a repeat" eval '[ "$status" -eq 2 ] && contains "repeats, word for word"'
+session "$p_wg" ewg-2 "$eta" eta-workgroup "$wg_at"
+send eea-1 "$epsilon" eta-workgroup '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
+check "though not to the same process once it runs a new session, after /clear" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
 
 # Without ps, a holder cannot be proven live, so nothing is held, a scope's holder's repeat included.

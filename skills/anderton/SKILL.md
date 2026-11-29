@@ -64,17 +64,19 @@ refuses a second.
 - **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
 **Message another Anderton only about something you both touch.** Everything else stays in
-your own tab, for your own user.
-- A project's or workgroup's Anderton writes to the repository's Anderton only when its work
-  involves something that Anderton owns or is also touching: a change it needs deployed, a
-  change to host code it is also working on, a host problem it hit, or a fix of its own that
-  affects host-level work. "DEPLOY: the export fix, merged in <PR link>; it restarts the
-  shared scheduler." It never sends its updates, progress or results.
-- The repository's Anderton writes to a project's or workgroup's Anderton only when its own
-  change affects that scope. "The shared scheduler moved to a new config path in <PR link>;
-  your nightly export reads the old one, so rebase before its next run."
-- Any Anderton writes to another to hand off work the other owns, or to ask a question only
-  the other can answer.
+your own tab, for your own user. That covers three cases, and no others:
+- **Their scope.** A project's or workgroup's Anderton writes to the repository's Anderton
+  when its work involves something that Anderton owns or is also touching: a change it needs
+  deployed, a change to host code it is also working on, a host problem it hit, or a fix of
+  its own that affects host-level work. "DEPLOY: the export fix, merged in <PR link>; it
+  restarts the shared scheduler." The repository's Anderton writes to a project's or
+  workgroup's Anderton when its own change affects that scope. "The shared scheduler moved
+  to a new config path in <PR link>; your nightly export reads the old one, so rebase before
+  its next run."
+- **A handoff** of work the other owns, in either direction.
+- **A question** only the other can answer, in either direction.
+
+No Anderton sends another its updates, progress or results.
 
 Never monitor another Anderton's tab or workers, relay a worker's progress, or report
 routine status upward: your user reads it in your tab, and each message wakes the other

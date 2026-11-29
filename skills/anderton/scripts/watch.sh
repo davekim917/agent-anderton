@@ -242,7 +242,8 @@ agy_deliver() {
 }
 
 key=$(basename "$record" .json)
-mailbox=$(mailbox_dir "$record")
+mailbox_root=$(jq -r '.root // empty' "$record" 2>/dev/null)
+mailbox=$(mailbox_dir "${mailbox_root:-$(project_root "$cwd")}" "$(jq -r '.scope // empty' "$record" 2>/dev/null)")
 watcher="$holders/$key.watch"
 parent_pid=$PPID
 [ "$runtime" = claude ] || parent_pid=0
@@ -482,26 +483,27 @@ message() {
 }
 
 # The message being delivered, in peer and peer_file: the oldest in the role's mailbox. One an earlier version's sender
-# left only in the claim's peerMessage moves into the mailbox first, ahead of the rest, unless its delivery is done and
-# only that copy is left to clear.
+# left in the claim's peerMessage moves into the mailbox first, ahead of the rest, from one read of the slot so its id
+# and text are one message's, and only once: not while a file or a finished delivery already has its id.
 next_peer() {
-  local slot f found=""
+  local slot slot_id f found=""
   peer="" peer_file=""
-  slot=$(jq -r '.peerMessage.id // empty' "$record" 2>/dev/null)
-  case $slot in *[!A-Za-z0-9-]*) slot="" ;; esac
+  slot=$(jq -c '.peerMessage // empty' "$record" 2>/dev/null)
+  slot_id=$(printf '%s' "$slot" | jq -r '.id // empty' 2>/dev/null)
+  case $slot_id in *[!A-Za-z0-9-]*) slot_id="" ;; esac
   for f in "$mailbox"/.delivered-*; do
-    if [ -e "$f" ] && [ "${f##*/.delivered-}" != "$slot" ]; then rm -f "$f"; fi
+    if [ -e "$f" ] && [ "${f##*/.delivered-}" != "$slot_id" ]; then rm -f "$f"; fi
   done
   # A delivery that is done, but whose claim copy a busy lock kept there, gets that copy cleared now.
-  if [ -n "$slot" ] && [ -e "$mailbox/.delivered-$slot" ]; then
-    (take_repository_lock "$(project_root "$cwd")" && clear_slot "$slot") 2>/dev/null || true
-    jq -e --arg id "$slot" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || rm -f "$mailbox/.delivered-$slot"
-  elif [ -n "$slot" ]; then
-    for f in "$mailbox"/[0-9]*-"$slot".json; do
+  if [ -n "$slot_id" ] && [ -e "$mailbox/.delivered-$slot_id" ]; then
+    (take_repository_lock "$(project_root "$cwd")" && clear_slot "$slot_id") 2>/dev/null || true
+    jq -e --arg id "$slot_id" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || rm -f "$mailbox/.delivered-$slot_id"
+  elif [ -n "$slot_id" ]; then
+    for f in "$mailbox"/[0-9]*-"$slot_id".json; do
       if [ -f "$f" ]; then found=1; fi
     done
-    if [ -z "$found" ] && mkdir -p "$mailbox" && jq -c '.peerMessage' "$record" > "$mailbox/.incoming-$slot" 2>/dev/null; then
-      mv -f "$mailbox/.incoming-$slot" "$mailbox/0000000000000000000-$slot.json"
+    if [ -z "$found" ] && mkdir -p "$mailbox" && printf '%s\n' "$slot" > "$mailbox/.incoming-$slot_id"; then
+      mv -f "$mailbox/.incoming-$slot_id" "$mailbox/0000000000000000000-$slot_id.json"
     fi
   fi
   peer_file=$(mailbox_head "$mailbox")
