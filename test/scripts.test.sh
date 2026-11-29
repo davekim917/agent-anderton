@@ -936,7 +936,11 @@ jq -nc --arg sid "$hc_sid" --arg root "$alpha" --argjson pid "$p_hr" --argjson a
   '{root: $root, scope: "fixture-ops", provider: "claude", sessionId: $sid, pid: $pid, startedAt: $at}' > "$hr_claim"
 gate "$hc_sid" "$work/wt-hc-role" lead-session '"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"'
 check "report-gate records a send made while the sender holds an Anderton role before it is sent" \
-  eval '[ "$status" -eq 0 ] && [ -e "$CLAUDE_CONFIG_DIR/anderton/reports/role-sends/$hc_sid/$call" ]'
+  eval '[ "$status" -eq 0 ] && [ -e "$CLAUDE_CONFIG_DIR/anderton/role-sends/$hc_sid/$call" ]'
+# An earlier version's hook, still loaded in some session during an update, prunes reports/ by age; this is its sweep.
+TZ=UTC touch -t 202001010000 "$CLAUDE_CONFIG_DIR/anderton/role-sends/$hc_sid/$call"
+find "$CLAUDE_CONFIG_DIR/anderton/reports" -name routes -type d -prune -o -type f -mmin +1440 -exec rm -f {} + 2>/dev/null || true
+check "which an earlier version's prune of reports/ leaves in place" [ -e "$CLAUDE_CONFIG_DIR/anderton/role-sends/$hc_sid/$call" ]
 hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$call"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"}}]}}'
 hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"'"$call"'","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
 jq '.sessionId = "successor-session"' "$hr_claim" > "$hr_claim.tmp" && mv "$hr_claim.tmp" "$hr_claim"
@@ -1702,7 +1706,7 @@ gate eeo-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_eh.sock" '"Thanks!"'
 check "to the holder's socket address" [ "$status" -eq 2 ]
 send eeo-1 "$epsilon" epsilon-host '"DIRECTION: Riley says hold off merging the cache change."'
 check "lets a person's direction through" [ "$status" -eq 0 ]
-check "and records none of its sends as an Anderton's, since it holds no role" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/reports/role-sends/eeo-1" ]
+check "and records none of its sends as an Anderton's, since it holds no role" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/role-sends/eeo-1" ]
 send eeo-1 "$epsilon" epsilon-host '"QUESTION: merge the cache change today? I recommend yes."'
 check "lets a question to the holder through" [ "$status" -eq 0 ]
 check "printing nothing" [ -z "$out" ]

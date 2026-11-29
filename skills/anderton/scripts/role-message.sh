@@ -140,17 +140,25 @@ if ! jq -e '.inbox == "mailbox-1"' "$target" >/dev/null 2>&1; then
     echo "Not sent: $tname runs an older agent-anderton with a message already pending; it needs /reload-plugins." >&2
     exit 1
   fi
-  updated=$(mktemp "$target.XXXXXX")
-  jq --argjson m "$message" '.peerMessage = ($m | {id, from, text})' "$target" > "$updated" && mv -f "$updated" "$target"
+  updated=$(mktemp "$target.XXXXXX") || updated=""
+  if [ -z "$updated" ] || ! jq --argjson m "$message" '.peerMessage = ($m | {id, from, text})' "$target" > "$updated" ||
+    ! mv -f "$updated" "$target"; then
+    rm -f "$updated"
+    echo "Not sent: the message could not be written to $tname's claim." >&2
+    exit 1
+  fi
   printf '%s %s\n' "$(date +%s)" "$hash" >| "$state"
   echo "Sent peer message $token to Anderton $tname, which runs an older agent-anderton. Its watch delivers it when $tname is idle."
   exit 0
 fi
 mailbox=$(mailbox_dir "$troot" "$(jq -r '.scope // empty' "$target")")
-mkdir -p "$mailbox"
-staged=$(mktemp "$mailbox/.incoming.XXXXXX")
-printf '%s\n' "$message" > "$staged"
-mv -f "$staged" "$mailbox/$ns-$token.json"
+staged=""
+if ! mkdir -p "$mailbox" || ! staged=$(mktemp "$mailbox/.incoming.XXXXXX") || ! printf '%s\n' "$message" > "$staged" ||
+  ! mv -f "$staged" "$mailbox/$ns-$token.json"; then
+  [ -z "$staged" ] || rm -f "$staged"
+  echo "Not sent: the message could not be written to $tname's mailbox, $mailbox." >&2
+  exit 1
+fi
 printf '%s %s\n' "$(date +%s)" "$hash" >| "$state"
 ahead=0
 for f in "$mailbox"/[0-9]*.json; do

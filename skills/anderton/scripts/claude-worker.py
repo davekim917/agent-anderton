@@ -488,7 +488,7 @@ def unreviewed(held, through, latest):
 
 def role_sends(home, session):
     """The SendMessage tool ids report-gate.sh recorded for session as sent while it held an Anderton role."""
-    folder = home / "anderton" / "reports" / "role-sends" / session
+    folder = home / "anderton" / "role-sends" / session
     return frozenset(path.name for path in folder.iterdir()) if folder.is_dir() else frozenset()
 
 

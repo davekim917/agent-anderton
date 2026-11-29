@@ -292,6 +292,15 @@ codex_role "$script/role-message.sh" --project workgroup:fixture-ops "QUESTION: 
 old_claim="$claims/$(printf '%s\nscope=%s' "$ops_root" old-ops | git hash-object --stdin).json"
 jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"old-ops", provider:"codex",
   sessionId:"019a0000-cdcd-7222-8333-444455556666", codexHome:$home, name:"old-ops", claimId:"fixture-old-ops"}' > "$old_claim"
+# A write that fails is no send: it says so, records nothing, and the same message can be sent again at once.
+mkdir "$tmp/jq-fails"
+# shellcheck disable=SC2016 # the stub expands its own arguments when it runs
+printf '#!/usr/bin/env bash\nfor a in "$@"; do case $a in *".peerMessage = ("*) exit 5 ;; esac; done\nexec %q "$@"\n' "$(command -v jq)" \
+  > "$tmp/jq-fails/jq"
+chmod +x "$tmp/jq-fails/jq"
+if PATH="$tmp/jq-fails:$PATH" codex_role "$script/role-message.sh" --project old-ops "Old plugin fixture" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q "could not be written to old-ops's claim" "$tmp/refused"
+jq -e '.peerMessage == null' "$old_claim" >/dev/null
 codex_role "$script/role-message.sh" --project old-ops "Old plugin fixture"
 jq -e '.peerMessage.text == "Old plugin fixture" and .peerMessage.from == "fixture-codex"' "$old_claim" >/dev/null
 [ "$(mail_count "$(mailbox_of "$old_claim")")" = 0 ]

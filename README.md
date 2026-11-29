@@ -501,7 +501,8 @@ inbox (`"inbox": "mailbox-1"`) on every claim, re-claim and rebind. A claim with
 version, whose watch reads only the claim's single `peerMessage`: the message goes there, and while that is taken
 the send fails with "<name> runs an older agent-anderton with a message already pending; it needs
 /reload-plugins". A message an earlier version's sender left in `peerMessage` is moved into the mailbox and
-delivered once.
+delivered once. A message delivered just as the role changes hands, by a take-over or `/clear`, before its receipt
+is read, can reach the successor again: a duplicate, never a loss, since it is addressed to the role.
 
 <details>
 <summary><b>How it works</b></summary>
@@ -628,7 +629,7 @@ its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a C
 final reply that is one; for a Codex worker, a completed turn whose final message is one. A question, a block, an
 answer or any other send never clears a hold, from anyone: a worker that just asked is not done. Nor does a
 `RESULT:` the session sent while it held an Anderton role: `report-gate.sh` records each such send before it is
-made (`reports/role-sends/<session>/<tool id>`), so what the session holds at retirement does not change it. A
+made (`~/.claude/anderton/role-sends/<session>/<tool id>`, outside `reports/`, which an earlier version's prune sweeps), so what the session holds at retirement does not change it. A
 send counts only when it names the Anderton exactly, by name or by its socket; a listing reference after the name
 can pick someone else. A message after it
 from anyone but that Anderton (typed in the worker's tab, a voice relay, another session, a Codex TUI turn)

@@ -92,7 +92,10 @@ goes to the repository's Anderton of `--root`, or of your own repository. A name
 looked up in your own repository first. The message goes into the role's mailbox, and the
 recipient's watch delivers it, oldest first, when that Anderton is idle. It is addressed to the
 role, not the session: if another session takes the role over before delivery, that session
-receives it, as the role's holder. Between two Claude sessions, SendMessage to the other's name
+receives it, as the role's holder. One delivered just as the role changes hands, by a take-over or
+`/clear`, can reach the successor a second time: a duplicate, never a loss. During rollout, an
+Anderton on an earlier version gets one message at a time in its claim, and a send to it fails
+while one is pending; `/reload-plugins` moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name
 works too.
 
 ## 2. The four jobs

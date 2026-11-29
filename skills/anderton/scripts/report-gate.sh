@@ -74,8 +74,9 @@ EOF
   # A send made while the sender holds a role is one Anderton's message to another, never a worker's report, whatever
   # the sender holds by the time the retirement scan reads it (claude-worker.py scan_inbound). It is recorded before the
   # send: a record for a send that then failed only keeps a worker held, never lets one go.
-  if [ -n "$own" ] && [ -n "$id" ] && mkdir -p "$holders/reports/role-sends/$sid" 2>/dev/null; then
-    : >| "$holders/reports/role-sends/$sid/$id" 2>/dev/null
+  # Outside reports/, whose age prune an earlier version runs too.
+  if [ -n "$own" ] && [ -n "$id" ] && mkdir -p "$holders/role-sends/$sid" 2>/dev/null; then
+    : >| "$holders/role-sends/$sid/$id" 2>/dev/null
   fi
   if [ -n "$own" ] && to_role_holder "$own"; then
     peer_gate
@@ -91,7 +92,7 @@ EOF
   case $window in '' | *[!0-9]*) exit 0 ;; esac
   [ $((window / 60 + 1)) -le "$keep" ] || keep=$((window / 60 + 1))
   mkdir -p "$pending" 2>/dev/null || exit 0
-  find "$holders/reports" \( -name routes -o -name role-sends \) -type d -prune -o -type f -mmin +"$keep" -exec rm -f {} + 2>/dev/null
+  find "$holders/reports" -name routes -type d -prune -o -type f -mmin +"$keep" -exec rm -f {} + 2>/dev/null
   hash=$(printf '%s' "$input" | jq -j '.tool_input.message' 2>/dev/null | cksum | tr -s ' ' '-')
   state="$holders/reports/$(printf '%s\n%s' "$sid" "$rkey" | cksum | cut -d' ' -f1)"
   if [ -f "$state" ] && read -r at sum 2>/dev/null < "$state" && [ "$sum" = "$hash" ] && [ $(($(date +%s) - at)) -lt "$window" ]; then
