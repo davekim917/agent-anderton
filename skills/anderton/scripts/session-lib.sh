@@ -73,6 +73,11 @@ home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 sessions="$home/sessions"
 holders="$home/anderton"
 legacy_holder="$home/anderton.json"
+# A claim's peer messages: .peerMessage is the one its watch is delivering, .peerQueue those behind it, oldest first.
+# Applied before any read or write of the head, so a head an earlier version's watch cleared is refilled.
+# shellcheck disable=SC2034 # read by the scripts that source this
+peer_promote='if .peerMessage == null and (.peerQueue // []) != [] then .peerMessage = .peerQueue[0] | .peerQueue |= .[1:] else . end
+  | if .peerQueue == [] then del(.peerQueue) else . end'
 anderton_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # An agy session's tool shells get ANDERTON_AGY_SESSION from agy-anderton.sh, or else from agy_session_env below, and
@@ -776,6 +781,22 @@ is_holder() {
 # The record of project $1's holder, or of scope $2's: its own file, else, for the project's role,
 # the machine-wide file earlier versions wrote, while that holder's session belongs to this project.
 # Prints the path, or nothing.
+# True when an Anderton claim, live or not, names one of worker record $1's sessions. What such a session sends another
+# Anderton is one Anderton's message to another, never the worker's report.
+worker_holds_role() {
+  local ids r
+  ids=$(jq -c '[.id, .claudeLaunchId, .claudeSession.id, (.claudePreviousSessions[]?.id)]
+    | map(select(type == "string" and . != ""))' "$1" 2>/dev/null) || return 1
+  [ "$ids" != "[]" ] || return 1
+  for r in "$holders"/*.json "$legacy_holder"; do
+    [ -f "$r" ] || continue
+    if jq -e --argjson ids "$ids" '.sessionId as $s | $s != null and ($ids | index($s)) != null' "$r" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 holder_record() {
   local f lpid lcwd
   f=$(holder_path "$1" "${2:-}")

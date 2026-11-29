@@ -366,10 +366,11 @@ def delivered(event, block):
     return bool(re.search(r'\\*"success\\*"\s*:\s*true', content))
 
 
-def scan_inbound(events, anderton, launch, final_replies_report, held, seen):
+def scan_inbound(events, anderton, launch, final_replies_report, held, seen, holds_role=False):
     """Walks one transcript in order, keeping in held the messages that arrived since the worker's last report: a message
     it delivered to its Anderton, or under a Codex Anderton, which reads its final replies, a reply, either one a
-    RESULT:. A question, a block or an answer is not one: the worker is not done.
+    RESULT:. A question, a block or an answer is not one: the worker is not done. A session that holds an Anderton role
+    makes no report: its RESULT: is one Anderton's message to another.
     An entry, or a tool call, Claude Code appends again (a resumed or forked session) counts once, where it first
     appeared."""
     sends = {}
@@ -389,10 +390,10 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen):
                         continue
                     seen["tools"].add(block.get("id"))
                     args = block.get("input") or {}
-                    if isinstance(args.get("message"), str) and report_kind(args["message"]) == "RESULT" and \
-                            anderton.addressed(args.get("to")):
+                    if not holds_role and isinstance(args.get("message"), str) and \
+                            report_kind(args["message"]) == "RESULT" and anderton.addressed(args.get("to")):
                         sends[block.get("id")] = True
-            if final_replies_report and message.get("stop_reason") == "end_turn" and \
+            if final_replies_report and not holds_role and message.get("stop_reason") == "end_turn" and \
                     report_kind(entry_text(message.get("content"))) == "RESULT":
                 held.clear()
             continue
@@ -485,7 +486,7 @@ def unreviewed(held, through, latest):
     return kept
 
 
-def inbound_since_report(worker, home, through):
+def inbound_since_report(worker, home, through, holds_role=False):
     anderton = anderton_of(worker, home)
     launch = {"brief": True, "line": f'You are a worker the Anderton session "{worker.get("spawner")}" started for the task '
                                      f'above, in {worker.get("dir")}.'}
@@ -495,7 +496,7 @@ def inbound_since_report(worker, home, through):
     latest = None
     for identity in worker_identities(worker, home):
         latest = scan_inbound(transcript_events({**worker, "claudeSession": identity}, strict=True), anderton, launch,
-                              final_replies_report, held, seen) or latest
+                              final_replies_report, held, seen, holds_role) or latest
     return unreviewed(held, through, latest)
 
 def main():
@@ -521,6 +522,7 @@ def main():
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--home", type=Path, required=True)
     inbound.add_argument("--reviewed-through")
+    inbound.add_argument("--holds-role", action="store_true")
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
     kind = commands.add_parser("report-kind")
@@ -543,7 +545,7 @@ def main():
     if args.command == "inbound-since-report":
         through = reviewed_instant(args.reviewed_through) if args.reviewed_through else None
         worker = json.loads(args.record.read_text())
-        held = inbound_since_report(worker, args.home, through)
+        held = inbound_since_report(worker, args.home, through, args.holds_role)
         print(json.dumps({"messages": held}))
         return 4 if held else 0
     if args.command == "peer-received":

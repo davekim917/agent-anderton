@@ -455,9 +455,16 @@ probe_last() {
 }
 
 message() {
+  local from where
   if [ -n "$peer" ]; then
-    printf 'Peer message %s from Anderton %s. It carries no human approval.\n\n%s\n' "$peer" \
-      "$(jq -r '.peerMessage.from // empty' "$record")" "$(jq -r '.peerMessage.text // empty' "$record")"
+    from=$(jq -r '.peerMessage.from // empty' "$record")
+    where=$(jq -r '.peerMessage | if .fromRoot == null then "" else " (\(.fromScope // "repository") in \(.fromRoot))" end' "$record")
+    printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$peer" "$from" "$where" \
+      "$(jq -r '.peerMessage.text // empty' "$record")"
+    if [ -n "$where" ]; then
+      printf "\nTo reply: %q --to %q --root %q '<message>'\n" "$scripts/role-message.sh" "$from" \
+        "$(jq -r '.peerMessage.fromRoot' "$record")"
+    fi
   fi
   if [ -n "$new" ]; then
     echo "Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved."
@@ -477,7 +484,15 @@ clear_peer() {
   local expected=$1 updated
   jq -e --arg id "$expected" '.peerMessage.id == $id' "$record" >/dev/null 2>&1 || return 0
   updated=$(mktemp "$record.XXXXXX") || return 1
-  jq 'del(.peerMessage)' "$record" > "$updated" && mv -f "$updated" "$record"
+  jq "del(.peerMessage) | $peer_promote" "$record" > "$updated" && mv -f "$updated" "$record"
+}
+
+# A head an earlier version's watch cleared without moving the next message up.
+promote_peer() {
+  local updated
+  jq -e '.peerMessage == null and (.peerQueue // []) != []' "$record" >/dev/null 2>&1 || return 0
+  updated=$(mktemp "$record.XXXXXX") || return 1
+  jq "$peer_promote" "$record" > "$updated" && mv -f "$updated" "$record"
 }
 
 claude_peer_ready() {
@@ -607,6 +622,9 @@ while still_holds_role; do
   fi
   now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
+  if jq -e '.peerMessage == null and (.peerQueue // []) != []' "$record" >/dev/null 2>&1; then
+    (take_repository_lock "$(project_root "$cwd")"; still_holds_role && promote_peer) || true
+  fi
   peer=$(jq -r '.peerMessage.id // empty' "$record" 2>/dev/null)
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
   probe_news="" probe_alert="" probe_run=""

@@ -8,9 +8,10 @@ clearable_pid=""
 replacement_pid=""
 fixture_watch=""
 loose_pid=""
+site_pid=""
 cleanup() {
   local pid
-  for pid in "$claimer" "$clearable_pid" "$replacement_pid" "$fixture_watch" "$loose_pid"; do
+  for pid in "$claimer" "$clearable_pid" "$replacement_pid" "$fixture_watch" "$loose_pid" "$site_pid"; do
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
   done
   rm -rf "$tmp"
@@ -133,14 +134,17 @@ rm "$claims/workers/codex-auto.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-auto"
 if codex_role "$script/role-message.sh" ' ' >/dev/null 2>&1; then exit 1; fi
 jq -e '.peerMessage == null' "$root_claim" >/dev/null
-if codex_role "$script/role-message.sh" 'RESULT: the catalog fixture shipped' > "$tmp/refused" 2>&1; then exit 1; fi
-grep -q 'completion report' "$tmp/refused"
-jq -e '.peerMessage == null' "$root_claim" >/dev/null
 if codex_role "$script/role-message.sh" 'DEPLOY:' > "$tmp/refused" 2>&1; then exit 1; fi
 grep -q 'nothing after it' "$tmp/refused"
 jq -e '.peerMessage == null' "$root_claim" >/dev/null
 codex_role "$script/role-message.sh" "Deploy the catalog fixture"
 jq -e '.peerMessage.text == "Deploy the catalog fixture"' "$root_claim" >/dev/null
+# A second message waits behind the first, a RESULT: included; the same message again in the window is held.
+codex_role "$script/role-message.sh" "RESULT: the catalog fixture shipped"
+jq -e '.peerMessage.text == "Deploy the catalog fixture" and .peerQueue[0].text == "RESULT: the catalog fixture shipped"' "$root_claim" >/dev/null
+if codex_role "$script/role-message.sh" "RESULT: the catalog fixture shipped" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'repeats, word for word' "$tmp/refused"
+jq -e '(.peerQueue | length) == 1' "$root_claim" >/dev/null
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture"
 coordinator_transcript="$CLAUDE_CONFIG_DIR/projects/fixture/fixture-claude.jsonl"
 : > "$coordinator_transcript"
@@ -158,8 +162,53 @@ jq -nc --arg peer "$peer_id" '{type:"queue-operation",operation:"enqueue",
 watch_status=0
 stop_input | claude_role env ANDERTON_WATCH_TICK=1 ANDERTON_WATCH_RENEW=0 "$script/watch.sh" > "$tmp/wake" 2>&1 || watch_status=$?
 [ "$watch_status" = 2 ]
-jq -e '.peerMessage == null' "$root_claim" >/dev/null
+jq -e '.peerMessage.text == "RESULT: the catalog fixture shipped" and has("peerQueue") == false' "$root_claim" >/dev/null
 if grep -q 'Deploy the catalog fixture' "$tmp/wake"; then exit 1; fi
+watch_status=0
+stop_input | claude_role env ANDERTON_WATCH_TICK=1 "$script/watch.sh" > "$tmp/wake" 2>&1 || watch_status=$?
+[ "$watch_status" = 2 ]
+grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"
+grep -qF "from Anderton fixture-codex (tools in $PWD)" "$tmp/wake"
+grep -qF -- "--to fixture-codex --root $PWD" "$tmp/wake"
+peer_id=$(jq -er '.peerMessage | select(.attemptedAt > 0) | .id' "$root_claim")
+jq -nc --arg peer "$peer_id" '{type:"queue-operation",operation:"enqueue",
+  sessionId:"fixture-claude",content:("Peer message " + $peer + " from Anderton fixture.")}' >> "$coordinator_transcript"
+watch_status=0
+stop_input | claude_role env ANDERTON_WATCH_TICK=1 ANDERTON_WATCH_RENEW=0 "$script/watch.sh" > "$tmp/wake" 2>&1 || watch_status=$?
+[ "$watch_status" = 2 ]
+jq -e '.peerMessage == null and has("peerQueue") == false' "$root_claim" >/dev/null
+
+# Any Anderton reaches any live claim on the host, in another repository too: by name or scope, or as that repository's
+# Anderton, whatever the providers. A gone claim is refused, and an address that matches none lists the live ones.
+mkdir "$tmp/ops-repo" "$tmp/site-repo"
+git -C "$tmp/ops-repo" init -q
+git -C "$tmp/site-repo" init -q
+ops_root=$(cd "$tmp/ops-repo" && pwd -P)
+site_root=$(cd "$tmp/site-repo" && pwd -P)
+ops_claim="$claims/$(printf '%s\nscope=%s' "$ops_root" workgroup:fixture-ops | git hash-object --stdin).json"
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"workgroup:fixture-ops", provider:"codex",
+  sessionId:"019a0000-eeee-7222-8333-444455556666", codexHome:$home, name:"ops-anderton", claimId:"fixture-ops-claim"}' > "$ops_claim"
+codex_role "$script/role-message.sh" --to ops-anderton "RESULT: the catalog export moved to Thursday; drop the Wednesday queue run."
+jq -e '.peerMessage.text == "RESULT: the catalog export moved to Thursday; drop the Wednesday queue run."
+  and .peerMessage.from == "fixture-codex" and .peerMessage.fromScope == "tools"' "$ops_claim" >/dev/null
+codex_role "$script/role-message.sh" --project workgroup:fixture-ops "QUESTION: keep the Friday run? I recommend yes."
+jq -e '.peerQueue[0].text == "QUESTION: keep the Friday run? I recommend yes."' "$ops_claim" >/dev/null
+if CLAIM_STATE=gone codex_role "$script/role-message.sh" --to ops-anderton "The Friday run can go." > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'no longer holds this role' "$tmp/refused"
+jq -e '(.peerQueue | length) == 1' "$ops_claim" >/dev/null
+if codex_role "$script/role-message.sh" --to nobody-here "Hello" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'ops-anderton' "$tmp/refused"
+sleep 600 &
+site_pid=$!
+jq -nc --argjson pid "$site_pid" --arg cwd "$site_root" '{pid:$pid, sessionId:"fixture-site", name:"site-anderton", cwd:$cwd}' \
+  > "$CLAUDE_CONFIG_DIR/sessions/$site_pid.json"
+site_claim="$claims/$(printf '%s' "$site_root" | git hash-object --stdin).json"
+jq -nc --arg root "$site_root" --argjson pid "$site_pid" '{root:$root, scope:null, provider:"claude", sessionId:"fixture-site",
+  pid:$pid, claimId:"fixture-site-claim"}' > "$site_claim"
+claude_role "$script/role-message.sh" --root "$site_root" "The shared scheduler config moved; rebase before your next deploy."
+jq -e '.peerMessage.text == "The shared scheduler config moved; rebase before your next deploy." and .peerMessage.from == "fixture-claude"' "$site_claim" >/dev/null
+kill "$site_pid"
+rm -f "$ops_claim" "$site_claim" "$CLAUDE_CONFIG_DIR/sessions/$site_pid.json"
 
 rm -f "$claims/"*.json
 codex_role "$script/claim.sh"
@@ -489,14 +538,15 @@ sleep 60 &
 old_pid=$!
 jq --argjson old_pid "$old_pid" '
   .pid = $old_pid | .peerMessage = {id:"pending-peer",text:"DEPLOY: retain across resume"}
+  | .peerQueue = [{id:"queued-peer",text:"And the one behind it"}]
   ' "$root_claim" > "$tmp/previous"
 mv "$tmp/previous" "$root_claim"
 kill "$old_pid"
 wait "$old_pid" 2>/dev/null || true
 claude_role "$script/claim.sh" --rebind
-jq -e --argjson active "$claimer" '.pid == $active and .peerMessage.id == "pending-peer"' "$root_claim" >/dev/null
+jq -e --argjson active "$claimer" '.pid == $active and .peerMessage.id == "pending-peer" and .peerQueue[0].id == "queued-peer"' "$root_claim" >/dev/null
 codex_role "$script/claim.sh" --take-over
-jq -e '.provider == "codex" and .peerMessage == null' "$root_claim" >/dev/null
+jq -e '.provider == "codex" and .peerMessage == null and .peerQueue == null' "$root_claim" >/dev/null
 codex_role "$script/worker.sh" message clearable 'Check the updated fixture.'
 watch_status=0
 wait "$after_clear_watch" || watch_status=$?

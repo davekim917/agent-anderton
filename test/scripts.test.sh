@@ -918,6 +918,28 @@ check "a delivered send to the Anderton that opens with no kind is no report, so
   eval '[ "$status" -eq 4 ] && contains "the user: Hold the merge until I check the export."'
 hc_retire hc-peer --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# An Anderton's RESULT: is never a worker's report: not one it sends a worker, nor one a worker session that holds an
+# Anderton role sends another Anderton.
+hc_spawn hc-peer-result
+hc_report
+hc_add '{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"uds:/run/user/1000/cc-socks/1.sock","verifiedPeerPid":"1","name":"other-anderton","body":"RESULT: the host fix is deployed."},"message":{"role":"user","content":"Another Claude session sent a message:"}}'
+hc_retire hc-peer-result
+check "an Anderton's RESULT: to a worker holds its retirement like any other session's message" \
+  eval '[ "$status" -eq 4 ] && contains "other-anderton: RESULT: the host fix is deployed."'
+hc_retire hc-peer-result --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+hc_spawn hc-role
+hc_report
+hc_typed "Keep the old export path until Friday."
+jq -nc --arg sid "$hc_sid" --arg root "$work/hc-role-root" '{root: $root, scope: "fixture-ops", provider: "claude", sessionId: $sid}' \
+  > "$CLAUDE_CONFIG_DIR/anderton/hc-role-claim.json"
+hc_report
+hc_retire hc-role
+check "a worker session that holds an Anderton role is still held after its RESULT: to another Anderton" \
+  eval '[ "$status" -eq 4 ] && contains "the user: Keep the old export path until Friday."'
+rm "$CLAUDE_CONFIG_DIR/anderton/hc-role-claim.json"
+hc_retire hc-role
+check "and once it holds none, the same RESULT: is its report again" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-role" ]'
+
 # Only a RESULT: says the work is done: a question, a block or an answer, from anyone, leaves the hold in place.
 for kind in QUESTION ANSWER BLOCKED; do
   hc_name="hc-not-done-$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')"
@@ -1683,11 +1705,11 @@ check "but holds the same deploy sent again" [ "$status" -eq 2 ]
 send eea-1 "$epsilon" epsilon-host '"ANSWER: yes, the backfill can wait."'
 check "and lets it answer the project's holder" [ "$status" -eq 0 ]
 gate eea-1 "$epsilon" epsilon-host '"RESULT: export fixed, PR https://example.invalid/pr/6"'
-check "but never a RESULT:, which is a worker's completion report" eval '[ "$status" -eq 2 ] && contains "completion report"'
+check "and a RESULT:, which between Andertons is a message like any other" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 gate eeh-1 "$epsilon" epsilon-fleet-a '"RESULT: the export moved to Thursday."'
-check "nor the other way, from the repository's holder to a project's holder" eval '[ "$status" -eq 2 ] && contains "completion report"'
+check "the other way too, from the repository's holder to a project's holder" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 gate eea-1 "$epsilon" epsilon-fleet-b '"RESULT: the export moved to Thursday."'
-check "nor between two projects' holders" eval '[ "$status" -eq 2 ] && contains "completion report"'
+check "and between two projects' holders" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 gate eea-1 "$epsilon" epsilon-host '"DEPLOY:"'
 check "and no Anderton sends another a kind with nothing after it" eval '[ "$status" -eq 2 ] && contains "nothing after it"'
 gate eeh-1 "$epsilon" epsilon-fleet-a '"QUESTION:"'
@@ -1752,6 +1774,21 @@ check "reporting to the session that started it, it has a worker's kinds" [ "$st
 gate eea-1 "$epsilon" epsilon-other '"Got it."'
 check "and is held like a worker" [ "$status" -eq 2 ]
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-host.json" "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
+
+# An Anderton in another repository is reached the same way, though the sender is recorded as its worker.
+mkdir "$work/eta"
+eta="$work/eta"
+spawn; p_wg=$pid; session "$p_wg" ewg-1 "$eta" eta-workgroup "$(date +%s)000"
+claim_status ewg-1 "$p_wg" --project workgroup:fixture-ops
+check "a workgroup's Anderton claims its role in another repository" [ "$status" -eq 0 ]
+jq -nc --arg d "$epsilon" '{name: "epsilon-fleet-a", dir: $d, spawner: "eta-workgroup", spawnerSession: "ewg-1"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
+send eea-1 "$epsilon" eta-workgroup '"The export schedule moved to Thursday; your queue job can drop its Wednesday run."'
+check "a project's Anderton writes to a workgroup's Anderton in another repository with no kind" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+send eea-1 "$epsilon" eta-workgroup '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
+check "or with a RESULT:" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+send eea-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_wg.sock" '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
+check "but the same message again, by socket, is held as a repeat" eval '[ "$status" -eq 2 ] && contains "repeats, word for word"'
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
 
 # Without ps, a holder cannot be proven live, so nothing is held, a scope's holder's repeat included.
 send eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'

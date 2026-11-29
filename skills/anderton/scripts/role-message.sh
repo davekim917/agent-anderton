@@ -1,59 +1,129 @@
 #!/usr/bin/env bash
+# Queues a message for another live Anderton on this host, of any provider, in any repository: by its name or scope
+# (--to), by scope (--project), or the repository Anderton of --root or of the caller's own repository. The recipient's
+# watch delivers it: into a Codex thread's queue, an agy pane, or a Claude session's Stop hook. Messages to one recipient
+# wait in order behind the one being delivered.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
 usage() {
-  echo "usage: role-message.sh [--project <name>] '<message>'" >&2
+  echo "usage: role-message.sh [--to <name or scope> | --project <scope>] [--root <path>] '<message>'" >&2
+  echo "With neither --to nor --project it goes to the repository Anderton of --root, or of this session's repository." >&2
   exit 2
 }
-scope=""
-if [ "${1:-}" = --project ]; then
-  if [ "$#" -ne 3 ] || [ -z "$2" ]; then usage; fi
-  scope=$2
-  shift 2
-fi
+to="" scope="" target_root=""
+while [ "$#" -gt 1 ]; do
+  case $1 in
+    --to) [ -n "${2:-}" ] || usage; to=$2; shift 2 ;;
+    --project) [ -n "${2:-}" ] || usage; scope=$2; shift 2 ;;
+    --root) [ -n "${2:-}" ] || usage; target_root=$(project_root "$2"); shift 2 ;;
+    *) usage ;;
+  esac
+done
 [ "$#" -eq 1 ] || usage
+if [ -n "$to" ] && [ -n "$scope" ]; then usage; fi
 body=$1
 case $body in *[![:space:]]*) ;; *) usage ;; esac
 status=0
 kind=$(printf '%s' "$body" | "$anderton_scripts/claude-worker.py" report-kind "RESULT|QUESTION|BLOCKED|ANSWER|DIRECTION|DEPLOY|LOOKUP" 2>/dev/null) ||
   status=$?
-if [ "$status" = 0 ] && [ "$kind" = RESULT ]; then
-  echo "RESULT: is a worker's completion report. Andertons send each other a deploy to run, a lookup, a question or an answer." >&2
-  exit 2
-fi
 if [ "$status" = 4 ]; then
   echo "A kind with nothing after it says nothing. Say after it what you need." >&2
   exit 2
 fi
+
 root=$(invoking_root)
-take_repository_lock "$root"
 source=$(caller_claim "$root")
-target=$(holder_record "$root" "$scope")
-if [ -z "$source" ] || [ -z "$target" ] || [ "$source" = "$target" ]; then
-  echo "Two distinct Anderton claims in this repository are required." >&2
+if [ -z "$source" ]; then
+  for r in "$holders"/*.json; do
+    if [ -f "$r" ] && caller_matches_claim "$r"; then
+      source=$r
+      break
+    fi
+  done
+fi
+if [ -z "$source" ]; then
+  echo "This session holds no Anderton role, so there is no claim to send from." >&2
   exit 1
 fi
-if [ "$(record_provider "$source")" = claude ] && [ "$(record_provider "$target")" = claude ]; then
-  echo "Use Claude Code SendMessage for a Claude-to-Claude Anderton message." >&2
-  exit 2
+
+# The claims that match the address, the sender's own excepted: name, scope, root and provider, one per line.
+describe() {
+  printf '  %s\t%s\t%s\t%s\n' "$(claim_name "$1")" "$(jq -r '.scope // "repository"' "$1")" "$(jq -r '.root // empty' "$1")" \
+    "$(record_provider "$1")"
+}
+matches() {
+  local r
+  if [ -z "$to$scope" ]; then
+    r=$(holder_record "${target_root:-$root}")
+    if [ -n "$r" ] && [ "$r" != "$source" ]; then printf '%s\n' "$r"; fi
+    return 0
+  fi
+  for r in "$holders"/*.json; do
+    [ -f "$r" ] && [ "$r" != "$source" ] || continue
+    if [ -n "$target_root" ] && [ "$(jq -r '.root // empty' "$r")" != "$target_root" ]; then continue; fi
+    if [ -n "$scope" ]; then
+      [ "$(jq -r '.scope // empty' "$r")" = "$scope" ] || continue
+    elif [ "$(claim_name "$r")" != "$to" ] && [ "$(jq -r '.scope // empty' "$r")" != "$to" ]; then
+      continue
+    fi
+    printf '%s\n' "$r"
+  done
+}
+target="" found=0 gone=0
+while IFS= read -r r; do
+  [ -n "$r" ] || continue
+  if [ "$(claim_state "$r")" = gone ]; then
+    gone=$((gone + 1))
+    continue
+  fi
+  found=$((found + 1))
+  target=$r
+done <<EOF
+$(matches)
+EOF
+if [ "$found" -ne 1 ]; then
+  if [ "$found" -eq 0 ] && [ "$gone" -gt 0 ]; then
+    echo "The destination Anderton no longer holds this role." >&2
+  elif [ "$found" -eq 0 ]; then
+    echo "No live Anderton matches that address. The Anderton claims on this host:" >&2
+  else
+    echo "More than one live Anderton matches that address; narrow it with --root or --to <name>. The matches and the rest:" >&2
+  fi
+  if [ "$found" -ne 0 ] || [ "$gone" -eq 0 ]; then
+    for r in "$holders"/*.json; do
+      if [ -f "$r" ] && [ "$r" != "$source" ] && [ "$(claim_state "$r")" != gone ]; then describe "$r" >&2; fi
+    done
+  fi
+  exit 1
 fi
-if [ -n "$scope" ] && [ "$(jq -r '.scope // empty' "$source")" != "" ]; then
-  echo "Project Anderton messages route through the repository Anderton." >&2
-  exit 2
-fi
-if [ "$(claim_state "$target")" = gone ]; then
+
+troot=$(jq -r '.root // empty' "$target")
+take_repository_lock "${troot:-$root}"
+if [ ! -f "$target" ] || [ "$(claim_state "$target")" = gone ]; then
   echo "The destination Anderton no longer holds this role." >&2
   exit 1
 fi
-if jq -e '.peerMessage != null' "$target" >/dev/null; then
-  echo "The destination Anderton has a pending peer message." >&2
+tname=$(claim_name "$target")
+# Two answers can be the same short word to different questions; anything else sent twice in the window says nothing new.
+window=${ANDERTON_REPEAT_WINDOW:-1800}
+case $window in '' | *[!0-9]*) window=1800 ;; esac
+mkdir -p "$holders/reports"
+hash=$(printf '%s' "$body" | cksum | tr -s ' ' '-')
+state="$holders/reports/$(printf 'role-message\n%s\n%s' "$source" "$target" | cksum | cut -d' ' -f1)"
+if [ "$kind" != ANSWER ] && [ -f "$state" ] && read -r at sum < "$state" && [ "$sum" = "$hash" ] &&
+  [ $(($(date +%s) - at)) -lt "$window" ]; then
+  echo "Not queued: it repeats, word for word, your last message to \"$tname\". Send again only when something changed, and say what." >&2
   exit 1
 fi
 token=$(python3 -c 'import uuid; print(uuid.uuid4())')
 updated=$(mktemp "$target.XXXXXX")
-jq --arg id "$token" --arg from "$(claim_name "$source")" --arg body "$body" '
-  .peerMessage = {id: $id, from: $from, text: $body}' "$target" > "$updated" &&
+jq --arg id "$token" --arg from "$(claim_name "$source")" --arg scope "$(jq -r '.scope // empty' "$source")" \
+  --arg root "$(jq -r '.root // empty' "$source")" --arg body "$body" "$peer_promote"'
+  | {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body} as $m
+  | if .peerMessage == null then .peerMessage = $m else .peerQueue = ((.peerQueue // []) + [$m]) end' "$target" > "$updated" &&
   mv -f "$updated" "$target"
-echo "Queued peer message $token for Anderton thread $(jq -r .sessionId "$target")."
+printf '%s %s\n' "$(date +%s)" "$hash" >| "$state"
+ahead=$(jq '[.peerMessage // empty] + (.peerQueue // []) | length - 1' "$target")
+echo "Queued peer message $token for Anderton $tname ($(jq -r '.scope // "repository"' "$target") in $(jq -r '.root // empty' "$target")), $ahead ahead of it. Its watch delivers it when $tname is idle."

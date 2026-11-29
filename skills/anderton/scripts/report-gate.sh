@@ -7,8 +7,9 @@
 # succeeds (PostToolUse) it records the message, so a send that failed or was denied is never counted as sent.
 # It judges a message from a worker spawn.sh started to the session that started it, and a message from any session
 # in a repository to that repository's live Anderton. A worker's report needs its kind because the milestone event and
-# a Codex or agy Anderton's transcript sweep read it. One Anderton writing to another needs none: whether it should
-# write at all is the skill's instruction, since a label cannot tell a warranted message from chatter.
+# a Codex or agy Anderton's transcript sweep read it. One Anderton writing to another live Anderton, in any repository,
+# needs none, and may send any: whether it should write at all is the skill's instruction, since a label cannot tell a
+# warranted message from chatter.
 # It blocks (exit 2, the reason on stderr) and never prints a decision, so it cannot approve anything. The body runs in
 # a subshell that reports a block as 10, so a crash, which bash may report as 2, is read as allow. On any failure it
 # exits 0 and prints nothing.
@@ -58,9 +59,9 @@ EOF
   [ -z "$home_dir" ] || cwd=$home_dir
   [ -n "$cwd" ] || exit 0
 
-  # Who the sender is comes first. A role holder writing to another role holder passes peer_gate; the repository's
-  # Anderton is held nowhere else.
-  local own=""
+  # Who the sender is comes first. A role holder writing to another live role holder, in any repository, is held only
+  # for a kind with nothing after it or a word-for-word repeat; the repository's Anderton is held nowhere else.
+  local own="" kind="" kinds="ANSWER" report="" required=""
   root=$(project_root "$cwd")
   project=$(holder_record "$root")
   if [ -n "$project" ] && names_sender "$project"; then own=$project; fi
@@ -69,7 +70,42 @@ EOF
   done <<EOF
 $(project_holders "$root")
 EOF
-  if [ -n "$own" ] && to_role_holder "$root" "$own"; then peer_gate; fi
+  if [ -n "$own" ] && to_role_holder "$own"; then
+    peer_gate
+    recipient=$peer_name rkey="pid:$peer_pid"
+  else
+    worker_gate
+  fi
+
+  # Two answers can be the same short word to different questions.
+  [ "$kind" != ANSWER ] || exit 0
+  local state at sum window=${ANDERTON_REPEAT_WINDOW:-1800} keep=1440
+  case $window in '' | *[!0-9]*) exit 0 ;; esac
+  [ $((window / 60 + 1)) -le "$keep" ] || keep=$((window / 60 + 1))
+  mkdir -p "$pending" 2>/dev/null || exit 0
+  find "$holders/reports" -name routes -type d -prune -o -type f -mmin +"$keep" -exec rm -f {} + 2>/dev/null
+  hash=$(printf '%s' "$input" | jq -j '.tool_input.message' 2>/dev/null | cksum | tr -s ' ' '-')
+  state="$holders/reports/$(printf '%s\n%s' "$sid" "$rkey" | cksum | cut -d' ' -f1)"
+  if [ -f "$state" ] && read -r at sum 2>/dev/null < "$state" && [ "$sum" = "$hash" ] && [ $(($(date +%s) - at)) -lt "$window" ]; then
+    echo "Not sent: it repeats, word for word, your last message to \"$recipient\". Send again only when something changed, and say what." >&2
+    exit 10
+  fi
+  local milestone=""
+  # A milestone carries its kind and the PR and issue links in it, each rebuilt from its parts; nothing else of the text.
+  if [ -n "${ANDERTON_EVENT_COMMAND:-}" ] && [ -n "$report" ]; then
+    milestone=$(printf '%s' "$input" | jq -c --slurpfile w "$wrec" --arg kind "$kind" '
+      (.tool_input.message // "" | tostring) as $msg
+      | $w[0] | {claim: (.spawnerClaimId // ""), scope: (.spawnerScope // ""), worker: (.name // ""), kind: $kind,
+        links: ([$msg | scan("https://github\\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})/(pull|issues)/([0-9]{1,9})(?![0-9A-Za-z_])")
+          | "https://github.com/\(.[0])/\(.[1])/\(.[2])/\(.[3])"] | unique | .[0:10])}' 2>/dev/null) || milestone=""
+  fi
+  [ -z "$id" ] || printf '%s\n%s\n%s\n' "$state" "$hash" "$milestone" >| "$pending/$id" 2>/dev/null
+  exit 0
+}
+
+# Anyone else's message, to its repository's live Anderton or a worker's to the session that started it. Shares main's
+# locals: it sets recipient, rkey, kind and report, or exits.
+worker_gate() {
   if [ -n "$own" ] && [ "$own" = "$project" ]; then exit 0; fi
   wrec=$(worker_record "$name" "$cwd" "$sid" "$pid" "$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null)")
   if [ -n "$wrec" ]; then
@@ -101,7 +137,6 @@ EOF
   # A worker's report needs its kind. A project's Anderton writing to the repository's Anderton is not reporting, even
   # when it is recorded as a worker; reporting to the session that started it, it is a worker like any other.
   # A session that holds no role and no Anderton started learns the kinds only from this hold: nothing else reaches it.
-  local kind="" kinds="ANSWER" report="" required=""
   if [ -n "$worker" ] && { [ -z "$scope" ] || [ -z "$to_repo" ]; }; then
     report=1 required=1
     kinds="RESULT|QUESTION|BLOCKED|ANSWER"
@@ -125,46 +160,21 @@ EOF
     } >&2
     exit 10
   fi
-
-  # Two answers can be the same short word to different questions.
-  [ "$kind" != ANSWER ] || exit 0
-  local state at sum window=${ANDERTON_REPEAT_WINDOW:-1800} keep=1440
-  case $window in '' | *[!0-9]*) exit 0 ;; esac
-  [ $((window / 60 + 1)) -le "$keep" ] || keep=$((window / 60 + 1))
-  mkdir -p "$pending" 2>/dev/null || exit 0
-  find "$holders/reports" -name routes -type d -prune -o -type f -mmin +"$keep" -exec rm -f {} + 2>/dev/null
-  hash=$(printf '%s' "$input" | jq -j '.tool_input.message' 2>/dev/null | cksum | tr -s ' ' '-')
-  state="$holders/reports/$(printf '%s\n%s' "$sid" "$rkey" | cksum | cut -d' ' -f1)"
-  if [ -f "$state" ] && read -r at sum 2>/dev/null < "$state" && [ "$sum" = "$hash" ] && [ $(($(date +%s) - at)) -lt "$window" ]; then
-    echo "Not sent: it repeats, word for word, your last message to \"$recipient\". Send again only when something changed, and say what." >&2
-    exit 10
-  fi
-  local milestone=""
-  # A milestone carries its kind and the PR and issue links in it, each rebuilt from its parts; nothing else of the text.
-  if [ -n "${ANDERTON_EVENT_COMMAND:-}" ] && [ -n "$report" ]; then
-    milestone=$(printf '%s' "$input" | jq -c --slurpfile w "$wrec" --arg kind "$kind" '
-      (.tool_input.message // "" | tostring) as $msg
-      | $w[0] | {claim: (.spawnerClaimId // ""), scope: (.spawnerScope // ""), worker: (.name // ""), kind: $kind,
-        links: ([$msg | scan("https://github\\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})/(pull|issues)/([0-9]{1,9})(?![0-9A-Za-z_])")
-          | "https://github.com/\(.[0])/\(.[1])/\(.[2])/\(.[3])"] | unique | .[0:10])}' 2>/dev/null) || milestone=""
-  fi
-  [ -z "$id" ] || printf '%s\n%s\n%s\n' "$state" "$hash" "$milestone" >| "$pending/$id" 2>/dev/null
-  exit 0
 }
 
-# True when $to addresses the live holder of a role in repository $1 other than holder record $2.
+# True when $to addresses the live holder of a role, in any repository on this host, other than holder record $1. Sets
+# peer_pid and peer_name to that holder's.
 to_role_holder() {
-  local r p
-  while IFS= read -r r; do
-    if [ -z "$r" ] || [ "$r" = "$2" ]; then continue; fi
-    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
-    if [ -n "$p" ] && is_holder "$sessions/$p.json" "$r" &&
-      addresses "$p" "$(jq -r '.name // empty' "$sessions/$p.json" 2>/dev/null)"; then
+  local r
+  for r in "$holders"/*.json "$legacy_holder"; do
+    if [ ! -f "$r" ] || [ "$r" = "$1" ]; then continue; fi
+    peer_pid=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    peer_name=$(jq -r '.name // empty' "$sessions/$peer_pid.json" 2>/dev/null)
+    if [ -n "$peer_pid" ] && is_holder "$sessions/$peer_pid.json" "$r" && addresses "$peer_pid" "$peer_name"; then
+      peer_name=${peer_name:-the Anderton}
       return 0
     fi
-  done <<EOF
-$(project_holders "$1")
-EOF
+  done
   return 1
 }
 
@@ -183,17 +193,13 @@ warn_no_parser() {
   exit 0
 }
 
-# One Anderton writing to another: never a RESULT:, a worker's completion report and the one a retirement hold waits
-# for, and never a kind with nothing after it. Anything else, or a parser that cannot answer, passes.
+# One Anderton writing to another: any kind or none, only never a kind with nothing after it. Sets kind for the repeat
+# check. A parser that cannot answer passes.
 peer_gate() {
-  local kind status=0
+  local status=0
   warn_no_parser
   kind=$(printf '%s' "$input" | jq -j '.tool_input.message // ""' 2>/dev/null |
     "$anderton_scripts/claude-worker.py" report-kind "RESULT|QUESTION|BLOCKED|ANSWER|DIRECTION|DEPLOY|LOOKUP" 2>/dev/null) || status=$?
-  if [ "$status" = 0 ] && [ "$kind" = RESULT ]; then
-    echo "Not sent: RESULT: is a worker's completion report. Between Andertons, say what you need: a deploy to run, a lookup, a question or an answer." >&2
-    exit 10
-  fi
   if [ "$status" = 4 ]; then
     echo "Not sent: a kind with nothing after it says nothing. Say after it what you need." >&2
     exit 10
