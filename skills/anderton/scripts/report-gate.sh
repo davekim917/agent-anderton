@@ -72,6 +72,7 @@ $(project_holders "$root")
 EOF
   if [ -n "$own" ] && to_role_holder "$own"; then
     peer_gate
+    if [ "$own" = "$project" ]; then exit 0; fi
     recipient=$peer_name rkey="pid:$peer_pid"
   else
     worker_gate

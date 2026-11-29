@@ -462,8 +462,8 @@ message() {
     printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$peer" "$from" "$where" \
       "$(jq -r '.peerMessage.text // empty' "$record")"
     if [ -n "$where" ]; then
-      printf "\nTo reply: %q --to %q --root %q '<message>'\n" "$scripts/role-message.sh" "$from" \
-        "$(jq -r '.peerMessage.fromRoot' "$record")"
+      printf "\nTo reply: %q%s --root %q '<message>'\n" "$scripts/role-message.sh" \
+        "$(jq -r '.peerMessage.fromScope // empty | " --project \(@sh)"' "$record")" "$(jq -r '.peerMessage.fromRoot' "$record")"
     fi
   fi
   if [ -n "$new" ]; then

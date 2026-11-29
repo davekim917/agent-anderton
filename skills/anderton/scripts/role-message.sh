@@ -53,6 +53,7 @@ describe() {
   printf '  %s\t%s\t%s\t%s\n' "$(claim_name "$1")" "$(jq -r '.scope // "repository"' "$1")" "$(jq -r '.root // empty' "$1")" \
     "$(record_provider "$1")"
 }
+# matches [root]: the claims the address names, in that repository when one is given.
 matches() {
   local r
   if [ -z "$to$scope" ]; then
@@ -62,7 +63,7 @@ matches() {
   fi
   for r in "$holders"/*.json; do
     [ -f "$r" ] && [ "$r" != "$source" ] || continue
-    if [ -n "$target_root" ] && [ "$(jq -r '.root // empty' "$r")" != "$target_root" ]; then continue; fi
+    if [ -n "${1:-}" ] && [ "$(jq -r '.root // empty' "$r")" != "$1" ]; then continue; fi
     if [ -n "$scope" ]; then
       [ "$(jq -r '.scope // empty' "$r")" = "$scope" ] || continue
     elif [ "$(claim_name "$r")" != "$to" ] && [ "$(jq -r '.scope // empty' "$r")" != "$to" ]; then
@@ -71,18 +72,25 @@ matches() {
     printf '%s\n' "$r"
   done
 }
-target="" found=0 gone=0
-while IFS= read -r r; do
-  [ -n "$r" ] || continue
-  if [ "$(claim_state "$r")" = gone ]; then
-    gone=$((gone + 1))
-    continue
-  fi
-  found=$((found + 1))
-  target=$r
-done <<EOF
-$(matches)
+# resolve [root]: sets target to the one live match, found to the live matches and gone to the gone ones.
+resolve() {
+  local r
+  target="" found=0 gone=0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    if [ "$(claim_state "$r")" = gone ]; then
+      gone=$((gone + 1))
+      continue
+    fi
+    found=$((found + 1))
+    target=$r
+  done <<EOF
+$(matches "${1:-}")
 EOF
+}
+# A name or scope is looked up in --root, else in the caller's own repository first and on the whole machine after.
+resolve "${target_root:-$root}"
+if [ -z "$target_root" ] && [ "$found" -eq 0 ] && [ "$gone" -eq 0 ]; then resolve; fi
 if [ "$found" -ne 1 ]; then
   if [ "$found" -eq 0 ] && [ "$gone" -gt 0 ]; then
     echo "The destination Anderton no longer holds this role." >&2
@@ -107,12 +115,13 @@ if [ ! -f "$target" ] || [ "$(claim_state "$target")" = gone ]; then
 fi
 tname=$(claim_name "$target")
 # Two answers can be the same short word to different questions; anything else sent twice in the window says nothing new.
+# The repository's Anderton is held nowhere.
 window=${ANDERTON_REPEAT_WINDOW:-1800}
 case $window in '' | *[!0-9]*) window=1800 ;; esac
 mkdir -p "$holders/reports"
 hash=$(printf '%s' "$body" | cksum | tr -s ' ' '-')
 state="$holders/reports/$(printf 'role-message\n%s\n%s' "$source" "$target" | cksum | cut -d' ' -f1)"
-if [ "$kind" != ANSWER ] && [ -f "$state" ] && read -r at sum < "$state" && [ "$sum" = "$hash" ] &&
+if [ "$kind" != ANSWER ] && [ "$(jq -r '.scope // empty' "$source")" != "" ] && [ -f "$state" ] && read -r at sum < "$state" && [ "$sum" = "$hash" ] &&
   [ $(($(date +%s) - at)) -lt "$window" ]; then
   echo "Not queued: it repeats, word for word, your last message to \"$tname\". Send again only when something changed, and say what." >&2
   exit 1

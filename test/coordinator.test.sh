@@ -169,7 +169,7 @@ stop_input | claude_role env ANDERTON_WATCH_TICK=1 "$script/watch.sh" > "$tmp/wa
 [ "$watch_status" = 2 ]
 grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"
 grep -qF "from Anderton fixture-codex (tools in $PWD)" "$tmp/wake"
-grep -qF -- "--to fixture-codex --root $PWD" "$tmp/wake"
+grep -qF -- "role-message.sh --project 'tools' --root $PWD '<message>'" "$tmp/wake"
 peer_id=$(jq -er '.peerMessage | select(.attemptedAt > 0) | .id' "$root_claim")
 jq -nc --arg peer "$peer_id" '{type:"queue-operation",operation:"enqueue",
   sessionId:"fixture-claude",content:("Peer message " + $peer + " from Anderton fixture.")}' >> "$coordinator_transcript"
@@ -207,8 +207,19 @@ jq -nc --arg root "$site_root" --argjson pid "$site_pid" '{root:$root, scope:nul
   pid:$pid, claimId:"fixture-site-claim"}' > "$site_claim"
 claude_role "$script/role-message.sh" --root "$site_root" "The shared scheduler config moved; rebase before your next deploy."
 jq -e '.peerMessage.text == "The shared scheduler config moved; rebase before your next deploy." and .peerMessage.from == "fixture-claude"' "$site_claim" >/dev/null
+# A scope another repository also has is looked up in the caller's own repository first.
+tools_claim="$claims/$(printf '%s\nscope=%s' "$PWD" tools | git hash-object --stdin).json"
+ops_tools="$claims/$(printf '%s\nscope=%s' "$ops_root" tools | git hash-object --stdin).json"
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"tools", provider:"codex",
+  sessionId:"019a0000-ffff-7222-8333-444455556666", codexHome:$home, name:"ops-tools", claimId:"fixture-ops-tools"}' > "$ops_tools"
+claude_role "$script/role-message.sh" --project tools "The catalog schema gained a column; regenerate the fixtures."
+jq -e '.peerMessage.text == "The catalog schema gained a column; regenerate the fixtures."' "$tools_claim" >/dev/null
+jq -e 'has("peerMessage") | not' "$ops_tools" >/dev/null
+claude_role "$script/role-message.sh" --project tools --root "$ops_root" "The ops catalog moved too."
+jq -e '.peerMessage.text == "The ops catalog moved too."' "$ops_tools" >/dev/null
+jq 'del(.peerMessage)' "$tools_claim" > "$tmp/updated-claim" && mv "$tmp/updated-claim" "$tools_claim"
 kill "$site_pid"
-rm -f "$ops_claim" "$site_claim" "$CLAUDE_CONFIG_DIR/sessions/$site_pid.json"
+rm -f "$ops_claim" "$ops_tools" "$site_claim" "$CLAUDE_CONFIG_DIR/sessions/$site_pid.json"
 
 rm -f "$claims/"*.json
 codex_role "$script/claim.sh"

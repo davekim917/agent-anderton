@@ -485,9 +485,11 @@ script checks whether a message is warranted.
 `role-message.sh --to <name or scope> '<message>'` reaches any live Anderton on the machine, in any
 repository, project or workgroup, whatever runtime either end runs (`--root <path>` narrows it to one
 repository; with no `--to` it goes to the repository's Anderton). The recipient's watch delivers it when
-that Anderton is idle, and messages to one recipient queue in order. It refuses only a blank message, a
-kind with nothing after it, a word-for-word repeat within `ANDERTON_REPEAT_WINDOW`, and a claim that is
-gone. Two Claude Andertons can also use `SendMessage`.
+that Anderton is idle, and messages to one recipient queue in order. A name or scope is looked up in your own
+repository first. It refuses only a sender that holds no role, a blank message, a kind with nothing after it,
+a word-for-word repeat within `ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), a claim that is
+gone, and an address that matches no live Anderton or more than one, listing the live ones. Two Claude
+Andertons can also use `SendMessage`.
 
 <details>
 <summary><b>How it works</b></summary>
