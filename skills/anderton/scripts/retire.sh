@@ -307,10 +307,11 @@ elif [ "$launcher" != bg ]; then
   # However the tab read went, a worker's pane still showing its session means it runs, whatever its tab is called
   # now and whichever name claude agents lists it under.
   if [ -z "$mixed" ] && [ "$launcher" = herdr ] && [ -n "$pane" ] && [ -n "$claude_sid" ]; then
+    shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
       case $shown in gone | other) break ;; esac
       sleep 0.5
+      shown=$(herdr_claude_pane "$socket" "$pane" "$tab" "$claude_sid")
     done
     case $shown in
       gone | other) ;;

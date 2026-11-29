@@ -110,7 +110,12 @@ case "$1 $2" in
     echo "$3 $4" >> "$FAKE_LOG.keys"
     ;;
   "pane get")
-    # A pane in $FAKE_LOG.herdr-panes ("<server socket> <pane id> <title>"), or pane_not_found.
+    # A pane in $FAKE_LOG.herdr-panes ("<server socket> <pane id> <title>"), or pane_not_found, as it is from read
+    # number $FAKE_HERDR_PANE_GONE_AT on.
+    echo x >> "$FAKE_LOG.pane-gets"
+    if [ -n "${FAKE_HERDR_PANE_GONE_AT:-}" ] && [ "$(wc -l < "$FAKE_LOG.pane-gets")" -ge "$FAKE_HERDR_PANE_GONE_AT" ]; then
+      echo '{"error":{"code":"pane_not_found"}}'; exit 1
+    fi
     title=$(awk -v s="$sock" -v p="$3" '$1 == s && $2 == p { $1 = ""; $2 = ""; sub(/^  /, ""); print; f = 1 } END { exit !f }' "$FAKE_LOG.herdr-panes" 2>/dev/null) ||
       { echo '{"error":{"code":"pane_not_found"}}'; exit 1; }
     # $FAKE_LOG.pane-extra.<pane> holds more of herdr's pane fields (tab_id, agent_session) as one JSON object.
@@ -1485,6 +1490,14 @@ renamed_tab murky-renamed-tab w9:t66 '{tab_id: $t}'
 echo '[]' > "$FAKE_AGENTS"
 run "$scripts/retire.sh" murky-renamed-tab
 check "a pane herdr describes without its session keeps the unlisted worker" kept murky-renamed-tab w9:t66
+renamed_tab late-renamed-tab w9:t68 "$shows"
+echo '[]' > "$FAKE_AGENTS"
+: > "$FAKE_LOG.pane-gets"
+# Two reads around the conversation scan, then up to eleven while it waits: the pane is gone only on the last.
+run env FAKE_HERDR_CLOSE_FAIL=1 FAKE_HERDR_PANE_GONE_AT=13 "$scripts/retire.sh" late-renamed-tab
+check "a worker pane that is gone only on the last read after the close is retired" \
+  eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-late-renamed-tab" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/late-renamed-tab.json" ] &&
+    [ "$(wc -l < "$FAKE_LOG.pane-gets")" -eq 13 ]'
 renamed_tab flaky-renamed-tab w9:t67 "$shows"
 echo '[]' > "$FAKE_AGENTS"
 run env FAKE_HERDR_GET_GARBAGE_ONCE=1 "$scripts/retire.sh" flaky-renamed-tab
