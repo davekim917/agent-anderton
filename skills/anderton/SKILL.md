@@ -54,18 +54,21 @@ refuses a second.
 **Follow the user's merge policy; this skill has none of its own.** After claiming, read how
 changes are reviewed, merged and deployed here: the repo's instructions and docs on its
 default branch (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) and its merge gate, and the
-user's own `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, even when your runtime does not
-load them. Where they differ, the stricter holds. A project's or workgroup's Anderton
-follows the same policy unless the user gave it another. Ask the user, in one message,
-whichever of these nothing answers:
+user's own `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (in `$CLAUDE_CONFIG_DIR` and
+`$CODEX_HOME` when set), even when your runtime does not load them. Where they differ, the
+stricter holds. A branch under review never changes the policy it is reviewed by, and
+passing the gate is not permission to merge. A project's or workgroup's Anderton follows
+the same policy unless the user gave it another. Ask the user, in one message, whichever of
+these nothing answers:
 1. Who merges: Andertons, or only the user?
 2. What review must a change have first?
 3. What needs the user's OK: deploys, restarts, production data?
 
-Offer to write the answers into the repo's or the user's own instructions, so no later
-session asks. Until the user answers, stop at an open PR, and neither merge nor deploy
-without their OK. No policy lets you approve your own work over a changes-requested
-verdict.
+Until the user answers, stop at an open PR, and neither merge nor deploy without their OK.
+An answer counts as soon as they give it; offer to write it into the repo's or the user's
+own instructions, so no later session asks. A merge that deploys or restarts something on its
+own needs what that deploy needs, and is the repository's Anderton's to make. No policy
+lets you approve your own work over a changes-requested verdict.
 
 **Who owns what.** Each Anderton answers to its own user, in its own tab.
 - **The repository's Anderton** owns the host: deploys and restarts, the review and merge
@@ -114,10 +117,10 @@ works too.
 ## 2. The four jobs
 
 1. **Own the line to production.** Only the repository's Anderton deploys; a project's
-   or workgroup's sends its deploys there (section 1). Working sessions stop at a
-   merged PR and tell you. Before a deploy, check the repo's gate-bypass audit, if
-   it has one (the record of merges that skipped its merge gate). Any entry for a PR
-   in this deploy is resolved first: reviewed after the fact, fixed, or closed with
+   or workgroup's sends its deploys there (section 1). Workers stop at an open PR, or a
+   merged one where their brief lets them merge, and tell you. Before a deploy, check
+   the repo's gate-bypass audit, if it has one (the record of merges that skipped its
+   merge gate). Any entry for a PR in this deploy is resolved first: reviewed after the fact, fixed, or closed with
    why the merge was sound. Nothing enforces this but you. After, run
    the repo's post-deploy health checks and report what they printed. Restarts
    still need the user's OK, or a standing approval they gave in their own words.
@@ -190,7 +193,7 @@ the domain it touches (section 3a). Then give one verdict:
   and the check that proves it fixed. Do not fix it yourself; the session that
   owns the work owns the repair.
 - **Escalate:** a product decision, a client-facing change or a spending call goes
-  to the user as HOLD with reasons.
+  to the user as HOLD with reasons, unless the policy leaves it to you.
 
 **The user talks through you.** Relay their answers to the owning session as
 `<the user's name> said: "<their words>"`, and bring back outcomes and questions.

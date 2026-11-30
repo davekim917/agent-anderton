@@ -67,7 +67,7 @@ Gathered 2026-10-12. Counts and claims below are the authors' own unless marked.
 ## Where this bar disagrees with a source
 
 - Tan runs agents that merge their own PRs overnight. Here the user's merge policy
-  decides, and with none written the Anderton does not merge, because not every change
+  decides, and without one the Anderton does not merge, because not every change
   is verifiable end to end.
 - OpenAI's layered architecture has more boundaries than the deep-module advice
   suggests. The two agree on the goal, predicting where code lives without reading

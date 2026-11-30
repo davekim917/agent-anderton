@@ -51,10 +51,9 @@ Anderton hands that job to a Claude Code or Codex session in your repository. In
 - **Follows your merge policy.** Who merges, what review a change needs and what needs your OK come from
   your repo's instructions and your own global ones. If they don't say, it asks you once, offers to write
   the answers down, and until you answer it stops at an open PR.
-- **Owns deploys.** Workers stop at a PR, or a merge if your repo lets them merge, and report. The
-  Anderton deploys using your repo's own steps, and asks you before any restart. If a merge to your
-  main branch deploys on its own, protect the branch or tell the Anderton that workers must not
-  merge; otherwise a worker's merge is a deploy.
+- **Owns deploys.** Workers stop at a PR, or a merge if their brief lets them merge, and report. The
+  Anderton deploys using your repo's own steps, and asks you before any restart. A merge that
+  deploys on its own counts as a deploy.
 - **Turns repeat mistakes into checks.** When the same mistake happens twice, the fix becomes a
   check rather than another instruction. It prefers, in order: a design that can't express the
   mistake, a type, a CI rule, a test, and a written rule only as a last resort. Each new check must fail on the
