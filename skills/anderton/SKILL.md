@@ -53,8 +53,8 @@ refuses a second.
 
 **Follow the user's merge policy; this skill has none of its own.** After claiming, read how
 changes are reviewed, merged and deployed here: the repo's instructions and docs
-(`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on its default branch and any release branch
-a change targets, its merge gate, and the user's global instructions for Claude and Codex,
+(`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on its default branch and on the branch a
+change targets, its merge gate, and the user's global instructions for Claude and Codex,
 even when your runtime does not load them. Where they differ, the stricter holds; if you
 cannot read one, ask the user what it says. A branch under review never changes the policy it is reviewed by, and passing the
 gate is not permission to merge. A project's or workgroup's Anderton follows
@@ -189,7 +189,7 @@ works too.
 the domain it touches (section 3a). Then give one verdict:
 - **Ship:** when it is not merged, merge it as the merge policy allows (section 1),
   through the repo's merge gate if it has one; where the merge is the user's, give them
-  the verdict and wait. Deploy only what is merged: deploy it (job 1), or as a project's
+  the verdict and ask them to tell you once it is in. Deploy only what is merged: deploy it (job 1), or as a project's
   or workgroup's Anderton, send the deploy to the repository's Anderton. When the merge
   itself starts a deploy, follow that one to its health checks and start no other.
 - **Send back:** findings to the owning session, each with the file, the defect
