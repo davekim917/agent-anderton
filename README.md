@@ -313,7 +313,8 @@ Its Anderton's watch, whether that runs on Claude Code, Codex or agy, reads each
 `~/.gemini/antigravity-cli/brain/<session>/.system_generated/logs/transcript_full.jsonl` once herdr shows it idle or
 done, and wakes the Anderton once with the last message and its kind; a workgroup role's `RESULT:`, `QUESTION:` or
 `BLOCKED:` is also a `milestone` event. With no such log, or a turn that ended with no final message, it sends the
-pane's screen instead. agy ends its turn while its own background task runs, and starts another when that finishes: such
+pane's screen instead, naming a kind a line of it opens with, with no `milestone` event and no way to see a background
+task. agy ends its turn while its own background task runs, and starts another when that finishes: such
 a turn with no kind is told only after `ANDERTON_AGY_TASK_WAIT` seconds (1800). An exit is told once two sweeps in a row
 find it. These scripts read nothing of what the worker was told, so `retire.sh` holds every agy worker until you pass
 `--reviewed-through`, then closes its pane and removes its worktree as for any worker.

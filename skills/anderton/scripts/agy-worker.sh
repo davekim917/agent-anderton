@@ -128,7 +128,7 @@ else
     idle | done) ;;
     *)
       case $agy_status in working | blocked) worked=1 ;; esac
-      seen="" screened=""
+      seen=""
       save
       exit 0
       ;;
@@ -143,8 +143,8 @@ $(printf '%s' "$log" | jq -r '[if .ended then "1" else "" end, (.tasks | tostrin
 EOF
 fi
 label="$name (agy ${session:-in herdr pane $pane})"
-# Every final message since the last one told that opens with a kind, and the turn just ended whatever it says. A turn
-# already told from the screen is not told again once its message is logged.
+# Every final message since the last one told that opens with a kind, and the turn just ended whatever it says. One agy
+# wrote before its screen was told was on that screen, however late its log shows it.
 while IFS= read -r end; do
   [ -n "$end" ] || continue
   key=$(printf '%s' "$end" | jq -r .key)
@@ -152,7 +152,7 @@ while IFS= read -r end; do
   kind=$(printf '%s' "$text" | "$anderton_scripts/claude-worker.py" report-kind 2>/dev/null) || kind=""
   last=$(printf '%s' "$end" | jq -r .last)
   if [ -n "$kind" ]; then milestone_once "$key" "$kind" "$text"; fi
-  if [ "$last" = true ] && [ -n "$ended" ] && [ -n "$agy_seq" ] && [ "$screened" = "$agy_seq" ]; then
+  if [ -n "$screened" ] && [ "$(printf '%s' "$end" | jq -r .at)" -lt "$screened" ]; then
     told=$key
     continue
   fi
@@ -186,12 +186,14 @@ if [ -z "$gone" ] && [ -z "$ended" ]; then
       if [ "$was_seen" = "screen $agy_seq" ]; then
         if [ -n "$log" ]; then why="with no final message"; else why="and its conversation could not be read" told=""; fi
         shown=$(screen || true)
-        kind=$(screen_kind "$shown")
-        printf '%s ended its turn %s%s. Its screen:\n%s\n' "$label" "${kind:+($kind) }" "$why" "$shown"
-        told_turn=1 screened=$agy_seq
-      else
-        seen="screen $agy_seq"
+        # With nothing read there is nothing to tell yet: the next sweep reads it again.
+        if [ -n "$shown" ]; then
+          kind=$(screen_kind "$shown")
+          printf '%s ended its turn %s%s. Its screen:\n%s\n' "$label" "${kind:+($kind) }" "$why" "$shown"
+          told_turn=1 screened=$(date +%s)
+        fi
       fi
+      if [ -z "$told_turn" ]; then seen="screen $agy_seq"; fi
     fi
   fi
 fi

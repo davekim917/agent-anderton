@@ -290,7 +290,7 @@ spawn() {
     pid=$!
     wait "$pid"
   else
-    sleep 900 >/dev/null 2>&1 &
+    sleep 3600 >/dev/null 2>&1 &
     pid=$!
     sleepers="$sleepers $pid"
   fi
@@ -4064,16 +4064,24 @@ agy_heard
 agy_agent agy idle "" "" "" 24
 printf 'Checked it.\n  QUESTION: example question on screen\n? for shortcuts\n' > "$work/agy-screen"
 agy_heard FAKE_SCREEN="$work/agy-screen"
+touch "$FAKE_LOG.read-broken"
+agy_heard FAKE_SCREEN="$work/agy-screen"
+rm "$FAKE_LOG.read-broken"
+check "a screen that could not be read is not told" agy_turn 0
 agy_heard FAKE_SCREEN="$work/agy-screen"
 check "a kind on that screen is named" eval 'agy_turn 1 && contains "ended its turn (QUESTION) with no final message"'
-agy_said "QUESTION: example question on screen"
+agy_entry '{type: "PLANNER_RESPONSE", created_at: (now - 60 | todate), content: "QUESTION: example question on screen"}'
+agy_asked
+agy_said "RESULT: later example done"
+agy_agent agy idle "" "" "" 26
 agy_heard
-check "and the message agy logs for that turn afterwards does not wake it twice" agy_turn 0
+check "and the message agy logs for that turn afterwards does not wake it twice, with a later turn told" eval 'agy_turn 1 &&
+  contains "RESULT: later example done" && ! contains "QUESTION: example question"'
 
 # The role that answers for a worker can change, and its first look can fail to deliver.
 agy_asked
 agy_said "RESULT: handed over"
-agy_agent agy idle "" "" "" 25
+agy_agent agy idle "" "" "" 27
 agy_heard
 check "a report told under one role" eval 'agy_turn 1 && contains "RESULT: handed over"'
 other_bookmarks="$CLAUDE_CONFIG_DIR/anderton/example-role.codex-probe/bookmarks"
