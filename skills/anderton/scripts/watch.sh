@@ -611,7 +611,7 @@ deliver_pending() {
 
 # A worker of this role blocking on a person mid-turn, and going back to work, to ANDERTON_EVENT_COMMAND (see emit_event
 # in session-lib.sh): no hook fires inside a turn, and this watch runs while the holder is idle. Turn hooks own working
-# and idle otherwise. A Codex or agy worker has no registry status, so it reports none.
+# and idle otherwise. A Codex worker has no registry status, so it reports none.
 status_seen="$holders/$key.statuses"
 registry_status() {
   [ -n "$1" ] || return 0

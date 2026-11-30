@@ -111,8 +111,8 @@ for r in "$holders"/workers/*.json; do
   agy_check "$r"
   if [ "$agy_state:$agy_status" = running:blocked ]; then
     # The watch tells each distinct line once, and drops what follows the tab: a later block is a line of its own.
-    printf '=== %s (agy, blocked on a person in herdr pane %s; open it to respond)%s\n' "$name" "$(jq -r '.pane // empty' "$r")" \
-      "${blocked:+${agy_change:+$(printf '\t%s' "$agy_change")}}"
+    printf '=== %s (agy, blocked on a person in herdr pane %s; open it to respond, or read it with worker.sh output %s)%s\n' "$name" \
+      "$(jq -r '.pane // empty' "$r")" "$name" "${blocked:+${agy_change:+$(printf '\t%s' "$agy_change")}}"
   fi
 done
 # The same for an agy Anderton's own checkout, against what it loaded when it claimed the role. It is told in its own

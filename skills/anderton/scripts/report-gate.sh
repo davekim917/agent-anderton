@@ -100,8 +100,13 @@ EOF
     exit 10
   fi
   local milestone=""
+  # A milestone carries its kind and the PR and issue links in it, each rebuilt from its parts; nothing else of the text.
   if [ -n "${ANDERTON_EVENT_COMMAND:-}" ] && [ -n "$report" ]; then
-    milestone=$(printf '%s' "$input" | jq -j '.tool_input.message // ""' 2>/dev/null | milestone_json "$wrec" "$kind") || milestone=""
+    milestone=$(printf '%s' "$input" | jq -c --slurpfile w "$wrec" --arg kind "$kind" '
+      (.tool_input.message // "" | tostring) as $msg
+      | $w[0] | {claim: (.spawnerClaimId // ""), scope: (.spawnerScope // ""), worker: (.name // ""), kind: $kind,
+        links: ([$msg | scan("https://github\\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})/(pull|issues)/([0-9]{1,9})(?![0-9A-Za-z_])")
+          | "https://github.com/\(.[0])/\(.[1])/\(.[2])/\(.[3])"] | unique | .[0:10])}' 2>/dev/null) || milestone=""
   fi
   [ -z "$id" ] || printf '%s\n%s\n%s\n' "$state" "$hash" "$milestone" >| "$pending/$id" 2>/dev/null
   exit 0
@@ -208,6 +213,22 @@ peer_gate() {
     echo "Not sent: a kind with nothing after it says nothing. Say after it what you need." >&2
     exit 10
   fi
+}
+
+# A worker's RESULT:, QUESTION: or BLOCKED: that was sent, to the host as a milestone: its kind and the GitHub links in
+# it, never its text.
+emit_milestone() {
+  local claim scope worker kind links=()
+  claim=$(printf '%s' "$1" | jq -r '.claim // empty') || return 0
+  scope=$(printf '%s' "$1" | jq -r '.scope // empty') || return 0
+  worker=$(printf '%s' "$1" | jq -r '.worker // empty') || return 0
+  kind=$(printf '%s' "$1" | jq -r '.kind // empty') || return 0
+  while IFS= read -r link; do
+    if [ -n "$link" ]; then links+=("link=$link"); fi
+  done <<EOF
+$(printf '%s' "$1" | jq -r '.links[]?')
+EOF
+  emit_event "$claim" "$scope" milestone "milestoneKind=$kind" "worker=$worker" ${links[@]+"${links[@]}"}
 }
 
 gate_stale_worker_report() {

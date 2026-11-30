@@ -933,7 +933,7 @@ STUB
 chmod +x "$tmp/agyworkerbin/herdr"
 jq -nc --arg dir "$FIXTURE_ROOT" --arg socket "$tmp/herdr.sock" '{name:"swept-agy",root:$dir,dir:$dir,provider:"agy",launcher:"herdr",
   pane:"w9:p88",socket:$socket,agyInstance:"conv-swept",spawnerScope:null,startedAt:"2026-01-01T00:00:00Z"}' > "$claims/workers/swept-agy.json"
-printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"RESULT: swept agy report"}' \
+printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"RESULT: done"}' \
   > "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs/transcript_full.jsonl"
 mkdir "$tmp/swept-state" "$tmp/swept-stage"
 for _ in 1 2; do
@@ -941,8 +941,7 @@ for _ in 1 2; do
     "$script/worker.sh" sweep >> "$tmp/swept-output"
   mv "$tmp/swept-stage/"* "$tmp/swept-state/" 2>/dev/null || true
 done
-[ "$(grep -c '^swept-agy (agy conv-swept) report:$' "$tmp/swept-output")" = 1 ]
-grep -qx 'RESULT: swept agy report' "$tmp/swept-output"
+[ "$(grep -c '^agy worker swept-agy ended a turn; read it with worker.sh output swept-agy.$' "$tmp/swept-output")" = 1 ]
 rm "$claims/workers/swept-agy.json"
 as_agy_holder
 mkdir "$tmp/agy-native-state" "$tmp/agy-native-stage"

@@ -208,7 +208,7 @@ if ! (set -C && : > "$record") 2>/dev/null; then
 fi
 reserved=1
 trap '[ -z "$reserved" ] || rm -f "$record"' EXIT
-agy_instance="" agy_config="${record%.json}.agy-config"
+agy_instance="" agy_launch_pid="" agy_launch_start="" agy_config="${record%.json}.agy-config"
 if command -v claude >/dev/null 2>&1 &&
   claude agents --json 2>/dev/null | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null; then
   echo "A live session is already named '$name'; pick another name." >&2
@@ -273,7 +273,7 @@ write_launch_record() {
     --arg pane "$pane" --arg spawner_session "$sid" --arg spawner_provider "$caller_provider" \
     --arg spawner_scope "$role_scope" --arg spawner_claim "$role_claim" --arg role "$role" --arg claude_launch "$claude_launch" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg provider "$provider" --arg codex "$codex_home" --arg launched "$launched_at" --arg token "$launch_token" \
-    --arg agy_instance "$agy_instance" \
+    --arg agy_instance "$agy_instance" --arg agy_launch_pid "$agy_launch_pid" --arg agy_launch_start "$agy_launch_start" \
     --slurpfile previous "$record" '
       ($previous[0] // {}) + {name: $name, launcher: $launcher, id: ($previous[0].id // $id), tab: $tab, socket: $socket, server: $server, dir: $dir, root: $root,
       base: $base, worktree: $worktree, spawner: $spawner, spawnerSession: $spawner_session, label: $label, startedAt: ($previous[0].startedAt // $at)}
@@ -284,6 +284,7 @@ write_launch_record() {
       + if $provider == "claude" and $spawner_provider != "claude" then {reportTransport: "transcript"} else {} end
       + if $provider == "codex" then {provider: $provider, codexHome: $codex, codexLaunchedAt: ($launched | tonumber), codexLaunchToken: $token} else {} end
       + if $provider == "agy" then {provider: $provider} + if $agy_instance != "" then {agyInstance: $agy_instance} else {} end
+          + if $agy_launch_start != "" then {agyLaunchPid: ($agy_launch_pid | tonumber), agyLaunchStart: $agy_launch_start} else {} end
         else {} end' > "$updated" || return 1
   mv -f "$updated" "$record"
 }
@@ -300,7 +301,7 @@ failed() {
     echo "Kept $dir and its worker record because Git could not safely remove it ($work)." >&2
     exit 1
   fi
-  rm -f "$record" "$agy_config" "${record%.json}.agy-told"
+  rm -f "$record" "$agy_config"
   exit 1
 }
 
@@ -422,6 +423,11 @@ if [ "$launcher" = herdr ]; then
       esac
     fi
   fi
+  if [ "$provider" = agy ] && [ "$started" -eq 0 ]; then
+    agy_launch_pid=$(herdr pane process-info --pane "$pane" 2>/dev/null |
+      jq -r 'first(.result.process_info.foreground_processes[]? | select(.name == "agy") | .pid) // empty' 2>/dev/null) || agy_launch_pid=""
+    if [ -n "$agy_launch_pid" ]; then agy_launch_start=$(proc_start "$agy_launch_pid"); fi
+  fi
   if [ "$started" -ne 0 ] || ! out=$(herdr agent prompt "$pane" "$brief" 2>&1); then
     screen=$(herdr agent read "$pane" 2>/dev/null | tail -n 20 || true)
     if [ "$provider" = codex ]; then
@@ -450,8 +456,6 @@ $screen"
       sleep 0.5
     done
     write_record
-    # agy-worker.sh tells every report the worker makes from here on, however late its first sweep.
-    jq -c '{id: "\(.pane) \(.startedAt)", told: "-", n: 0}' "$record" > "${record%.json}.agy-told"
     present=$(grep -v '	absent$' "$agy_config" | cut -f1 | grep -F "$dir/" || true)
     if [ -n "$present" ]; then
       echo "agy loads hooks, plugins or agents from this worktree as it started; the watch reports changes only from here:

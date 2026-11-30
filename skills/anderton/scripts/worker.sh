@@ -59,6 +59,10 @@ if [ "$(record_provider "$record")" = agy ]; then
     output)
       agy_check "$record"
       if [ "$agy_state" != running ]; then
+        if [ -n "$agy_left" ] && last=$("$anderton_scripts/agy-worker.sh" last "$record"); then
+          printf "agy worker '%s' is not running in its pane %s. %s Its newest turn, from agy's log:\n%s\n" "$name" "$pane" "$agy_why" "$last"
+          exit 0
+        fi
         echo "agy worker '$name' is not running in its pane $pane, so there is no screen to read.${agy_why:+ $agy_why}" >&2
         exit 1
       fi
