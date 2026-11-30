@@ -155,8 +155,8 @@ works too.
    worker's permission and input requests in that worker's session. 
 3. **Review.** Judge every change headed for production on three axes: is it the
    right thing to build (product), is it built right (`references/good-code.md`),
-   and are its numbers right (data). Only a blocker under `references/review.md`'s bar
-   sends work back. Green tests are an input to your judgment, not a substitute.
+   and are its numbers right (data). Only `references/review.md`'s blockers
+   send work back. Green tests and a clean bot review are inputs, not a substitute for judgment.
 4. **Garden.** Every correction the user gives, and every defect review finds twice,
    becomes structure (section 4). You decide the fix and write its spec; a working
    session builds it, and you review it like any other change.
@@ -184,9 +184,9 @@ the user, not a go.
 the user a command that writes production, check what else is queued against the
 same schemas and sequence them.
 
-**Review a pushed head** from your own checkout, never a builder's worktree. The worker
+**Review a pushed head**, never a builder's worktree. The worker
 runs `scripts/review.sh` once and fixes its blockers; you run it once on the head it
-reports (`review.sh <its runtime> <brief> <head>`). Your blockers go back; their checks
+reports (`review.sh <its runtime> <brief> <head>`). Its file is the receipt a merge gate asks for. Your blockers go back; their checks
 and the delta you read settle them, never a third review. You alone approve and merge,
 and only that commit. Append later decisions to
 `~/.claude/anderton/workers/<name>.brief`, which both reviews read. Never remove a
@@ -260,7 +260,7 @@ yourself.
 use `scripts/adopt.sh <name>`. For Codex use
 `scripts/adopt.sh --provider codex <name> <thread-uuid>`.
 When both ends are Claude, tell it by SendMessage that it now reports to you.
-Write its task to a file and give it that review command.
+Give it a brief file and that review command.
 If either end is Codex, tell it to use the four kinds below at the start of its
 final replies. Use `scripts/worker.sh message <name> "<instruction>"` for the
 direction and `status` or `output` to inspect it. A Claude worker must load the

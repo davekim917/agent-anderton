@@ -41,6 +41,7 @@ Between blocker and note, ask: would it happen to these users in a normal month?
 Do every step, in order, even after you have found blockers.
 
 1. Read the whole brief. Number each behavior it asks for, and each thing it rules out or accepts: R1, R2, ...
+   Tests, checks to run, reports and pull-request steps are not behaviors: leave them out.
 2. Read every hunk of `change.diff`, then each changed file in full in `head/`. Find every caller and reader of what
    changed: functions, files, formats, messages, flags, commands and documented steps.
 3. For each R, walk its plain case from the real entry point to the result, in the code, for every variant it names.
