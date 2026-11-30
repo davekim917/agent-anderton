@@ -3983,7 +3983,9 @@ check "and a different one after that is refused" [ "$(agy_left)" = "elsewhere r
 agy_log="$agyhome/.gemini/antigravity-cli/brain/agy-session-1/.system_generated/logs/transcript_full.jsonl"
 mkdir -p "$(dirname "$agy_log")"
 agy_said() { # agy_said <step> <text> [more of the entry]
-  jq -nc --argjson n "$1" --arg t "$2" '{step_index: $n, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-01-01T00:00:00Z", content: $t} + '"${3:-{\}}" >> "$agy_log"
+  local more=${3:-}
+  [ -n "$more" ] || more='{}'
+  jq -nc --argjson n "$1" --arg t "$2" '{step_index: $n, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-01-01T00:00:00Z", content: $t} + '"$more" >> "$agy_log"
 }
 agy_said 1 "RESULT: not yet" '{tool_calls: [{name: "run_command"}]}'
 agy_agent agy working
@@ -4077,7 +4079,7 @@ agy_agent agy
 mkdir "$work/other-workers"
 for r in "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json; do [ "$r" = "$agy_record" ] || mv "$r" "$work/other-workers/"; done
 set +e
-out=$(cd "$alpha" && watch_in lead-1 "$alpha" | env HOME="$agyhome" ANDERTON_WATCH_TICK=1 CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/watch.sh" 2>&1)
+out=$(cd "$alpha" && watch_in lead-1 "$alpha" | env HOME="$agyhome" ANDERTON_WATCH_TICK=1 ANDERTON_WATCH_RENEW=30 CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/watch.sh" 2>&1)
 status=$?
 set -e
 check "the lead's watch wakes it with an agy worker's turn" eval '[ "$status" -eq 2 ] && agy_told "$agy_turn"'
