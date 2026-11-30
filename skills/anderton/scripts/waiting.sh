@@ -17,6 +17,7 @@ require_tools waiting.sh
 all=""
 blocked=""
 worker_list=""
+handoff=""
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
@@ -25,7 +26,8 @@ for arg in "$@"; do
     --transcript-workers) worker_list=transcript ;;
     --agy-workers) worker_list=agy ;;
     --workers) worker_list=all ;;
-    *) echo "usage: waiting.sh [--all] [--blocked | --codex-workers]" >&2; exit 2 ;;
+    --handoff) handoff=1 ;;
+    *) echo "usage: waiting.sh [--all] [--blocked | --codex-workers | --handoff]" >&2; exit 2 ;;
   esac
 done
 
@@ -56,6 +58,11 @@ answers_for() { # answers_for <name> <cwd> [session id] [pid] [start]: true when
   [ -z "$mine" ] || [ "$(answering_role "$@")" = "$mine" ]
 }
 
+# The handoff file of the role the caller holds, and nothing else.
+if [ -n "$handoff" ]; then
+  if [ -n "$mine" ]; then handoff_line "$mine"; fi
+  exit 0
+fi
 if [ -n "$worker_list" ]; then
   [ -n "$mine" ] || exit 0
   for r in "$holders"/workers/*.json; do

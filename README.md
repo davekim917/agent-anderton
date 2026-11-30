@@ -125,7 +125,9 @@ The Codex workflow uses the local thread APIs in Codex CLI 0.171.0 and needs
 Python 3. Anderton commands access the control socket, shared registry and worker
 worktrees. If the sandbox blocks that access, approve the specific host command
 through Codex's approval prompt. The launcher leaves your approval and sandbox
-settings alone. Codex workers open with workspace writes and user-reviewed
+settings alone. The sandbox also blocks the role's handoff file: to let the Anderton update it without an approval each
+time, add the absolute path of `~/.local/state/anderton` to `writable_roots` under `[sandbox_workspace_write]` in that
+home's `config.toml`. Codex workers open with workspace writes and user-reviewed
 approvals. A Codex Anderton directs the operator to the worker pane for approvals
 and input requests.
 
@@ -390,12 +392,26 @@ For Codex, resume its exact thread. Closing a pane or restarting the daemon
 leaves the claim in place. Archive the thread to release its claim, or have
 the replacement session use `--take-over` after you authorize it.
 
+**How do I exit, or switch harness?**
+
+1. In the session that holds the role, run `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex). It
+   changes nothing, and says "safe to exit" or lists what a successor would lose.
+2. Once it says safe, or you accept the gaps, exit that session. A Codex thread keeps the role after you close it, so archive it too.
+3. Open the other harness in the same repository and claim: `/anderton` in Claude Code or agy,
+   `$agent-anderton:anderton` in Codex, naming the project for a project's role.
+
+If the claim is refused because the old one still shows live, or its state can't be read, the new session stops and
+tells you which session holds the role. It uses `--take-over` only when you say so.
+
+The new session starts from the role's handoff file, `~/.local/state/anderton/<role key>.md` (`ANDERTON_HANDOFF_DIR`
+names another directory, by absolute path): plain text the Anderton keeps current. It carries no approval, so the new session asks you again.
+
 **How do I stop everything?**
 
 Ask the Anderton to retire its workers. A plain shell can also retire Claude workers with `retire.sh <name>`; it
 lives in the plugin's `skills/anderton/scripts/` folder under `~/.claude/plugins/cache/`. Then
 `/plugin uninstall agent-anderton@agent-anderton`. Uninstalling leaves `~/.claude/anderton/` (the role and
-worker records) and any worktree that was kept for unpushed work; delete those by hand.
+worker records), `~/.local/state/anderton/` (the handoff files) and any worktree that was kept for unpushed work; delete those by hand.
 
 **Can my Claude Code Anderton run a Codex worker?**
 
@@ -529,7 +545,9 @@ record also holds. It exits 3 while another live session holds that role; `--tak
 replaces it. A take-over from another session appends a line to `~/.claude/anderton/takeovers.log`
 (when, which role, the holder the claim named and the taker, each with its claim) and prints how the
 displaced session hands the role back: the same `--take-over`, run by it once the user says so. A line
-it cannot write is a warning; the take-over stands. `--project <name>` claims a
+it cannot write is a warning; the take-over stands. Every claim makes the role's handoff file when it is absent (0600,
+under the same key), never writes it again, and prints its path and when it last changed; one it cannot make is a warning
+too. `--project <name>` claims a
 named project within the repository instead, with its own Anderton and a key hashed from the root and the name (`--scope`, its earlier name, still works).
 One session holds one role per repository: a session holding the repository's role or another
 project's is refused (exit 3), `--take-over` included. The record names a Claude Code process (its
@@ -577,7 +595,8 @@ worker is judged ready. After those reasons, a worker found none of them for, an
 `idle Nd, no finished work found — check its PR`, since one whose work sits in another repository's
 worktree leaves its own at its base. Idle time runs from the newest transcript entry of any session
 that may be it, else from when it was started. A line notes uncommitted work, or commits no remote branch has, which `retire.sh`
-would keep. `--blocked` leaves this section out.
+would keep. `--blocked` leaves this section out. `--handoff` prints only the caller's role's handoff file and when it last
+changed.
 
 **`spawn.sh --effort LEVEL [--provider claude|codex|agy] [--model M] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at

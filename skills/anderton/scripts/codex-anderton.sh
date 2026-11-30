@@ -92,7 +92,7 @@ fi
 set -- --remote "unix://$daemon" -c 'tui.terminal_title=["thread-id"]' "$@"
 # Its tool shells name the home its claim records.
 export CODEX_HOME=$codex_home
-for variable in CODEX_HOME ANDERTON_CODEX_ACCOUNTS TMUX TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_SOCKET_PATH CLAUDE_CONFIG_DIR ANDERTON_WORKTREES; do
+for variable in CODEX_HOME ANDERTON_CODEX_ACCOUNTS TMUX TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_SOCKET_PATH CLAUDE_CONFIG_DIR ANDERTON_WORKTREES ANDERTON_HANDOFF_DIR; do
   value=${!variable:-}
   [ -n "$value" ] || continue
   quoted=$(jq -nc --arg value "$value" '$value')

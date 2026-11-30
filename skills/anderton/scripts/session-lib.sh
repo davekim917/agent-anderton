@@ -782,6 +782,21 @@ mailbox_dir() {
   printf '%s/mailbox/%s\n' "$holders" "$(basename "$(holder_path "$1" "${2:-}")" .json)"
 }
 
+# The handoff file of the role whose claim file is $1: plain text its holder keeps current for whoever holds the role
+# next, on any runtime, so it is keyed like the claim and kept outside any one runtime's home.
+handoff_path() {
+  printf '%s/%s.md\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(basename "$1" .json)"
+}
+
+# handoff_line <claim file>: that path and when the file last changed.
+handoff_line() {
+  local f changed
+  f=$(handoff_path "$1")
+  changed=$(python3 -c 'import datetime, os, sys
+print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$f" 2>/dev/null) || changed=unknown
+  echo "Handoff file: $f (last changed $changed)."
+}
+
 # mailbox_head <dir>: the oldest message file in it, if any.
 mailbox_head() {
   local f LC_ALL=C

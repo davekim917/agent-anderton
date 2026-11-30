@@ -20,6 +20,8 @@ owns its own work and sends its deploys to the repository's Anderton.
 
 ## 1. Claim the role
 
+Invoked with `--handoff`, claim nothing: run only the check in section 1a.
+
 This role can run in Claude Code, Codex or agy. In agy, the session is one opened
 in a herdr pane with `agy --dangerously-skip-permissions` (or by
 `scripts/agy-anderton.sh --name <name>`); `claim.sh` reads its identity from the
@@ -87,9 +89,7 @@ your own tab, for your own user. That covers three cases, and no others:
   deployed, a change to host code it is also working on, a host problem it hit, or a fix of
   its own that affects host-level work. "DEPLOY: the export fix, merged in <PR link>; it
   restarts the shared scheduler." The repository's Anderton writes to a project's or
-  workgroup's Anderton when its own change affects that scope. "The shared scheduler moved
-  to a new config path in <PR link>; your nightly export reads the old one, so rebase before
-  its next run."
+  workgroup's Anderton when its own change affects that scope.
 - **A handoff** of work the other owns, in either direction.
 - **A question** only the other can answer, in either direction.
 
@@ -107,13 +107,43 @@ Anderton on this machine, in any repository, project or workgroup, whatever runt
 of you runs; `--root <path>` narrows the address to one repository, and with no `--to` it
 goes to the repository's Anderton of `--root`, or of your own repository. A name or scope is
 looked up in your own repository first. The message goes into the role's mailbox, and the
-recipient's watch delivers it, oldest first, when that Anderton is idle. It is addressed to the
-role, not the session: if another session takes the role over before delivery, that session
-receives it, as the role's holder. One delivered just as the role changes hands, by a take-over or
-`/clear`, can reach the successor a second time: a duplicate, never a loss. During rollout, an
-Anderton on an earlier version gets one message at a time in its claim, and a send to it fails
-while one is pending; `/reload-plugins` moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name
-works too.
+recipient's watch delivers it, oldest first, when that Anderton is idle. It is the role's, so
+whoever holds the role then receives it; one delivered as the role changes hands can arrive
+twice. A send to an Anderton on an earlier version fails while one is pending; `/reload-plugins`
+there moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name works too.
+
+### 1a. Stay ready to hand off
+
+The user may end this session, or move the role to another runtime, at any time. The next
+holder starts from the role's handoff file, whose path and last change `claim.sh` prints: read
+it before anything else when you claim. Rewrite it whenever an item opens or closes, not at exit:
+- what is open, and who each item waits on;
+- the user's decisions and constraints still in force;
+- live workers;
+- anything running or scheduled that dies with the session, recorded when it starts: its job
+  handle, or PID and start time, and how to resume it, or that it was stopped;
+- where the helper scripts are. Nothing a successor needs lives only in a session's scratchpad.
+
+Only the role's holder writes it. Before each rewrite run `scripts/waiting.sh --handoff` and write
+only the path it prints: it prints nothing once another session holds the role. A session whose
+role was rebound after `/clear` gets the path the same way; `last changed unknown` means there is
+no file to read, so make it there (0600). It holds no secrets, and it never carries an approval: a
+successor asks the user again.
+
+When the user asks whether they can exit, run the check rather than answering yes:
+`/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex), in the session that
+holds the role. It claims, changes and repairs nothing. Report on the file
+`scripts/waiting.sh --handoff` prints:
+1. **Freshness:** whether the file is older than the last change in the role's state (a worker,
+   a PR, an answer from the user, a message or probe item), and what it says that no longer holds.
+2. **Session-only state:** every scratchpad path the file names, every background job and
+   scheduled check this session started or the file records, each checked by its job handle, or
+   by its PID and start time, every unsent draft, and every live worker
+   (`scripts/waiting.sh --workers`) it does not list.
+3. **The successor's step:** `/anderton`, with the project's name for a project's role, and
+   `--take-over` only on the user's word.
+
+What you can't establish is unverified, never fine. The verdict is "safe to exit" or the gaps.
 
 ## 2. The four jobs
 
@@ -128,9 +158,7 @@ works too.
    still need the user's OK, or a standing approval they gave in their own words.
 2. **Keep the picture of your own work.** Know what each session you answer for
    is doing and where its PRs stand (`gh pr list`, and the repository's dashboard,
-   if it has one). Do not monitor other Andertons or their workers: a project's
-   progress is in its own tab, and its Anderton writes to you only when it needs you
-   (section 1). Your workers often ask the user in their own tab and never tell you, so
+   if it has one). Your workers often ask the user in their own tab and never tell you, so
    before any "waiting on you" list, run `scripts/waiting.sh` (each live
    session you answer for with an unanswered message or an open prompt, background
    sessions included; `--all` for every repository on this machine) and check
@@ -166,8 +194,7 @@ works too.
    - Where the machine already has the event (a local database, a log), read it there;
      poll a remote API only when nothing local has it.
    A session cron (`CronCreate`) that wakes you to sweep is retired: delete it with
-   `CronDelete` once the probe is set. It re-reads your whole context every fire to
-   usually find nothing, it is deleted after 7 days, and it does not survive compaction.
+   `CronDelete` once the probe is set.
 
    **Inspect a Claude permission prompt** with `scripts/prompt.sh <name>`. Show the
    user the session name and the prompt's text, then direct them to that session's pane

@@ -14,7 +14,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export CLAUDE_CONFIG_DIR="$work/claude"
+export CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff"
 unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH TMUX \
   ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
 # No Codex account helper on this machine's PATH is reached: a test names its own.
@@ -2256,6 +2256,50 @@ status=$?
 set -e
 check "and the displaced session takes the role back by running it as printed" \
   eval '[ "$status" -eq 0 ] && contains "claimed by session qa-2" && contains "Took it over from claude session qa-3"'
+
+# The role's handoff file: the first claim makes it, and no later one writes it.
+handed="$work/handed"
+mkdir -p "$handed"
+git -C "$handed" init -q
+spawn; p_ho1=$pid; session "$p_ho1" ho-1 "$handed" ho-one "$(date +%s)000"
+spawn; p_ho2=$pid; session "$p_ho2" ho-2 "$handed" ho-two "$(date +%s)000"
+spawn; p_ho3=$pid; session "$p_ho3" ho-3 "$handed" ho-three "$(date +%s)000"
+handoff_of() { printf '%s/%s.md' "$ANDERTON_HANDOFF_DIR" "$(basename "$(holder_path "$(project_root "$handed")" "${1:-}")" .json)"; }
+handed_claim() { # handed_claim <n> [args...]: session ho-<n> claims; sets $out and $status
+  local n=$1 p
+  shift
+  eval "p=\$p_ho$n"
+  set +e
+  out=$(cd "$handed" && env CLAUDE_PID="$p" CLAUDE_CODE_SESSION_ID="ho-$n" "$scripts/claim.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+handed_claim 1
+check "a claim makes the role's handoff file, for its user alone" eval '[ "$status" -eq 0 ] &&
+  [ "$(ls -l "$(handoff_of)" | cut -c1-10)" = -rw------- ] && grep -qx "# Handoff: Anderton for $handed" "$(handoff_of)"'
+check "and names it" contains "Handoff file: $(handoff_of) (last changed $(date -u +%Y-)"
+mkdir -p "$ANDERTON_HANDOFF_DIR"
+printf 'what is open\n' > "$(handoff_of)"
+TZ=UTC touch -t 202601020304.05 "$(handoff_of)"
+kept_handoff() { [ "$status" -eq 0 ] && [ "$(cat "$(handoff_of)")" = "what is open" ] &&
+  contains "Handoff file: $(handoff_of) (last changed 2026-01-02T03:04:05Z)"; }
+handed_claim 1
+check "a re-claim keeps its contents and says when it last changed" kept_handoff
+handed_claim 1 --rebind
+check "so does a rebind" kept_handoff
+handed_claim 2 --take-over
+check "and a take-over" kept_handoff
+out=$(cd "$handed" && env CLAUDE_PID="$p_ho2" CLAUDE_CODE_SESSION_ID=ho-2 "$scripts/waiting.sh" --handoff 2>&1) || true
+check "its holder finds it without a claim" [ "$out" = "Handoff file: $(handoff_of) (last changed 2026-01-02T03:04:05Z)." ]
+handed_claim 3 --project audit
+check "a project's role has its own" eval '[ "$status" -eq 0 ] && [ "$(handoff_of audit)" != "$(handoff_of)" ] &&
+  contains "Handoff file: $(handoff_of audit) " && [ -f "$(handoff_of audit)" ] && [ "$(cat "$(handoff_of)")" = "what is open" ]'
+: > "$work/not-a-directory"
+export ANDERTON_HANDOFF_DIR="$work/not-a-directory/handoff"
+handed_claim 2
+check "a handoff file that cannot be made is a warning, and the claim stands" eval '[ "$status" -eq 0 ] &&
+  contains "claimed by session ho-2" && contains "Warning: could not make the handoff file $(handoff_of)"'
+export ANDERTON_HANDOFF_DIR="$work/handoff"
 
 # A holder from an earlier version has its record in the machine-wide file and may have no anderton directory.
 export ANDERTON_WATCH_TICK=0.05
