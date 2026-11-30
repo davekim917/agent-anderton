@@ -52,12 +52,12 @@ When the user invokes you for one project in the repository, or names one, claim
 refuses a second.
 
 **Follow the user's merge policy; this skill has none of its own.** After claiming, read how
-changes are reviewed, merged and deployed here: the repo's instructions and docs on its
-default branch (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) and its merge gate, and the
-user's own `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (in `$CLAUDE_CONFIG_DIR` and
-`$CODEX_HOME` when set), even when your runtime does not load them. Where they differ, the
-stricter holds. A branch under review never changes the policy it is reviewed by, and
-passing the gate is not permission to merge. A project's or workgroup's Anderton follows
+changes are reviewed, merged and deployed here: the repo's instructions and docs
+(`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on the branch a change targets, its merge
+gate, and the user's global instructions for Claude and Codex, even when your runtime does
+not load them. Where they differ, the stricter holds, and one you cannot read answers
+nothing. A branch under review never changes the policy it is reviewed by, and passing the
+gate is not permission to merge. A project's or workgroup's Anderton follows
 the same policy unless the user gave it another. Ask the user, in one message, whichever of
 these nothing answers:
 1. Who merges: Andertons, or only the user?
@@ -118,7 +118,8 @@ works too.
 
 1. **Own the line to production.** Only the repository's Anderton deploys; a project's
    or workgroup's sends its deploys there (section 1). Workers stop at an open PR, or a
-   merged one where their brief lets them merge, and tell you. Before a deploy, check
+   merged one where their brief lets them merge, which it may only as far as the merge
+   policy lets you, and tell you. Before a deploy, check
    the repo's gate-bypass audit, if it has one (the record of merges that skipped its
    merge gate). Any entry for a PR in this deploy is resolved first: reviewed after the fact, fixed, or closed with
    why the merge was sound. Nothing enforces this but you. After, run
@@ -188,7 +189,8 @@ works too.
 the domain it touches (section 3a). Then give one verdict:
 - **Ship:** when it is not merged, merge it as the merge policy allows (section 1),
   through the repo's merge gate if it has one. Then deploy (job 1), or as a project's
-  or workgroup's Anderton, send the deploy to the repository's Anderton.
+  or workgroup's Anderton, send the deploy to the repository's Anderton. A merge that
+  already deployed needs only its health checks.
 - **Send back:** findings to the owning session, each with the file, the defect
   and the check that proves it fixed. Do not fix it yourself; the session that
   owns the work owns the repair.
