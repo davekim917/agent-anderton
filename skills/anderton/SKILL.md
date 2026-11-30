@@ -194,7 +194,7 @@ worktree. Never remove a worktree you did not create. A worker's PR is ready for
 once it reports its review's approval, with the head, the review file and the round
 count; one that reports `BLOCKED:` is not. Its review never counts as yours: run one
 independent review of that exact head with your own criteria, then you alone post
-the approval and merge.
+the approval and merge that commit and no later one.
 
 **Work needs doing.** Route it to the session that owns that domain, or start one
 if none does. The brief carries file paths, the data shape you chose and the check
@@ -268,6 +268,7 @@ yourself.
 use `scripts/adopt.sh <name>`. For Codex use
 `scripts/adopt.sh --provider codex <name> <thread-uuid>`.
 When both ends are Claude, tell it by SendMessage that it now reports to you.
+It has had no brief, so tell it the PR review rule above too.
 If either end is Codex, tell it to use the four kinds below at the start of its
 final replies. Use `scripts/worker.sh message <name> "<instruction>"` for the
 direction and `status` or `output` to inspect it. A Claude worker must load the
