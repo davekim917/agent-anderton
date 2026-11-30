@@ -3974,6 +3974,15 @@ agy_sweep() { # agy_sweep [env...]: the lead's sweep, as its watch runs it; sets
 agy_heard() { agy_sweep "$@"; cp "$work/agy-stage/"* "$work/agy-state/" 2>/dev/null || true; } # and delivered
 agy_turn() { [ "$(printf '%s\n' "$out" | grep -c "^agy-worker (agy")" -eq "$1" ]; } # agy_turn <n>: it told n things
 agy_asked
+agy_said "RESULT: launch example done"
+agy_asked
+agy_said "QUESTION: launch question?"
+agy_agent agy
+agy_sweep
+check "a worker's first sweep tells every report since its launch" eval 'agy_turn 2 && contains "RESULT: launch example done" && contains "QUESTION: launch question?"'
+rm "$agy_log"
+agy_step=0
+agy_asked
 agy_called
 agy_agent agy working
 agy_heard

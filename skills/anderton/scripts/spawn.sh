@@ -300,7 +300,7 @@ failed() {
     echo "Kept $dir and its worker record because Git could not safely remove it ($work)." >&2
     exit 1
   fi
-  rm -f "$record" "$agy_config"
+  rm -f "$record" "$agy_config" "${record%.json}.agy-told"
   exit 1
 }
 
@@ -450,6 +450,8 @@ $screen"
       sleep 0.5
     done
     write_record
+    # agy-worker.sh tells every report the worker makes from here on, however late its first sweep.
+    jq -c '{id: "\(.pane) \(.startedAt)", told: "-", n: 0}' "$record" > "${record%.json}.agy-told"
     present=$(grep -v '	absent$' "$agy_config" | cut -f1 | grep -F "$dir/" || true)
     if [ -n "$present" ]; then
       echo "agy loads hooks, plugins or agents from this worktree as it started; the watch reports changes only from here:

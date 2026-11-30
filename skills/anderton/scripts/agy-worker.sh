@@ -106,9 +106,9 @@ session=$(jq -r '.agyInstance // empty' "$record")
 if [ -z "$session" ] && [ -z "$gone" ]; then session=$agy_session; fi
 log=$(conversation "$session") || log=""
 if [ -z "$saved" ]; then
-  # Where a first look starts is kept at once: were its news not delivered, the next look would start at a later turn.
-  # "-" is the start of the conversation, and nothing its newest turn.
-  if [ -n "$log" ] || [ "$age" -lt "$launch_seconds" ]; then told=$(printf '%s' "${log:-null}" | jq -r '.ends[-2].key // "-"'); fi
+  # spawn.sh starts a worker's bookmark at the beginning of its conversation, "-". One started before it did starts at
+  # its newest turn, kept at once: were that not delivered, the next look would start at a later one.
+  if [ -n "$log" ]; then told=$(printf '%s' "$log" | jq -r '.ends[-2].key // "-"'); fi
   state_json 0 > "$kept.tmp" && mv -f "$kept.tmp" "$kept"
 fi
 
@@ -184,13 +184,15 @@ if [ -z "$gone" ] && [ -z "$ended" ]; then
     if [ -n "$worked" ] || [ "$age" -ge "$launch_seconds" ]; then
       # herdr can show it idle just before agy logs its message, so it waits for the next sweep.
       if [ "$was_seen" = "screen $agy_seq" ]; then
-        if [ -n "$log" ]; then why="with no final message"; else why="and its conversation could not be read" told=""; fi
+        if [ -n "$log" ]; then why="with no final message"; else why="and its conversation could not be read"; fi
+        now=$(date +%s)
         shown=$(screen || true)
         # With nothing read there is nothing to tell yet: the next sweep reads it again.
         if [ -n "$shown" ]; then
           kind=$(screen_kind "$shown")
           printf '%s ended its turn %s%s. Its screen:\n%s\n' "$label" "${kind:+($kind) }" "$why" "$shown"
-          told_turn=1 screened=$(date +%s)
+          told_turn=1 screened=$now
+          [ -n "$log" ] || told=""
         fi
       fi
       if [ -z "$told_turn" ]; then seen="screen $agy_seq"; fi
