@@ -48,10 +48,9 @@ Anderton hands that job to a Claude Code or Codex session in your repository. In
   for data work, are the numbers right. It treats passing tests and a bot review as evidence to
   weigh, not as the decision. Work that falls short goes back to the session that wrote it, with the file, the defect
   and the check that proves the fix.
-- **Owns deploys.** Workers stop at a PR, or a merge if your repo lets them merge, and report. The
-  Anderton deploys using your repo's own steps, and asks you before any restart. If a merge to your
-  main branch deploys on its own, protect the branch or tell the Anderton that workers must not
-  merge; otherwise a worker's merge is a deploy.
+- **Owns deploys.** Workers stop at a reviewed PR and report. The
+  Anderton reviews and merges it, deploys using your repo's own steps, and asks you before any restart. If a merge to
+  your main branch deploys on its own, protect the branch: nothing here stops a worker's merge.
 - **Turns repeat mistakes into checks.** When the same mistake happens twice, the fix becomes a
   check rather than another instruction. It prefers, in order: a design that can't express the
   mistake, a type, a CI rule, a test, and a written rule only as a last resort. Each new check must fail on the

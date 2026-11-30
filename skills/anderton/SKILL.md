@@ -101,8 +101,8 @@ works too.
 ## 2. The four jobs
 
 1. **Own the line to production.** Only the repository's Anderton deploys; a project's
-   or workgroup's sends its deploys there (section 1). Working sessions stop at a
-   merged PR and tell you. Before a deploy, check the repo's gate-bypass audit, if
+   or workgroup's sends its deploys there (section 1). Workers stop at a
+   reviewed PR and tell you; other working sessions at a merged one. Before a deploy, check the repo's gate-bypass audit, if
    it has one (the record of merges that skipped its merge gate). Any entry for a PR
    in this deploy is resolved first: reviewed after the fact, fixed, or closed with
    why the merge was sound. Nothing enforces this but you. After, run
@@ -190,8 +190,9 @@ the user a command that writes production, check what else is queued against the
 same schemas and sequence them.
 
 **Review the pushed diff** (`gh pr diff`, or the merged range), never a builder's
-worktree. Never remove a worktree you did not create. A worker's PR reaches you
-already approved by its own review, which never counts as yours: run one
+worktree. Never remove a worktree you did not create. A worker's PR is ready for you
+once it reports its review's approval, with the head, the review file and the round
+count; one that reports `BLOCKED:` is not. Its review never counts as yours: run one
 independent review of that exact head with your own criteria, then you alone post
 the approval and merge.
 
