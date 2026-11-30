@@ -923,6 +923,27 @@ grep -qx 'RESULT: formatted lone milestone' "$tmp/native-output"
 # A fenced block whose first line reads like a report is output shown, not a report.
 if grep -q 'fenced output example' "$tmp/native-output"; then exit 1; fi
 [ "$(grep -c 'RESULT: formatted milestone' "$tmp/native-output")" = 1 ]
+# A Codex Anderton's sweep tells the turn an agy worker of its ended, once.
+mkdir -p "$tmp/agyworkerbin" "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs"
+cat > "$tmp/agyworkerbin/herdr" <<'STUB'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "agent get w9:p88" ] || exit 1
+jq -nc --arg dir "$FIXTURE_ROOT" '{result:{agent:{agent:"agy",agent_status:"idle",pane_id:"w9:p88",cwd:$dir,agent_session:{value:"conv-swept"}}}}'
+STUB
+chmod +x "$tmp/agyworkerbin/herdr"
+jq -nc --arg dir "$FIXTURE_ROOT" --arg socket "$tmp/herdr.sock" '{name:"swept-agy",root:$dir,dir:$dir,provider:"agy",launcher:"herdr",
+  pane:"w9:p88",socket:$socket,agyInstance:"conv-swept",spawnerScope:null,startedAt:"2026-01-01T00:00:00Z"}' > "$claims/workers/swept-agy.json"
+printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"RESULT: swept agy report"}' \
+  > "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs/transcript_full.jsonl"
+mkdir "$tmp/swept-state" "$tmp/swept-stage"
+for _ in 1 2; do
+  codex_role env PATH="$tmp/agyworkerbin:$PATH" ANDERTON_PROBE_STATE="$tmp/swept-state" ANDERTON_PROBE_STAGE="$tmp/swept-stage" \
+    "$script/worker.sh" sweep >> "$tmp/swept-output"
+  mv "$tmp/swept-stage/"* "$tmp/swept-state/" 2>/dev/null || true
+done
+[ "$(grep -c '^swept-agy (agy conv-swept) report:$' "$tmp/swept-output")" = 1 ]
+grep -qx 'RESULT: swept agy report' "$tmp/swept-output"
+rm "$claims/workers/swept-agy.json"
 as_agy_holder
 mkdir "$tmp/agy-native-state" "$tmp/agy-native-stage"
 agy_role env ANDERTON_PROBE_STATE="$tmp/agy-native-state" ANDERTON_PROBE_STAGE="$tmp/agy-native-stage" "$script/worker.sh" sweep \

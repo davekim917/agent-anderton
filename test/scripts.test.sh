@@ -3814,10 +3814,12 @@ agy_refused() { # agy_refused <description> <status> <text>
   check "$1" eval "[ \"\$status\" -eq $2 ] && contains \"$3\" && [ ! -e \"$work/wt-agy-refused\" ] &&
     [ ! -e \"$CLAUDE_CONFIG_DIR/anderton/workers/agy-refused.json\" ]"
 }
-agy_agent() { # agy_agent <agent> [status] [cwd] [file suffix] [session]: what herdr's agent get shows in pane w9:p5
-  jq -nc --arg kind "$1" --arg status "${2:-idle}" --arg cwd "${3:-$work/wt-agy-worker}" --arg session "${5:-agy-session-1}" \
-    '{result: {agent: {agent: $kind, agent_status: $status, pane_id: "w9:p5", cwd: $cwd, name: "agy-worker",
-    agent_session: (if $session == "" then null else {agent: $kind, kind: "id", value: $session} end)}}}' |
+agy_agent() { # agy_agent <agent> [status] [cwd] [file suffix] [session] [seq]: what herdr's agent get shows in pane w9:p5,
+  # <seq> numbering its last ended turn and last status change
+  jq -nc --arg kind "$1" --arg status "${2:-idle}" --arg cwd "${3:-$work/wt-agy-worker}" --arg session "${5:-agy-session-1}" --arg seq "${6:-}" \
+    '{result: {agent: ({agent: $kind, agent_status: $status, pane_id: "w9:p5", cwd: $cwd, name: "agy-worker",
+    agent_session: (if $session == "" then null else {agent: $kind, kind: "id", value: $session} end)}
+    + if $seq == "" then {} else {completion_seq: ($seq | tonumber), state_change_seq: ($seq | tonumber)} end)}}' |
     sed "s|^|$work/herdr.sock |" > "$FAKE_LOG.agent-get.w9:p5${4:-}"
 }
 agy_pane() { echo "$work/herdr.sock w9:p5 agy" >> "$FAKE_LOG.herdr-panes"; }
@@ -3931,6 +3933,213 @@ check "worker.sh message sends nothing while the pane shows another agent" eval 
 agy_agent agy idle "$work/wt-agy-worker" "" agy-session-2
 run env HOME="$agyhome" "$scripts/worker.sh" message agy-worker "Rebase on main."
 check "nor while it shows another agy session" eval '[ "$status" -eq 1 ] && [ ! -e "$FAKE_LOG.prompt" ]'
+
+# A worker whose own agy session runs on, its worktree removed or another directory under it, has not exited.
+agy_agent agy idle "$work/wt-agy-worker (deleted)"
+run env HOME="$agyhome" "$scripts/worker.sh" status agy-worker
+check "worker.sh status says a worker whose worktree was removed under it still runs" eval '
+  [ "$(jq -r "[.worker, .status, .left // \"here\"] | join(\" \")" <<<"$out")" = "running idle here" ] && contains "worktree $work/wt-agy-worker was removed"'
+rm -f "$FAKE_LOG.prompt"
+run env HOME="$agyhome" "$scripts/worker.sh" message agy-worker "Push the branch."
+check "and it still takes directions" eval '[ "$status" -eq 0 ] && [ "$(cat "$FAKE_LOG.prompt")" = "Push the branch." ]'
+agy_agent agy idle "$work/elsewhere-dir"
+run env HOME="$agyhome" "$scripts/worker.sh" status agy-worker
+check "status says a worker's agy session that runs in another directory moved" eval '
+  [ "$(jq -r "[.worker, .left] | join(\" \")" <<<"$out")" = "elsewhere moved" ] && contains "$work/elsewhere-dir"'
+agy_agent agy idle "$work/wt-agy-worker" "" agy-session-2
+run env HOME="$agyhome" "$scripts/worker.sh" status agy-worker
+check "that its pane shows another agy session" eval '[ "$(jq -r "[.worker, .left] | join(\" \")" <<<"$out")" = "elsewhere replaced" ] && contains agy-session-2'
+rm -f "$FAKE_LOG.agent-get.w9:p5"
+run env HOME="$agyhome" "$scripts/worker.sh" status agy-worker
+check "or that it exited, its pane still open" eval '[ "$(jq -r "[.worker, .left] | join(\" \")" <<<"$out")" = "elsewhere exited" ] && contains "no agy running"'
+
+# The sweep tells each turn the worker ends once, from the conversation agy logs.
+agy_log="$agyhome/.gemini/antigravity-cli/brain/agy-session-1/.system_generated/logs/transcript_full.jsonl"
+mkdir -p "$(dirname "$agy_log")" "$work/agy-state"
+agy_step=0
+agy_entry() { # agy_entry <jq object>: the conversation's next entry
+  agy_step=$((agy_step + 1))
+  jq -nc --argjson n "$agy_step" '{step_index: $n, source: "MODEL", status: "DONE", created_at: (now | todate)} + '"$1" >> "$agy_log"
+}
+agy_said() { agy_entry "{type: \"PLANNER_RESPONSE\", content: $(jq -nc --arg t "$1" '$t')}"; }
+agy_called() { agy_entry '{type: "PLANNER_RESPONSE", content: "RESULT: not yet, checking", tool_calls: [{name: "run_command"}]}'; }
+agy_asked() { agy_entry '{source: "USER_EXPLICIT", type: "USER_INPUT", content: "Example direction."}'; }
+agy_task() { agy_entry "{type: \"GENERIC\", status: \"RUNNING\", content: \"Tool is running as a background task with task id: agy-session-1/$1\\nTask Description: example\"}"; }
+agy_task_done() { agy_entry "{source: \"SYSTEM\", type: \"SYSTEM_MESSAGE\", content: \"content=Task id \\\"agy-session-1/$1\\\" $2 with result:\"}"; }
+agy_sweep() { # agy_sweep [env...]: the lead's sweep, as its watch runs it; sets $out to what it said of agy workers
+  rm -rf "$work/agy-stage"
+  mkdir "$work/agy-stage"
+  run env HOME="$agyhome" ANDERTON_PROBE_STATE="$work/agy-state" ANDERTON_PROBE_STAGE="$work/agy-stage" "$@" "$scripts/worker.sh" sweep
+}
+agy_heard() { agy_sweep "$@"; cp "$work/agy-stage/"* "$work/agy-state/" 2>/dev/null || true; } # and delivered
+agy_turn() { [ "$(printf '%s\n' "$out" | grep -c "^agy-worker (agy")" -eq "$1" ]; } # agy_turn <n>: it told n things
+agy_asked
+agy_called
+agy_agent agy working
+agy_heard
+check "a working agy worker wakes no one" agy_turn 0
+agy_said "RESULT: example PR opened"
+agy_heard
+check "nor does a message it has logged while herdr still shows it working" agy_turn 0
+agy_agent agy idle "" "" "" 11
+agy_sweep
+check "an agy worker that finished is told, with its RESULT" eval 'agy_turn 1 && contains "agy-worker (agy agy-session-1) report:
+RESULT: example PR opened"'
+agy_heard
+check "and again if that could not be delivered" eval 'agy_turn 1 && contains "RESULT: example PR opened"'
+agy_heard
+check "but once it has been, not twice" agy_turn 0
+agy_agent agy "done" "" "" "" 12
+agy_heard
+check "whatever herdr says of the same turn" agy_turn 0
+agy_asked
+agy_said "QUESTION: which branch, main or release?"
+agy_heard
+check "one idle after a question is told, with its QUESTION" eval 'agy_turn 1 && contains "QUESTION: which branch"'
+agy_asked
+agy_said "Looked at the example module."
+agy_heard
+check "and one that ended a turn with no kind, with what it said" eval 'agy_turn 1 && contains "ended its turn:
+Looked at the example module."'
+agy_entry '{source: "SYSTEM", type: "CHECKPOINT", content: "summary"}'
+agy_heard
+check "agy compacting its conversation afterwards is no new turn" agy_turn 0
+agy_asked
+agy_said "RESULT: first example done"
+agy_asked
+agy_said "Standing by."
+agy_heard
+check "a report followed by another turn between sweeps is told with it" eval 'agy_turn 2 && contains "RESULT: first example done" && contains "Standing by."'
+agy_task task-1
+agy_said "Waiting for the example suite."
+agy_heard
+check "a turn that ended to wait on agy's own background task wakes no one" agy_turn 0
+agy_sweep ANDERTON_AGY_TASK_WAIT=0
+check "until it has waited too long" eval 'agy_turn 1 && contains "still waits on a background task" && contains "Waiting for the example suite."'
+agy_task_done task-1 finished
+agy_said "RESULT: example suite green"
+agy_heard
+check "and the turn that task starts is told when it ends" eval 'agy_turn 1 && contains "RESULT: example suite green" && ! contains "Waiting for"'
+agy_task task-2
+agy_said "BLOCKED: no access to the example host"
+agy_heard
+check "a kind is told with a background task still running" eval 'agy_turn 1 && contains "BLOCKED: no access"'
+agy_task_done task-2 "was canceled"
+agy_said "Cancelled it."
+agy_heard
+check "a cancelled task holds nothing back" eval 'agy_turn 1 && contains "Cancelled it."'
+agy_agent agy idle "$work/wt-agy-worker (deleted)"
+agy_asked
+agy_said "RESULT: worktree removed"
+printf '{"step_index": 99, "type": "PLANNER_RES' >> "$agy_log"
+agy_heard
+check "a worker whose worktree was removed is told all the same, past an entry half written" eval 'agy_turn 1 && contains "RESULT: worktree removed"'
+printf '\n' >> "$agy_log"
+
+# A turn herdr shows ended with nothing in the conversation to tell it from, or no conversation, is told from the screen.
+printf 'Example question from agy\n? for shortcuts\n' > "$work/agy-screen"
+agy_asked
+agy_agent agy working
+agy_heard
+agy_agent agy idle "" "" "" 21
+agy_heard FAKE_SCREEN="$work/agy-screen"
+check "a turn with no final message is not told at first, since agy may log it a moment later" agy_turn 0
+agy_heard FAKE_SCREEN="$work/agy-screen"
+check "then told with the screen" eval 'agy_turn 1 && contains "with no final message" && contains "Example question from agy"'
+agy_heard FAKE_SCREEN="$work/agy-screen"
+check "once" agy_turn 0
+mv "$agy_log" "$agy_log.kept"
+agy_agent agy working
+agy_heard
+agy_agent agy idle
+agy_heard FAKE_SCREEN="$work/agy-screen"
+agy_heard FAKE_SCREEN="$work/agy-screen"
+check "with no conversation to read, the end of a turn it was seen working on is told with the screen" eval 'agy_turn 1 && contains "could not be read" && contains "Example question from agy"'
+agy_heard FAKE_SCREEN="$work/agy-screen"
+check "once too" agy_turn 0
+mv "$agy_log.kept" "$agy_log"
+
+# The worker exits: told once herdr has said so twice, with a report not yet told.
+agy_said "RESULT: last example done"
+rm -f "$FAKE_LOG.agent-get.w9:p5"
+agy_heard
+check "one answer that agy is not in its pane is not yet an exit" agy_turn 0
+agy_heard
+check "a worker that exited is told as such, with the report it left" eval 'agy_turn 2 && contains "RESULT: last example done" &&
+  contains "stopped: herdr pane w9:p5 is open, with no agy running in it."'
+agy_heard
+check "once" agy_turn 0
+agy_agent agy working
+agy_heard
+awk '$2 != "w9:p5"' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.herdr-panes.tmp" && mv "$FAKE_LOG.herdr-panes.tmp" "$FAKE_LOG.herdr-panes"
+rm -f "$FAKE_LOG.agent-get.w9:p5"
+agy_heard
+agy_heard
+check "so is one whose pane closed" eval 'agy_turn 1 && contains "stopped: herdr pane w9:p5 is closed."'
+jq -c '.startedAt = (now | todate)' "$agy_record" > "$work/agy-new.tmp"
+cp "$agy_record" "$work/agy-record.kept"
+mv "$work/agy-new.tmp" "$agy_record"
+agy_heard
+agy_heard
+check "a worker still starting, its pane empty, has not exited" agy_turn 0
+mv "$work/agy-record.kept" "$agy_record"
+agy_pane
+
+# The host hears a workgroup worker's report as it hears any worker's, once however often the sweep repeats it.
+agy_events="$work/agy-events"
+jq -c '.spawnerScope = "workgroup:acme/ci" | .spawnerClaimId = "example-claim"' "$agy_record" > "$work/agy-event-record.json"
+agy_agent agy
+agy_said "RESULT: example secret https://github.com/acme-org/web/pull/12/files"
+rm -rf "$work/agy-stage" "$work/agy-event-state"
+mkdir "$work/agy-stage" "$work/agy-event-state"
+: > "$agy_events"
+for _ in 1 2; do
+  run env HOME="$agyhome" ANDERTON_PROBE_STATE="$work/agy-event-state" ANDERTON_PROBE_STAGE="$work/agy-stage" \
+    ANDERTON_EVENT_COMMAND="cat >> '$agy_events'" "$scripts/agy-worker.sh" sweep "$work/agy-event-record.json"
+done
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ ! -s "$agy_events" ] || break; sleep 0.1; done
+sleep 0.5
+check "its RESULT is one milestone event: the kind and links, never the text" eval '
+  [ "$(jq -c . "$agy_events")" = "{\"claimId\":\"example-claim\",\"scope\":\"workgroup:acme/ci\",\"kind\":\"milestone\",\"milestoneKind\":\"RESULT\",\"worker\":\"agy-worker\",\"links\":[\"https://github.com/acme-org/web/pull/12\"]}" ]'
+
+# A Claude Anderton whose only workers are agy's hears it through its own watch.
+agy_watch_out() { # agy_watch_out: the lead's watch until it wakes the lead, or for a few seconds
+  (cd "$alpha" && watch_in lead-1 "$alpha" | env HOME="$agyhome" ANDERTON_WATCH_TICK=1 CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 \
+    "$scripts/watch.sh" > "$work/agy-watch.out" 2>&1) &
+  agy_watch=$!
+  sleepers="$sleepers $agy_watch"
+  for _ in $(seq 1 "$1"); do
+    kill -0 "$agy_watch" 2>/dev/null || break
+    sleep 0.1
+  done
+}
+mkdir "$work/other-workers"
+for r in "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json; do
+  [ "$r" = "$agy_record" ] || mv "$r" "$work/other-workers/"
+done
+agy_watch_out 100
+status=0
+wait "$agy_watch" || status=$?
+check "the lead's watch wakes it with an agy worker's RESULT" eval '[ "$status" -eq 2 ] && grep -qF "agy-worker (agy agy-session-1) report:" "$work/agy-watch.out" &&
+  grep -qF "RESULT: example secret" "$work/agy-watch.out"'
+agy_watch_out 35
+check "and its next watch does not tell it again" eval 'kill -0 "$agy_watch" 2>/dev/null && ! grep -qF "agy-worker" "$work/agy-watch.out"'
+kill "$agy_watch" 2>/dev/null || true
+wait "$agy_watch" 2>/dev/null || true
+for r in "$work/other-workers"/*.json; do
+  [ ! -e "$r" ] || mv "$r" "$CLAUDE_CONFIG_DIR/anderton/workers/"
+done
+
+# Each time it blocks on a person is a header of its own, which the watch tells once.
+agy_headers() { (cd "$alpha" && env HOME="$agyhome" CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/waiting.sh" --blocked) | grep "^=== agy-worker (agy, blocked"; }
+agy_agent agy blocked "" "" "" 31
+first=$(agy_headers)
+agy_agent agy blocked "" "" "" 33
+check "a worker blocked again is a header of its own" [ "$(agy_headers)" != "$first" ]
+agy_agent agy blocked "" "" "" 31
+check "and one still blocked is the same header" [ "$(agy_headers)" = "$first" ]
+agy_heard
+check "which the sweep leaves to it" agy_turn 0
 
 # What agy loads hooks from changes under a running worker: the lead's watch hears of it once, whatever it was.
 agy_agent agy

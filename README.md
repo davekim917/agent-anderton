@@ -304,9 +304,18 @@ refuses the worker on that warning; `agy models` lists the ids it knows.
 agy runs with `--dangerously-skip-permissions`. Its prompting mode would stop on routine commands, which a Claude
 worker in auto mode does not, and its auto mode needs a terminal sandbox that a plain Linux host may lack, in which case
 agy falls back to prompting. The guard is the gate. `--mode accept-edits|auto|plan` runs that agy mode instead, and
-its prompts wait in the pane, where `waiting.sh` lists the worker as blocked. agy keeps no transcript these scripts
-read, so `worker.sh status`, `output` (a screen read) and `message` go through the worker's herdr pane, only
-while herdr shows agy there in its worktree. `retire.sh` holds every agy worker until you pass
+its prompts wait in the pane, where `waiting.sh` lists the worker as blocked. `worker.sh status`, `output` (a screen read) and
+`message` go through the worker's herdr pane, only while herdr shows agy there in its worktree, or still running after
+that worktree was removed. A `status` of `gone` or `elsewhere` comes with `left` (`exited`, `replaced` by another agent
+or agy session, or `moved` to another directory) and `why`.
+
+Its Anderton's watch, whether that runs on Claude Code, Codex or agy, reads each turn it ends from
+`~/.gemini/antigravity-cli/brain/<session>/.system_generated/logs/transcript_full.jsonl` once herdr shows it idle or
+done, and wakes the Anderton once with the last message and its kind; a workgroup role's `RESULT:`, `QUESTION:` or
+`BLOCKED:` is also a `milestone` event. With no such log, or a turn that ended with no final message, it sends the
+pane's screen instead. agy ends its turn while its own background task runs, and starts another when that finishes: such
+a turn with no kind is told only after `ANDERTON_AGY_TASK_WAIT` seconds (1800). An exit is told once two sweeps in a row
+find it. These scripts read nothing of what the worker was told, so `retire.sh` holds every agy worker until you pass
 `--reviewed-through`, then closes its pane and removes its worktree as for any worker.
 
 agy reloads hooks mid-session. A same-named entry with `"enabled": false` in a workspace `.agent/hooks.json`
@@ -706,7 +715,7 @@ Only a role claimed with `--project workgroup:<id>[/<project>]` emits, and its e
 - `status`: `working` when a Claude holder's or worker's turn starts (a `UserPromptSubmit` hook, which prints
   nothing) and `idle` when it ends (the `Stop` hook), so a long turn shows working throughout; the holder's watch adds
   `waiting` when a worker blocks on a person mid-turn, and `working` when it goes back to work;
-- `milestone`, after a worker's `RESULT:`, `QUESTION:` or `BLOCKED:` was sent: its kind and up to ten GitHub
+- `milestone`, after a worker's `RESULT:`, `QUESTION:` or `BLOCKED:` was sent, or an agy worker ended a turn with one: its kind and up to ten GitHub
   URLs from the message, never the message itself;
 - `done`, from `retire.sh`, with `worker`.
 - `warning` with `status` `python3-missing` and `worker`, once per session, when a worker's send hook finds no `python3` (a
