@@ -124,13 +124,16 @@ it before anything else when you claim. Rewrite it whenever an item opens or clo
   handle, or PID and start time, and how to resume it, or that it was stopped;
 - where the helper scripts are. Nothing a successor needs lives only in a session's scratchpad.
 
-Only the role's holder writes it: once another session takes the role, leave it alone. It holds
-no secrets, and it never carries an approval: a successor asks the user again.
+Only the role's holder writes it. Before each rewrite run `scripts/waiting.sh --handoff` and write
+only the path it prints: it prints nothing once another session holds the role. A session whose
+role was rebound after `/clear` gets the path the same way; `last changed unknown` means there is
+no file to read, so make it there (0600). It holds no secrets, and it never carries an approval: a
+successor asks the user again.
 
 When the user asks whether they can exit, run the check rather than answering yes:
 `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex), in the session that
-holds the role. It claims, changes and repairs nothing. `scripts/waiting.sh --handoff`
-names the file and when it last changed, and prints nothing when this session holds no role. Report:
+holds the role. It claims, changes and repairs nothing. Report on the file
+`scripts/waiting.sh --handoff` prints:
 1. **Freshness:** whether the file is older than the last change in the role's state (a worker,
    a PR, an answer from the user, a message or probe item), and what it says that no longer holds.
 2. **Session-only state:** every scratchpad path the file names, every background job and
