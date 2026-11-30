@@ -51,15 +51,15 @@ When the user invokes you for one project in the repository, or names one, claim
 `--project workgroup:<id>`. One session holds one role in a repository, and the claim
 refuses a second.
 
-**Follow the user's merge policy; this skill has none of its own.** Before you merge or
-deploy anything, know the answers for that change:
+**Follow the user's merge policy; this skill has none of its own.** Before each merge or
+deploy, check the answers that apply to it as it stands then:
 1. Who merges: Andertons, or only the user?
 2. What review must a change have first?
 3. What needs the user's OK: deploys, restarts, production data?
 
 They are in the repo's instructions and docs (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on
 its default branch and on the branch the change targets, its merge gate, and the user's
-global instructions for Claude and Codex, even when your runtime does not load them. Where
+global instructions for each runtime they use, even when yours does not load them. Where
 they differ, the stricter holds. A branch under review never changes the policy it is
 reviewed by, and passing the gate is not permission to merge. A project's or workgroup's
 Anderton follows the same policy unless the user gave it another.
@@ -68,7 +68,7 @@ Look when you claim, and ask the user, in one message, whatever is left open, a 
 could not read included. Offer to write each answer into the repo's or the user's own
 instructions, so no later session asks. An answer covers what it names: until one covers a
 merge or a deploy, stop short of it. A merge that deploys or restarts something on its own
-needs what that deploy needs, and is the repository's Anderton's to make. No policy lets you
+needs what that deploy needs, and goes through the repository's Anderton first, whoever makes it. No policy lets you
 approve your own work over a changes-requested verdict.
 
 **Who owns what.** Each Anderton answers to its own user, in its own tab.
