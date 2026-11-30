@@ -8,6 +8,8 @@
 # the holder when it prints something; --no-probe removes it. A claim that names neither keeps the role's probe.
 # Each claim has a claimId, kept by the same session and new for any other; a project role's claim emits a start
 # event to ANDERTON_EVENT_COMMAND when the host sets one (see emit_event in session-lib.sh).
+# The role's handoff file (handoff_path in session-lib.sh) is made when absent, never overwritten, and named with when it
+# last changed.
 # Exit 0: claimed (or already held by this session). Exit 3: held by another live session, or this
 # session already holds another role in the repository.
 # Portable to macOS's bash 3.2 and BSD userland.
@@ -323,4 +325,26 @@ elif [ -n "$probe_set" ]; then
   echo "Probe removed."
 elif [ -n "$old_probe" ] && [ -z "$rebind" ]; then
   echo "Probe kept: $old_probe, every $(jq -r '.probe.every' "$state") seconds. --no-probe removes it."
+fi
+# The claim is made by now: a handoff file that cannot be made is a warning.
+handoff=$(handoff_path "$state")
+if [ ! -e "$handoff" ] && ! (
+  umask 077
+  mkdir -p "$(dirname "$handoff")" && set -o noclobber && cat > "$handoff" <<EOF
+# Handoff: $role
+
+## Open, and who each item waits on
+
+## The user's decisions and constraints still in force
+
+## Live workers
+
+## Running or scheduled, and lost when the session ends (how to resume each)
+
+## Helper scripts
+EOF
+) 2>/dev/null && [ ! -e "$handoff" ]; then
+  echo "Warning: could not make the handoff file $handoff. Make its directory writable, or set ANDERTON_HANDOFF_DIR, and claim again." >&2
+else
+  echo "$(handoff_line "$state") Read it before anything else, and keep it current."
 fi

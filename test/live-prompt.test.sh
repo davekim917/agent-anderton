@@ -14,6 +14,7 @@ for tool in claude tmux jq git; do command -v "$tool" >/dev/null 2>&1 || { echo 
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-live.XXXXXX")
 work=$(cd "$work" && pwd -P)
+export ANDERTON_HANDOFF_DIR="$work/handoff"
 sock="anderton-live-$$"
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 holder_record="" herdr_tabs=""
