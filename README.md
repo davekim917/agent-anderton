@@ -396,7 +396,7 @@ the replacement session use `--take-over` after you authorize it.
 
 1. In the session that holds the role, run `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex). It
    changes nothing, and says "safe to exit" or lists what a successor would lose.
-2. Exit that session. A Codex thread keeps the role after you close it, so archive it too.
+2. Once it says safe, or you accept the gaps, exit that session. A Codex thread keeps the role after you close it, so archive it too.
 3. Open the other harness in the same repository and claim: `/anderton` in Claude Code or agy,
    `$agent-anderton:anderton` in Codex, naming the project for a project's role.
 
@@ -404,7 +404,7 @@ If the claim is refused because the old one still shows live, or its state can't
 tells you which session holds the role. It uses `--take-over` only when you say so.
 
 The new session starts from the role's handoff file, `~/.local/state/anderton/<role key>.md` (`ANDERTON_HANDOFF_DIR`
-names another directory): plain text the Anderton keeps current. It carries no approval, so the new session asks you again.
+names another directory, by absolute path): plain text the Anderton keeps current. It carries no approval, so the new session asks you again.
 
 **How do I stop everything?**
 

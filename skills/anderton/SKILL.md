@@ -109,7 +109,8 @@ goes to the repository's Anderton of `--root`, or of your own repository. A name
 looked up in your own repository first. The message goes into the role's mailbox, and the
 recipient's watch delivers it, oldest first, when that Anderton is idle. It is the role's, so
 whoever holds the role then receives it; one delivered as the role changes hands can arrive
-twice. Between two Claude sessions, SendMessage to the other's name works too.
+twice. A send to an Anderton on an earlier version fails while one is pending; `/reload-plugins`
+there moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name works too.
 
 ### 1a. Stay ready to hand off
 
@@ -123,7 +124,8 @@ it before anything else when you claim. Rewrite it whenever an item opens or clo
   handle, or PID and start time, and how to resume it, or that it was stopped;
 - where the helper scripts are. Nothing a successor needs lives only in a session's scratchpad.
 
-It holds no secrets, and it never carries an approval: a successor asks the user again.
+Only the role's holder writes it: once another session takes the role, leave it alone. It holds
+no secrets, and it never carries an approval: a successor asks the user again.
 
 When the user asks whether they can exit, run the check rather than answering yes:
 `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex), in the session that
