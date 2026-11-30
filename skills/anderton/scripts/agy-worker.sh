@@ -48,7 +48,7 @@ conversation() {
 # The host's milestone event for the turn with key $1, of kind $2 and text $3, once: a run whose output the watch could
 # not deliver is run again.
 milestone_once() {
-  local sent="$ANDERTON_PROBE_STATE/agy-$name.milestones"
+  local sent="${record%.json}.agy-milestones"
   [ -n "${ANDERTON_EVENT_COMMAND:-}" ] || return 0
   case $2 in RESULT | QUESTION | BLOCKED) ;; *) return 0 ;; esac
   if grep -qxF "$id $1" "$sent" 2>/dev/null; then return 0; fi
@@ -61,20 +61,37 @@ screen() {
     grep '[^[:space:]]' | tail -n 20 | cut -c 1-300
 }
 
+# The kind that the last line of screen $1 to open with one does.
+screen_kind() {
+  local line kind found=""
+  while IFS= read -r line; do
+    case $line in *RESULT:* | *QUESTION:* | *BLOCKED:* | *ANSWER:*) ;; *) continue ;; esac
+    if kind=$(printf '%s' "$line" | "$anderton_scripts/claude-worker.py" report-kind 2>/dev/null); then found=$kind; fi
+  done <<EOF
+$1
+EOF
+  printf '%s' "$found"
+}
+
 pane=$(jq -r '.pane // empty' "$record")
 started=$(jq -r '.startedAt // empty' "$record")
 # A worker of an earlier record with this name is another one.
 id="$pane $started"
 bookmark="agy-$name.json"
-saved=$(jq -c --arg id "$id" 'select(.id == $id)' "$ANDERTON_PROBE_STATE/$bookmark" 2>/dev/null) || saved=""
-IFS=$'\x1f' read -r told seq worked up seen left <<EOF
-$(printf '%s' "$saved" | jq -rn '(try input catch {}) | [.told, .seq, .worked, .up, .seen, .left] | map(. // "") | join("\u001f")')
+# A watch's bookmarks are its role's own, and another role can come to answer for the worker: the latest of them counts.
+kept="${record%.json}.agy-told"
+saved=$({ cat "$kept" "$ANDERTON_PROBE_STATE/$bookmark" "$holders"/*.codex-probe/bookmarks/"$bookmark" 2>/dev/null || true; } |
+  jq -cs --arg id "$id" 'map(select(.id == $id)) | max_by(.n) // empty' 2>/dev/null) || saved=""
+IFS=$'\x1f' read -r told seq worked up seen left screened n <<EOF
+$(printf '%s' "$saved" | jq -rn '(try input catch {}) | [.told, .seq, .worked, .up, .seen, .left, .screened, .n // 0] | map(. // "" | tostring) | join("\u001f")')
 EOF
+state_json() { # state_json <n>
+  jq -nc --arg id "$id" --arg told "$told" --arg seq "$seq" --arg worked "$worked" --arg up "$up" --arg seen "$seen" --arg left "$left" \
+    --arg screened "$screened" --argjson n "$1" \
+    '{id: $id, told: $told, seq: $seq, worked: $worked, up: $up, seen: $seen, left: $left, screened: $screened, n: $n}'
+}
 save() {
-  local now
-  now=$(jq -nc --arg id "$id" --arg told "$told" --arg seq "$seq" --arg worked "$worked" --arg up "$up" --arg seen "$seen" --arg left "$left" \
-    '{id: $id, told: $told, seq: $seq, worked: $worked, up: $up, seen: $seen, left: $left}')
-  [ "$now" = "$saved" ] || printf '%s\n' "$now" > "$ANDERTON_PROBE_STAGE/$bookmark"
+  [ "$(state_json "$n")" = "$saved" ] || state_json "$((n + 1))" > "$ANDERTON_PROBE_STAGE/$bookmark"
 }
 
 agy_check "$record"
@@ -88,6 +105,12 @@ esac
 session=$(jq -r '.agyInstance // empty' "$record")
 if [ -z "$session" ] && [ -z "$gone" ]; then session=$agy_session; fi
 log=$(conversation "$session") || log=""
+if [ -z "$saved" ]; then
+  # Where a first look starts is kept at once: were its news not delivered, the next look would start at a later turn.
+  # "-" is the start of the conversation, and nothing its newest turn.
+  if [ -n "$log" ] || [ "$age" -lt "$launch_seconds" ]; then told=$(printf '%s' "${log:-null}" | jq -r '.ends[-2].key // "-"'); fi
+  state_json 0 > "$kept.tmp" && mv -f "$kept.tmp" "$kept"
+fi
 
 if [ -n "$gone" ]; then
   [ "$left" != "$agy_left" ] || exit 0
@@ -105,8 +128,7 @@ else
     idle | done) ;;
     *)
       case $agy_status in working | blocked) worked=1 ;; esac
-      if [ -z "$saved" ] && [ -n "$log" ]; then told=$(printf '%s' "$log" | jq -r '.ends[-2].key // ""'); fi
-      seen=""
+      seen="" screened=""
       save
       exit 0
       ;;
@@ -121,17 +143,22 @@ $(printf '%s' "$log" | jq -r '[if .ended then "1" else "" end, (.tasks | tostrin
 EOF
 fi
 label="$name (agy ${session:-in herdr pane $pane})"
-# Every final message since the last one told that opens with a kind, and the turn just ended whatever it says. With no
-# bookmark, only the newest.
+# Every final message since the last one told that opens with a kind, and the turn just ended whatever it says. A turn
+# already told from the screen is not told again once its message is logged.
 while IFS= read -r end; do
   [ -n "$end" ] || continue
   key=$(printf '%s' "$end" | jq -r .key)
   text=$(printf '%s' "$end" | jq -r .text)
   kind=$(printf '%s' "$text" | "$anderton_scripts/claude-worker.py" report-kind 2>/dev/null) || kind=""
+  last=$(printf '%s' "$end" | jq -r .last)
+  if [ -n "$kind" ]; then milestone_once "$key" "$kind" "$text"; fi
+  if [ "$last" = true ] && [ -n "$ended" ] && [ -n "$agy_seq" ] && [ "$screened" = "$agy_seq" ]; then
+    told=$key
+    continue
+  fi
   if [ -n "$kind" ]; then
-    milestone_once "$key" "$kind" "$text"
     printf '%s report:\n' "$label"
-  elif [ "$(printf '%s' "$end" | jq -r .last)" != true ] || [ -z "$ended" ]; then
+  elif [ "$last" != true ] || [ -z "$ended" ]; then
     told=$key
     continue
   elif [ -z "$gone" ] && [ "$tasks" -gt 0 ] && [ "$(( $(date +%s) - $(printf '%s' "$end" | jq -r .at) ))" -lt "$task_wait" ]; then
@@ -146,7 +173,7 @@ while IFS= read -r end; do
 done <<EOF
 $([ -z "$log" ] || printf '%s' "$log" | jq -c --arg told "$told" '.ends as $ends
   | ([$ends[].key] | index($told)) as $at
-  | (if $at == null then $ends[-1:] else $ends[$at + 1:] end) as $new
+  | (if $told == "-" then $ends elif $at == null then $ends[-1:] else $ends[$at + 1:] end) as $new
   | range($new | length) as $i | $new[$i] + {last: ($i + 1 == ($new | length))}')
 EOF
 
@@ -157,9 +184,11 @@ if [ -z "$gone" ] && [ -z "$ended" ]; then
     if [ -n "$worked" ] || [ "$age" -ge "$launch_seconds" ]; then
       # herdr can show it idle just before agy logs its message, so it waits for the next sweep.
       if [ "$was_seen" = "screen $agy_seq" ]; then
-        if [ -n "$log" ]; then why="with no final message"; else why="and its conversation could not be read"; fi
-        printf '%s ended its turn %s. Its screen:\n%s\n' "$label" "$why" "$(screen || true)"
-        told_turn=1
+        if [ -n "$log" ]; then why="with no final message"; else why="and its conversation could not be read" told=""; fi
+        shown=$(screen || true)
+        kind=$(screen_kind "$shown")
+        printf '%s ended its turn %s%s. Its screen:\n%s\n' "$label" "${kind:+($kind) }" "$why" "$shown"
+        told_turn=1 screened=$agy_seq
       else
         seen="screen $agy_seq"
       fi

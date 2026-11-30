@@ -4058,6 +4058,46 @@ check "with no conversation to read, the end of a turn it was seen working on is
 agy_heard FAKE_SCREEN="$work/agy-screen"
 check "once too" agy_turn 0
 mv "$agy_log.kept" "$agy_log"
+agy_asked
+agy_agent agy working
+agy_heard
+agy_agent agy idle "" "" "" 24
+printf 'Checked it.\n  QUESTION: example question on screen\n? for shortcuts\n' > "$work/agy-screen"
+agy_heard FAKE_SCREEN="$work/agy-screen"
+agy_heard FAKE_SCREEN="$work/agy-screen"
+check "a kind on that screen is named" eval 'agy_turn 1 && contains "ended its turn (QUESTION) with no final message"'
+agy_said "QUESTION: example question on screen"
+agy_heard
+check "and the message agy logs for that turn afterwards does not wake it twice" agy_turn 0
+
+# The role that answers for a worker can change, and its first look can fail to deliver.
+agy_asked
+agy_said "RESULT: handed over"
+agy_agent agy idle "" "" "" 25
+agy_heard
+check "a report told under one role" eval 'agy_turn 1 && contains "RESULT: handed over"'
+other_bookmarks="$CLAUDE_CONFIG_DIR/anderton/example-role.codex-probe/bookmarks"
+mkdir -p "$other_bookmarks"
+cp "$work/agy-state/agy-agy-worker.json" "$other_bookmarks/"
+mv "$work/agy-state" "$work/agy-state.kept"
+mkdir "$work/agy-state"
+agy_heard
+check "is not told again by the role that answers for the worker next" agy_turn 0
+rm -rf "$CLAUDE_CONFIG_DIR/anderton/example-role.codex-probe" "$work/agy-state"
+mkdir "$work/agy-state"
+rm -f "${agy_record%.json}.agy-told"
+agy_asked
+agy_said "RESULT: undelivered at first"
+agy_sweep
+check "a first look" eval 'agy_turn 1 && contains "RESULT: undelivered at first"'
+agy_asked
+agy_said "QUESTION: and what next?"
+agy_sweep
+check "that could not be delivered keeps its report for the next, beside a later one" eval 'agy_turn 2 &&
+  contains "RESULT: undelivered at first" && contains "QUESTION: and what next?"'
+rm -rf "$work/agy-state"
+mv "$work/agy-state.kept" "$work/agy-state"
+agy_heard
 
 # The worker exits: told once herdr has said so twice, with a report not yet told.
 agy_said "RESULT: last example done"
