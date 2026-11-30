@@ -304,9 +304,17 @@ refuses the worker on that warning; `agy models` lists the ids it knows.
 agy runs with `--dangerously-skip-permissions`. Its prompting mode would stop on routine commands, which a Claude
 worker in auto mode does not, and its auto mode needs a terminal sandbox that a plain Linux host may lack, in which case
 agy falls back to prompting. The guard is the gate. `--mode accept-edits|auto|plan` runs that agy mode instead, and
-its prompts wait in the pane, where `waiting.sh` lists the worker as blocked. agy keeps no transcript these scripts
-read, so `worker.sh status`, `output` (a screen read) and `message` go through the worker's herdr pane, only
-while herdr shows agy there in its worktree. `retire.sh` holds every agy worker until you pass
+its prompts wait in the pane, where `waiting.sh` lists the worker as blocked. `worker.sh status`, `output` (a screen read) and
+`message` go through the worker's herdr pane, only while herdr shows the worker's agy session there, in its worktree or
+still running after that worktree was removed. A `status` of `gone` or `elsewhere` comes with `left` (`exited`,
+`replaced` or `moved`) and `why`, and `output` then prints the last message agy logged.
+
+The Anderton's watch, on Claude Code, Codex or agy, wakes it with one line per ended turn, block or exit that points at
+`worker.sh output`. A turn is known by its entry in
+`~/.gemini/antigravity-cli/brain/<session>/.system_generated/logs/transcript_full.jsonl`, or without that log by herdr's
+status, once it has stayed idle for `ANDERTON_AGY_IDLE_WAIT` seconds (120). While the log shows a background task of the
+worker's running, the worker counts as working, for half an hour at most. Nothing here reads what the worker was told,
+so `retire.sh` holds every agy worker until you pass
 `--reviewed-through`, then closes its pane and removes its worktree as for any worker.
 
 agy reloads hooks mid-session. A same-named entry with `"enabled": false` in a workspace `.agent/hooks.json`

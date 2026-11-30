@@ -883,30 +883,46 @@ place_state() {
 #     it bound one, and, for a claim, while the agy process it recorded still runs), gone (herdr says the pane is gone), elsewhere (the pane shows no agent, another one, or another
 #     session) or unknown (herdr gave no answer these scripts can read);
 #   agy_status: herdr's status for the pane (idle, working, blocked, done), or nothing;
-#   agy_agent, agy_cwd: what that snapshot shows in the pane, or nothing.
+#   agy_agent, agy_cwd, agy_session: what that snapshot shows in the pane, or nothing; agy_seq, agy_change: the numbers
+#     herdr gave its last ended turn and its last status change, or nothing;
+#   agy_why: what "elsewhere" or "gone" means here, or that a running worker's worktree was removed under it; with it,
+#     agy_left: exited (no agy in the pane), replaced (the pane shows another agent or agy session) or moved (its own
+#     agy session, in another directory).
+# An agy whose directory is deleted is still where it was: Linux shows that directory as "<dir> (deleted)". Until a
+# worker's record binds its agy session, the process spawn.sh launched is its identity.
 # shellcheck disable=SC2034 # the scripts that source this file read what it sets
 agy_check() {
-  local socket pane dir instance apid astart out got_instance got_pane bound=yes
-  agy_state=unknown agy_status="" agy_agent="" agy_cwd=""
+  local socket pane dir instance apid astart launched="" out got_instance got_pane bound=yes
+  agy_state=unknown agy_status="" agy_agent="" agy_cwd="" agy_session="" agy_seq="" agy_change="" agy_left="" agy_why=""
   socket=$(jq -r '.socket // empty' "$1") pane=$(jq -r '.pane // empty' "$1") dir=$(jq -r '.dir // empty' "$1")
   instance=$(jq -r '.agyInstance // empty' "$1") apid=$(jq -r '.agyPid // empty' "$1") astart=$(jq -r '.agyStart // empty' "$1")
+  if [ -z "$instance$apid" ]; then
+    launched=$(jq -r '.agyLaunchPid // empty' "$1")
+    apid=$launched astart=$(jq -r '.agyLaunchStart // empty' "$1")
+  fi
   [ -n "$socket" ] && [ -n "$pane" ] && command -v herdr >/dev/null 2>&1 || return 0
   # herdr exits non-zero, with its error on stderr, for a pane with no agent and for a missing pane.
   out=$(HERDR_SOCKET_PATH="$socket" herdr agent get "$pane" 2>&1) || true
   if printf '%s' "$out" | jq -e '.error.code == "agent_not_found"' >/dev/null 2>&1; then
     out=$(HERDR_SOCKET_PATH="$socket" herdr pane get "$pane" 2>&1) || true
     if printf '%s' "$out" | jq -e '.error.code == "pane_not_found"' >/dev/null 2>&1; then
-      agy_state=gone
+      agy_state=gone agy_left=exited agy_why="herdr pane $pane is closed."
     elif printf '%s' "$out" | jq -e '.result.pane.pane_id' >/dev/null 2>&1; then
-      agy_state=elsewhere
+      agy_state=elsewhere agy_left=exited agy_why="herdr pane $pane is open, with no agy running in it."
     fi
     return 0
   fi
   # A separator that is not whitespace, so an empty field stays a field.
-  IFS=$'\x1f' read -r agy_agent agy_status agy_cwd got_instance got_pane <<EOF
-$(printf '%s' "$out" | jq -r '(.result.agent // empty) | [.agent // "", .agent_status // "", .cwd // "", (.agent_session.value // "" | tostring), .pane_id // ""] | join("\u001f")' 2>/dev/null)
+  IFS=$'\x1f' read -r agy_agent agy_status agy_cwd got_instance got_pane agy_seq agy_change <<EOF
+$(printf '%s' "$out" | jq -r '(.result.agent // empty) | [.agent // "", .agent_status // "", .cwd // "", (.agent_session.value // "" | tostring), .pane_id // "",
+  (.completion_seq // "" | tostring), (.state_change_seq // "" | tostring)] | join("\u001f")' 2>/dev/null)
 EOF
   [ -n "$got_pane" ] || return 0
+  agy_session=$got_instance
+  # A worker's brief can have it remove the worktree it started in. A claim's checkout stays its evidence.
+  if [ "${agy_cwd% (deleted)}" != "$agy_cwd" ] && jq -e 'has("worktree")' "$1" >/dev/null 2>&1; then
+    agy_cwd=${agy_cwd% (deleted)} agy_why="its worktree $dir was removed while it runs."
+  fi
   # A recorded agy process holds the record only while herdr shows that process, as agy, in the recorded pane. Only
   # positive evidence frees it: herdr saying the pane is gone or shows another agent, conversation, checkout or process,
   # or the process itself ended or replaced. Anything incomplete or unreadable is unknown.
@@ -937,18 +953,23 @@ EOF
       fi
     fi
   fi
+  # Another agy stands where the launched one did.
+  if [ -n "$launched" ] && [ "$bound" = gone ]; then bound=no; fi
   if [ "$bound" = gone ]; then
-    agy_state=gone
+    agy_state=gone agy_left=exited agy_why="its agy process has ended."
   elif [ -n "$got_pane" ] && [ "$got_pane" != "$pane" ]; then
     agy_state=unknown
   elif [ -n "$agy_agent" ] && [ "$agy_agent" != agy ]; then
-    agy_state=elsewhere
+    agy_state=elsewhere agy_left=replaced agy_why="herdr pane $pane now shows $agy_agent."
   elif [ -n "$instance" ] && [ -n "$got_instance" ] && [ "$got_instance" != "$instance" ]; then
-    agy_state=elsewhere
+    agy_state=elsewhere agy_left=replaced agy_why="herdr pane $pane now shows another agy session, $got_instance."
   elif [ -n "$agy_cwd" ] && [ "$agy_cwd" != "$dir" ] && case $agy_cwd in "$dir"/*) false ;; *) true ;; esac; then
-    agy_state=elsewhere
+    agy_state=elsewhere agy_left=replaced agy_why="herdr pane $pane shows an agy in $agy_cwd, not in $dir."
+    if [ -n "$instance" ] && [ "$got_instance" = "$instance" ]; then
+      agy_left=moved agy_why="its agy session still runs in herdr pane $pane, in $agy_cwd rather than $dir."
+    fi
   elif [ "$bound" = no ]; then
-    agy_state=elsewhere
+    agy_state=elsewhere agy_left=replaced agy_why="herdr pane $pane now runs another agy process."
   elif [ "$agy_agent" = agy ] && [ -n "$agy_cwd" ] && { [ -z "$instance" ] || [ -n "$got_instance" ]; } && [ "$bound" = yes ]; then
     agy_state=running
   else

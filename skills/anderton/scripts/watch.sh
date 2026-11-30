@@ -439,8 +439,10 @@ select_worker_probe() {
   if [ "$runtime" != claude ]; then
     probe=$worker_probe
     [ -n "$(cd "$cwd" && "$scripts/waiting.sh" --workers)" ]
-  elif grep -qE '"(reportTransport|spawnerProvider)"[[:space:]]*:[[:space:]]*"(transcript|codex)"' "$holders"/workers/*.json 2>/dev/null &&
-    [ -n "$(cd "$cwd" && "$scripts/waiting.sh" --transcript-workers)" ]; then
+  elif { grep -qE '"(reportTransport|spawnerProvider)"[[:space:]]*:[[:space:]]*"(transcript|codex)"' "$holders"/workers/*.json 2>/dev/null &&
+    [ -n "$(cd "$cwd" && "$scripts/waiting.sh" --transcript-workers)" ]; } ||
+    { grep -qE '"provider"[[:space:]]*:[[:space:]]*"agy"' "$holders"/workers/*.json 2>/dev/null &&
+      [ -n "$(cd "$cwd" && "$scripts/waiting.sh" --agy-workers)" ]; }; then
     probe=$worker_probe
   else
     probe=$codex_probe

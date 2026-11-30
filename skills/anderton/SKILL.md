@@ -223,9 +223,11 @@ and Python 3 must be available. If startup stops before the worker gets a
 thread ID, inspect its tab. An agy worker, the default under an agy Anderton and
 from any other only when the user asks for one, starts inside herdr, with no
 permission prompts and the guard as the gate (`--mode` names an agy mode
-instead). Read its reports with
-`worker.sh output` (a screen read), since nothing sweeps agy workers, and
-direct it with `worker.sh message`. Your watch tells you when what agy loads
+instead). Your watch wakes you with one line when it ends a turn, blocks on a
+person or exits: read what it said with `worker.sh output`, and direct it with
+`worker.sh message`. When `worker.sh status` shows it `gone` or `elsewhere`,
+`left` says whether it `exited`, was `replaced` in its pane or `moved` to another
+directory. Your watch also tells you when what agy loads
 hooks or agents from changes under it. Once a Codex worker has received the launch brief, run
 `scripts/codex-workers.sh register <name>` to bind it. If launch ended before
 the brief was submitted, resolve the startup issue, have the user close its tab,

@@ -15,6 +15,12 @@ if [ "$action" = sweep ] && [ "$#" -eq 1 ]; then
   root=$(invoking_root)
   anderton_watch_reads=1
   role=$(caller_claim "$root")
+  # First: the watch cuts a long sweep's output, and these are one line each.
+  while IFS= read -r record; do
+    [ -z "$record" ] || "$anderton_scripts/agy-worker.sh" sweep "$record" || result=1
+  done <<RECORDS
+$("$anderton_scripts/waiting.sh" --agy-workers)
+RECORDS
   "$anderton_scripts/codex-workers.sh" sweep || result=1
   while IFS= read -r record; do
     [ -n "$record" ] || continue
@@ -47,16 +53,20 @@ if [ "$(record_provider "$record")" = agy ]; then
   case $action in
     status)
       agy_check "$record"
-      jq -n --arg pane "$pane" --arg state "$agy_state" --arg status "$agy_status" \
-        '{pane: $pane, worker: $state, status: (if $status == "" then null else $status end)}'
+      jq -n --arg pane "$pane" --arg state "$agy_state" --arg status "$agy_status" --arg left "$agy_left" --arg why "$agy_why" \
+        '{pane: $pane, worker: $state, status: (if $status == "" then null else $status end)}
+        + (if $left == "" then {} else {left: $left} end) + (if $why == "" then {} else {why: $why} end)'
       ;;
     output)
       agy_check "$record"
       if [ "$agy_state" != running ]; then
-        echo "agy worker '$name' is not running in its pane $pane, so there is no screen to read." >&2
+        if [ -n "$agy_left" ] && last=$("$anderton_scripts/agy-worker.sh" last "$record"); then
+          printf "agy worker '%s' is not running in its pane %s. %s Its newest turn, from agy's log:\n%s\n" "$name" "$pane" "$agy_why" "$last"
+          exit 0
+        fi
+        echo "agy worker '$name' is not running in its pane $pane, so there is no screen to read.${agy_why:+ $agy_why}" >&2
         exit 1
       fi
-      # agy keeps no transcript these scripts read yet, so its replies come from the terminal.
       echo "Screen read of herdr pane $pane (recent output, not a transcript):"
       HERDR_SOCKET_PATH="$socket" herdr agent read "$pane" --source recent --lines 200
       ;;
@@ -71,7 +81,7 @@ if [ "$(record_provider "$record")" = agy ]; then
       agy_check "$record"
       # The pane must show the agy spawn.sh started, as it showed it then, just before the send.
       if [ "$agy_state" != running ]; then
-        echo "agy worker '$name' is not running in its pane $pane, so the direction was not sent." >&2
+        echo "agy worker '$name' is not running in its pane $pane, so the direction was not sent.${agy_why:+ $agy_why}" >&2
         exit 1
       fi
       if ! out=$(HERDR_SOCKET_PATH="$socket" herdr agent prompt "$pane" "$3" 2>&1); then

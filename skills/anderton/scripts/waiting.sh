@@ -23,6 +23,7 @@ for arg in "$@"; do
     --blocked) blocked=1 ;;
     --codex-workers) worker_list=codex ;;
     --transcript-workers) worker_list=transcript ;;
+    --agy-workers) worker_list=agy ;;
     --workers) worker_list=all ;;
     *) echo "usage: waiting.sh [--all] [--blocked | --codex-workers]" >&2; exit 2 ;;
   esac
@@ -60,7 +61,7 @@ if [ -n "$worker_list" ]; then
   for r in "$holders"/workers/*.json; do
     [ -f "$r" ] || continue
     case $worker_list in
-      codex) [ "$(record_provider "$r")" = codex ] || continue ;;
+      codex | agy) [ "$(record_provider "$r")" = "$worker_list" ] || continue ;;
       transcript) uses_claude_transcript "$r" "$(invoking_provider)" || continue ;;
     esac
     if worker_belongs "$r" "$root" "$mine"; then printf '%s\n' "$r"; fi
@@ -109,7 +110,9 @@ for r in "$holders"/workers/*.json; do
   fi
   agy_check "$r"
   if [ "$agy_state:$agy_status" = running:blocked ]; then
-    printf '=== %s (agy, blocked on a person in herdr pane %s; open it to respond)\n' "$name" "$(jq -r '.pane // empty' "$r")"
+    # The watch tells each distinct line once, and drops what follows the tab: a later block is a line of its own.
+    printf '=== %s (agy, blocked on a person in herdr pane %s; open it to respond, or read it with worker.sh output %s)%s\n' "$name" \
+      "$(jq -r '.pane // empty' "$r")" "$name" "${blocked:+${agy_change:+$(printf '\t%s' "$agy_change")}}"
   fi
 done
 # The same for an agy Anderton's own checkout, against what it loaded when it claimed the role. It is told in its own
