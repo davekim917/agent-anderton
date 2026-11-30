@@ -51,24 +51,25 @@ When the user invokes you for one project in the repository, or names one, claim
 `--project workgroup:<id>`. One session holds one role in a repository, and the claim
 refuses a second.
 
-**Follow the user's merge policy; this skill has none of its own.** After claiming, read how
-changes are reviewed, merged and deployed here: the repo's instructions and docs
-(`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on its default branch and on the branch a
-change targets, its merge gate, and the user's global instructions for Claude and Codex,
-even when your runtime does not load them. Where they differ, the stricter holds; if you
-cannot read one, ask the user what it says. A branch under review never changes the policy it is reviewed by, and passing the
-gate is not permission to merge. A project's or workgroup's Anderton follows
-the same policy unless the user gave it another. Ask the user, in one message, whichever of
-these nothing answers:
+**Follow the user's merge policy; this skill has none of its own.** Before you merge or
+deploy anything, know the answers for that change:
 1. Who merges: Andertons, or only the user?
 2. What review must a change have first?
 3. What needs the user's OK: deploys, restarts, production data?
 
-Until the user answers, stop at an open PR, and neither merge nor deploy without their OK.
-An answer counts as soon as they give it; offer to write it into the repo's or the user's
-own instructions, so no later session asks. A merge that deploys or restarts something on its
-own needs what that deploy needs, and is the repository's Anderton's to make. No policy
-lets you approve your own work over a changes-requested verdict.
+They are in the repo's instructions and docs (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on
+its default branch and on the branch the change targets, its merge gate, and the user's
+global instructions for Claude and Codex, even when your runtime does not load them. Where
+they differ, the stricter holds. A branch under review never changes the policy it is
+reviewed by, and passing the gate is not permission to merge. A project's or workgroup's
+Anderton follows the same policy unless the user gave it another.
+
+Look when you claim, and ask the user, in one message, whatever is left open, a source you
+could not read included. Offer to write each answer into the repo's or the user's own
+instructions, so no later session asks. An answer covers what it names: until one covers a
+merge or a deploy, stop short of it. A merge that deploys or restarts something on its own
+needs what that deploy needs, and is the repository's Anderton's to make. No policy lets you
+approve your own work over a changes-requested verdict.
 
 **Who owns what.** Each Anderton answers to its own user, in its own tab.
 - **The repository's Anderton** owns the host: deploys and restarts, the review and merge
