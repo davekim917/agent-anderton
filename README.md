@@ -125,7 +125,9 @@ The Codex workflow uses the local thread APIs in Codex CLI 0.171.0 and needs
 Python 3. Anderton commands access the control socket, shared registry and worker
 worktrees. If the sandbox blocks that access, approve the specific host command
 through Codex's approval prompt. The launcher leaves your approval and sandbox
-settings alone. Codex workers open with workspace writes and user-reviewed
+settings alone. The sandbox also blocks the role's handoff file: to let the Anderton update it without an approval each
+time, add the absolute path of `~/.local/state/anderton` to `writable_roots` under `[sandbox_workspace_write]` in that
+home's `config.toml`. Codex workers open with workspace writes and user-reviewed
 approvals. A Codex Anderton directs the operator to the worker pane for approvals
 and input requests.
 
