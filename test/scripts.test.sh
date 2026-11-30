@@ -1110,6 +1110,7 @@ check "passing on the caller's Claude home, which the tab would not inherit" gre
 tab_session=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")
 check "running claude in that tab's pane with the recorded session ID" [ "$(tr '\n' ' ' < "$FAKE_LOG.start")" = "agent start tab-worker --kind claude --pane w9:p5 --timeout 120000 -- -n tab-worker --permission-mode acceptEdits --effort high --model opus --session-id $tab_session " ]
 check "given the brief" grep -qF "Tidy the README." "$FAKE_LOG.prompt"
+check "a Claude worker is told to have Codex review a PR before it reports" grep -qF "When the work is a PR, have Codex, a different model family from yours, review the pushed head" "$FAKE_LOG.prompt"
 check "and told to report to the caller by name" grep -qF 'Message "lead-session" by SendMessage only when' "$FAKE_LOG.prompt"
 check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
 check "recording its tab and herdr server, which retire.sh closes it in" [ "$(jq -r '"\(.launcher) \(.tab) \(.socket)"' "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")" = "herdr w9:t5 $work/herdr.sock" ]
@@ -3900,6 +3901,7 @@ wait "$!" 2>/dev/null || true
 check "spawn.sh starts an agy worker in herdr, its brief sent once agy shows its prompt" eval '[ "$status" -eq 0 ] && [ -e "$FAKE_LOG.prompt" ]'
 check "running herdr's agy kind, the agy on PATH, in that tab's pane without prompts, with the model, which names its effort, with agy's saved settings plus that worktree's trust" \
   [ "$(tr '\n' ' ' < "$FAKE_LOG.start")" = "agent start agy-worker --kind agy --pane w9:p5 --timeout 120000 -- --dangerously-skip-permissions --model gemini-example --settings {\"exampleSetting\":true,\"trustedWorkspaces\":[\"$agyhome\",\"$work/wt-agy-worker\"]} " ]
+check "told to have Codex review a PR before it reports" grep -qF "When the work is a PR, have Codex, a different model family from yours" "$FAKE_LOG.prompt"
 check "given the brief, with milestones in its replies" eval 'grep -qF "Tidy the example module." "$FAKE_LOG.prompt" &&
   grep -qF "Put each milestone in your final reply" "$FAKE_LOG.prompt"'
 check "recording it as an agy worker in that pane, bound to the session herdr reports" \

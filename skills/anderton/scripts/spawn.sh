@@ -246,6 +246,7 @@ if [ "$provider" != claude ] || [ "$caller_provider" != claude ]; then
   report_instructions="- Put each milestone in your final reply. Anderton reads those replies"
   report_footer="  Skip acknowledgements, \"still waiting\" or \"holding\", restated instructions, and repeated reports. Each report wakes \"$me\"."
 fi
+if [ "$provider" = codex ]; then reviewer=Claude; else reviewer=Codex; fi
 brief="$brief
 
 ---
@@ -256,6 +257,7 @@ $report_instructions only when it changes what they do, one message per mileston
   BLOCKED: what stops you and what would unblock it.
   ANSWER: a reply to something \"$me\" asked you.
 $report_footer
+- When the work is a PR, have $reviewer, a different model family from yours, review the pushed head before you report it, never on a small-tier model. Use the repository's own review tool when it has one, else that family's CLI run read-only, with the exact head and this brief's requirements as its checklist. Fix what it finds and have it review the delta until it approves, three rounds at most, then report the head, the review file and the number of rounds. Stop and report instead if it has not approved by then, or if a finding keeps reopening or conflicts with this brief. Skip this for work that changes no files.
 - Give every sub-agent you start an explicit effort that fits its task (low for lookups and mechanical edits). Prefer a one-shot sub-agent that returns its result over a named one you keep alive and message for days. /orchestrate, if installed, does both.
 - Do not deploy, restart a service, or message anyone off this machine unless the task says to; \"$me\" owns those."
 

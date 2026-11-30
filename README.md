@@ -604,7 +604,9 @@ startup details for the operator. Existing background sessions use `claude attac
 - The brief, from the file or stdin, asks the worker to report a `RESULT:`, `QUESTION:`,
   `BLOCKED:` or `ANSWER:` at each milestone. Claude workers reporting to Claude Code use
   SendMessage. Other pairings report in final replies. The brief also sets the rules for sub-agents
-  and external actions.
+  and external actions, and has a worker whose work is a PR get its pushed head reviewed by another model
+  family (Codex for a Claude or agy worker, Claude for a Codex one) until it approves, three rounds at most, before it
+  reports. The Anderton still runs its own review of that head before it merges.
 - The worker is recorded in `~/.claude/anderton/workers/<name>.json`, with the herdr or tmux server
   it was opened in. For Claude the record reserves its session UUID before opening the worker.
   The startup hook records its process identity. A `/clear` in the same process keeps the worker's

@@ -518,6 +518,8 @@ jq -e --arg home "$moved_home" '
 rm "$claims/workers/codex-side-default.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-side-default"
 printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --effort low --provider codex claude-lead-codex
+# A Codex worker's reviewer is of Claude's family.
+grep -qF 'When the work is a PR, have Claude, a different model family from yours' "$FIXTURE_TMUX_LOG"
 jq -e --arg id "$FIXTURE_WORKER" --arg home "$CODEX_HOME" '
   .provider == "codex" and .id == $id and .codexHome == $home and .spawnerProvider == "claude" and .spawnerScope == "tools"' "$claims/workers/claude-lead-codex.json" >/dev/null
 refused_claim env CODEX_THREAD_ID="$FIXTURE_WORKER" "$script/claim.sh" --project worker-scope

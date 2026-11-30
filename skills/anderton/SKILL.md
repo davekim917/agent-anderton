@@ -190,7 +190,10 @@ the user a command that writes production, check what else is queued against the
 same schemas and sequence them.
 
 **Review the pushed diff** (`gh pr diff`, or the merged range), never a builder's
-worktree. Never remove a worktree you did not create.
+worktree. Never remove a worktree you did not create. A worker's PR reaches you
+already approved by its own review, which never counts as yours: run one
+independent review of that exact head with your own criteria, then you alone post
+the approval and merge.
 
 **Work needs doing.** Route it to the session that owns that domain, or start one
 if none does. The brief carries file paths, the data shape you chose and the check
@@ -201,7 +204,10 @@ when the work is small and self-contained.
 **Start a session** with `scripts/spawn.sh --effort <level> <name> <brief-file>`
 (`--model`, `--base <ref>`). It makes a worktree beside the repository (under
 `$ANDERTON_WORKTREES` when set), starts a full session there, and appends to the
-brief that the worker reports to you by name. Launch workers interactively
+brief that the worker reports to you by name and, when the work is a PR, first has
+its pushed head reviewed to approval, three rounds at most, by another model family:
+Codex for a Claude or agy worker, Claude for a Codex one, never a small-tier model.
+Launch workers interactively
 from herdr or tmux. Each worker opens in a new tab or window
 the user can watch and type into. A project's Anderton
 labels the tab with its own name, as `<its name>/<worker>`.
