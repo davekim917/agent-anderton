@@ -8,9 +8,10 @@ clearable_pid=""
 replacement_pid=""
 fixture_watch=""
 loose_pid=""
+site_pid=""
 cleanup() {
   local pid
-  for pid in "$claimer" "$clearable_pid" "$replacement_pid" "$fixture_watch" "$loose_pid"; do
+  for pid in "$claimer" "$clearable_pid" "$replacement_pid" "$fixture_watch" "$loose_pid" "$site_pid"; do
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
   done
   rm -rf "$tmp"
@@ -131,16 +132,22 @@ printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_S
 [ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1)" = '{"permissions":{"disableBypassPermissionsMode":"disable"}}' ]
 rm "$claims/workers/codex-auto.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-auto"
-if codex_role "$script/role-message.sh" ' ' >/dev/null 2>&1; then exit 1; fi
-jq -e '.peerMessage == null' "$root_claim" >/dev/null
-if codex_role "$script/role-message.sh" 'RESULT: the catalog fixture shipped' > "$tmp/refused" 2>&1; then exit 1; fi
-grep -q 'completion report' "$tmp/refused"
-jq -e '.peerMessage == null' "$root_claim" >/dev/null
-if codex_role "$script/role-message.sh" 'DEPLOY:' > "$tmp/refused" 2>&1; then exit 1; fi
-grep -q 'nothing after it' "$tmp/refused"
-jq -e '.peerMessage == null' "$root_claim" >/dev/null
-codex_role "$script/role-message.sh" "Deploy the catalog fixture"
-jq -e '.peerMessage.text == "Deploy the catalog fixture"' "$root_claim" >/dev/null
+mailbox_of() { printf '%s/mailbox/%s' "$claims" "$(basename "$1" .json)"; }
+mail_count() { # mail_count <mailbox>: the messages waiting in it
+  local n=0 f
+  for f in "$1"/[0-9]*.json; do
+    if [ -f "$f" ]; then n=$((n + 1)); fi
+  done
+  echo "$n"
+}
+receipt() { # receipt <id>: Claude Code's record that the fixture holder was given peer message <id>
+  jq -nc --arg peer "$1" '{type:"queue-operation",operation:"enqueue",
+    sessionId:"fixture-claude",content:("Peer message " + $peer + " from Anderton fixture.")}' >> "$coordinator_transcript"
+}
+watch_once() { # watch_once [env...]: one Stop-hook watch of the fixture holder; sets watch_status, output in $tmp/wake
+  watch_status=0
+  stop_input | claude_role env ANDERTON_WATCH_TICK=1 "$@" "$script/watch.sh" > "$tmp/wake" 2>&1 || watch_status=$?
+}
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture"
 coordinator_transcript="$CLAUDE_CONFIG_DIR/projects/fixture/fixture-claude.jsonl"
 : > "$coordinator_transcript"
@@ -148,18 +155,219 @@ stop_input() {
   jq -nc --arg dir "$PWD" --arg file "$coordinator_transcript" '
     {session_id:"fixture-claude", cwd:$dir, transcript_path:$file, hook_event_name:"Stop"}'
 }
-watch_status=0
-stop_input | claude_role env ANDERTON_WATCH_TICK=1 "$script/watch.sh" > "$tmp/wake" 2>&1 || watch_status=$?
+root_box=$(mailbox_of "$root_claim")
+if codex_role "$script/role-message.sh" ' ' >/dev/null 2>&1; then exit 1; fi
+if codex_role "$script/role-message.sh" 'DEPLOY:' > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'nothing after it' "$tmp/refused"
+[ "$(mail_count "$root_box")" = 0 ] && jq -e '.peerMessage == null' "$root_claim" >/dev/null
+# Each message is a file in the role's mailbox, oldest first; the claim is never written. A RESULT: is a message like
+# any other; the same one again is held.
+codex_role "$script/role-message.sh" "Deploy the catalog fixture"
+codex_role "$script/role-message.sh" "RESULT: the catalog fixture shipped"
+[ "$(mail_count "$root_box")" = 2 ] && jq -e '.peerMessage == null' "$root_claim" >/dev/null
+for f in "$root_box"/[0-9]*.json; do first_id=$(jq -r .id "$f"); break; done
+if codex_role "$script/role-message.sh" "RESULT: the catalog fixture shipped" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'repeats, word for word' "$tmp/refused"
+[ "$(mail_count "$root_box")" = 2 ]
+watch_once
 [ "$watch_status" = 2 ]
 grep -q 'Deploy the catalog fixture' "$tmp/wake"
-peer_id=$(jq -er '.peerMessage | select(.attemptedAt > 0) | .id' "$root_claim")
-jq -nc --arg peer "$peer_id" '{type:"queue-operation",operation:"enqueue",
-  sessionId:"fixture-claude",content:("Peer message " + $peer + " from Anderton fixture.")}' >> "$coordinator_transcript"
-watch_status=0
-stop_input | claude_role env ANDERTON_WATCH_TICK=1 ANDERTON_WATCH_RENEW=0 "$script/watch.sh" > "$tmp/wake" 2>&1 || watch_status=$?
+if grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"; then exit 1; fi
+[ -s "$root_box/.attempt-$first_id" ]
+receipt "$first_id"
+watch_once ANDERTON_WATCH_RENEW=0
 [ "$watch_status" = 2 ]
-jq -e '.peerMessage == null' "$root_claim" >/dev/null
 if grep -q 'Deploy the catalog fixture' "$tmp/wake"; then exit 1; fi
+[ "$(mail_count "$root_box")" = 1 ] && [ ! -e "$root_box/.attempt-$first_id" ]
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"
+grep -qF "from Anderton fixture-codex (tools in $PWD)" "$tmp/wake"
+grep -qF -- "role-message.sh --project 'tools' --root $PWD '<message>'" "$tmp/wake"
+receipt "$(jq -r .id "$root_box"/[0-9]*.json)"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ]
+# A rewrite of the claim (here a rebind) never touches the mailbox.
+codex_role "$script/role-message.sh" "Rewrite fixture"
+claude_role "$script/claim.sh" --rebind >/dev/null
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'Rewrite fixture' "$tmp/wake"
+receipt "$(jq -r .id "$root_box"/[0-9]*.json)"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ]
+# The mailbox is the role's, not the claim file's: a message sent to a claim in the machine-wide file an earlier version
+# wrote is delivered once claim.sh has moved that claim to the repository's own file.
+jq 'del(.root, .scope)' "$root_claim" > "$CLAUDE_CONFIG_DIR/anderton.json"
+rm "$root_claim"
+codex_role "$script/role-message.sh" "Migration fixture"
+[ "$(mail_count "$root_box")" = 1 ]
+claude_role "$script/claim.sh" >/dev/null
+[ -f "$root_claim" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton.json" ]
+rm -f "$CLAUDE_CONFIG_DIR/anderton.json.migrated"
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'Migration fixture' "$tmp/wake"
+receipt "$(jq -r .id "$root_box"/[0-9]*.json)"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ]
+# One an earlier version wrote names no inbox: the message waits in its peerMessage, which the move keeps.
+jq 'del(.root, .scope, .inbox)' "$root_claim" > "$CLAUDE_CONFIG_DIR/anderton.json"
+rm "$root_claim"
+codex_role "$script/role-message.sh" "Old migration fixture"
+jq -e '.peerMessage.text == "Old migration fixture"' "$CLAUDE_CONFIG_DIR/anderton.json" >/dev/null
+[ "$(mail_count "$root_box")" = 0 ]
+claude_role "$script/claim.sh" >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/anderton.json.migrated"
+jq -e '.inbox == "mailbox-1"' "$root_claim" >/dev/null
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'Old migration fixture' "$tmp/wake"
+receipt "$(jq -r .peerMessage.id "$root_claim")"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ] && jq -e '.peerMessage == null' "$root_claim" >/dev/null
+# A message an earlier version's sender left only in the claim is moved into the mailbox once, delivered and cleared.
+jq '.peerMessage = {id:"legacy-peer",from:"fixture",text:"Legacy sender fixture"}' "$root_claim" > "$tmp/updated-claim"
+mv "$tmp/updated-claim" "$root_claim"
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'Legacy sender fixture' "$tmp/wake"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 1 ]
+receipt legacy-peer
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ] && jq -e '.peerMessage == null' "$root_claim" >/dev/null
+# A repository lock another process holds delays nothing but clearing that claim copy, which a later pass does.
+jq '.peerMessage = {id:"legacy-locked",from:"fixture",text:"Locked fixture"}' "$root_claim" > "$tmp/updated-claim"
+mv "$tmp/updated-claim" "$root_claim"
+lock_dir="$root_claim.lock"
+locker=""
+if command -v flock >/dev/null 2>&1; then
+  ( exec 9>>"$lock_dir.flock"; flock 9; exec sleep 600 ) &
+  locker=$!
+  until ! flock -n "$lock_dir.flock" true 2>/dev/null; do sleep 0.1; done
+else
+  sleep 600 &
+  locker=$!
+  mkdir "$lock_dir"
+  echo "$locker" > "$lock_dir/pid"
+fi
+codex_role "$script/role-message.sh" "Second locked fixture"
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'Locked fixture' "$tmp/wake"
+receipt legacy-locked
+watch_once
+[ "$watch_status" = 2 ]
+grep -q 'Second locked fixture' "$tmp/wake"
+[ "$(mail_count "$root_box")" = 1 ] && [ -e "$root_box/.delivered-legacy-locked" ]
+jq -e '.peerMessage.id == "legacy-locked"' "$root_claim" >/dev/null
+receipt "$(jq -r .id "$root_box"/[0-9]*.json)"
+kill "$locker"
+wait "$locker" 2>/dev/null || true
+rm -rf "$lock_dir"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ] && jq -e '.peerMessage == null' "$root_claim" >/dev/null
+[ ! -e "$root_box/.delivered-legacy-locked" ]
+
+# Any Anderton reaches any live claim on the host, in another repository too: by name or scope, or as that repository's
+# Anderton, whatever the providers. A gone claim is refused, and an address that matches none lists the live ones.
+mkdir "$tmp/ops-repo" "$tmp/site-repo"
+git -C "$tmp/ops-repo" init -q
+git -C "$tmp/site-repo" init -q
+ops_root=$(cd "$tmp/ops-repo" && pwd -P)
+site_root=$(cd "$tmp/site-repo" && pwd -P)
+ops_claim="$claims/$(printf '%s\nscope=%s' "$ops_root" workgroup:fixture-ops | git hash-object --stdin).json"
+ops_box=$(mailbox_of "$ops_claim")
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"workgroup:fixture-ops", provider:"codex",
+  sessionId:"019a0000-eeee-7222-8333-444455556666", codexHome:$home, name:"ops-anderton", claimId:"fixture-ops-claim", inbox:"mailbox-1"}' > "$ops_claim"
+codex_role "$script/role-message.sh" --to ops-anderton "RESULT: the catalog export moved to Thursday; drop the Wednesday queue run."
+jq -e '.text == "RESULT: the catalog export moved to Thursday; drop the Wednesday queue run."
+  and .from == "fixture-codex" and .fromScope == "tools"' "$ops_box"/[0-9]*.json >/dev/null
+jq -e 'has("peerMessage") | not' "$ops_claim" >/dev/null
+codex_role "$script/role-message.sh" --project workgroup:fixture-ops "QUESTION: keep the Friday run? I recommend yes."
+[ "$(mail_count "$ops_box")" = 2 ]
+# A claim that names no inbox is held by an earlier version: a message goes to its single peerMessage, which its watch
+# reads, and while that is taken the send fails and says why.
+old_claim="$claims/$(printf '%s\nscope=%s' "$ops_root" old-ops | git hash-object --stdin).json"
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"old-ops", provider:"codex",
+  sessionId:"019a0000-cdcd-7222-8333-444455556666", codexHome:$home, name:"old-ops", claimId:"fixture-old-ops"}' > "$old_claim"
+# A write that fails is no send: it says so, records nothing, and the same message can be sent again at once.
+mkdir "$tmp/jq-fails"
+# shellcheck disable=SC2016 # the stub expands its own arguments when it runs
+printf '#!/usr/bin/env bash\nfor a in "$@"; do case $a in *".peerMessage = ("*) exit 5 ;; esac; done\nexec %q "$@"\n' "$(command -v jq)" \
+  > "$tmp/jq-fails/jq"
+chmod +x "$tmp/jq-fails/jq"
+if PATH="$tmp/jq-fails:$PATH" codex_role "$script/role-message.sh" --project old-ops "Old plugin fixture" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q "could not be written to old-ops's claim" "$tmp/refused"
+jq -e '.peerMessage == null' "$old_claim" >/dev/null
+codex_role "$script/role-message.sh" --project old-ops "Old plugin fixture"
+jq -e '.peerMessage.text == "Old plugin fixture" and .peerMessage.from == "fixture-codex"' "$old_claim" >/dev/null
+[ "$(mail_count "$(mailbox_of "$old_claim")")" = 0 ]
+if codex_role "$script/role-message.sh" --project old-ops "Second old plugin fixture" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -qF "old-ops runs an older agent-anderton with a message already pending; it needs /reload-plugins" "$tmp/refused"
+jq -e '.peerMessage.text == "Old plugin fixture"' "$old_claim" >/dev/null
+rm -f "$old_claim"
+# Senders write their own files: concurrent ones lose nothing, and take no lock to do it.
+senders=""
+for i in 1 2 3 4 5 6; do
+  codex_role "$script/role-message.sh" --to ops-anderton "Concurrent fixture $i" >/dev/null &
+  senders="$senders $!"
+done
+for s in $senders; do wait "$s"; done
+[ "$(mail_count "$ops_box")" = 8 ]
+[ "$(cat "$ops_box"/[0-9]*.json | jq -r 'select(.text | startswith("Concurrent fixture")) | .text' | sort -u | wc -l | tr -d ' ')" = 6 ]
+if CLAIM_STATE=gone codex_role "$script/role-message.sh" --to ops-anderton "The Friday run can go." > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'no longer holds this role' "$tmp/refused"
+[ "$(mail_count "$ops_box")" = 8 ]
+if codex_role "$script/role-message.sh" --to nobody-here "Hello" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'ops-anderton' "$tmp/refused"
+# The repeat check is per holder: a session that takes the role over can be sent what its predecessor was.
+codex_role "$script/role-message.sh" --to ops-anderton "Hand-off fixture"
+if codex_role "$script/role-message.sh" --to ops-anderton "Hand-off fixture" > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q 'repeats, word for word' "$tmp/refused"
+jq '.sessionId = "019a0000-eeee-7222-8333-777777777777"' "$ops_claim" > "$tmp/updated-claim" && mv "$tmp/updated-claim" "$ops_claim"
+codex_role "$script/role-message.sh" --to ops-anderton "Hand-off fixture"
+[ "$(mail_count "$ops_box")" = 10 ]
+# And so can a session that takes the sender's role over.
+tools_claim="$claims/$(printf '%s\nscope=%s' "$PWD" tools | git hash-object --stdin).json"
+jq '.sessionId = "019a0000-1111-7222-8333-999999999999"' "$tools_claim" > "$tmp/updated-claim" && mv "$tmp/updated-claim" "$tools_claim"
+env CODEX_THREAD_ID=019a0000-1111-7222-8333-999999999999 "$script/role-message.sh" --to ops-anderton "Hand-off fixture"
+[ "$(mail_count "$ops_box")" = 11 ]
+jq --arg sid "$FIXTURE_THREAD" '.sessionId = $sid' "$tools_claim" > "$tmp/updated-claim" && mv "$tmp/updated-claim" "$tools_claim"
+sleep 600 &
+site_pid=$!
+jq -nc --argjson pid "$site_pid" --arg cwd "$site_root" '{pid:$pid, sessionId:"fixture-site", name:"site-anderton", cwd:$cwd}' \
+  > "$CLAUDE_CONFIG_DIR/sessions/$site_pid.json"
+site_claim="$claims/$(printf '%s' "$site_root" | git hash-object --stdin).json"
+jq -nc --arg root "$site_root" --argjson pid "$site_pid" '{root:$root, scope:null, provider:"claude", sessionId:"fixture-site",
+  pid:$pid, claimId:"fixture-site-claim", inbox:"mailbox-1"}' > "$site_claim"
+claude_role "$script/role-message.sh" --root "$site_root" "The shared scheduler config moved; rebase before your next deploy."
+jq -e '.text == "The shared scheduler config moved; rebase before your next deploy." and .from == "fixture-claude"' \
+  "$(mailbox_of "$site_claim")"/[0-9]*.json >/dev/null
+# A scope another repository also has is looked up in the caller's own repository first, and on the whole machine
+# when the one there is gone.
+ops_tools="$claims/$(printf '%s\nscope=%s' "$ops_root" tools | git hash-object --stdin).json"
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"tools", provider:"codex",
+  sessionId:"019a0000-ffff-7222-8333-444455556666", codexHome:$home, name:"ops-tools", claimId:"fixture-ops-tools", inbox:"mailbox-1"}' > "$ops_tools"
+claude_role "$script/role-message.sh" --project tools "The catalog schema gained a column; regenerate the fixtures."
+[ "$(mail_count "$(mailbox_of "$tools_claim")")" = 1 ] && [ "$(mail_count "$(mailbox_of "$ops_tools")")" = 0 ]
+claude_role "$script/role-message.sh" --project tools --root "$ops_root" "The ops catalog moved too."
+[ "$(mail_count "$(mailbox_of "$ops_tools")")" = 1 ]
+sleep 0 &
+gone_pid=$!
+wait "$gone_pid" || true
+gone_shared="$claims/$(printf '%s\nscope=%s' "$PWD" shared-x | git hash-object --stdin).json"
+ops_shared="$claims/$(printf '%s\nscope=%s' "$ops_root" shared-x | git hash-object --stdin).json"
+jq -nc --arg root "$PWD" --argjson pid "$gone_pid" '{root:$root, scope:"shared-x", provider:"claude", sessionId:"gone-shared",
+  pid:$pid, claimId:"fixture-gone-shared", inbox:"mailbox-1"}' > "$gone_shared"
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"shared-x", provider:"codex",
+  sessionId:"019a0000-abab-7222-8333-444455556666", codexHome:$home, name:"ops-shared", claimId:"fixture-ops-shared", inbox:"mailbox-1"}' > "$ops_shared"
+claude_role "$script/role-message.sh" --project shared-x "The shared fixture moved."
+[ "$(mail_count "$(mailbox_of "$ops_shared")")" = 1 ] && [ "$(mail_count "$(mailbox_of "$gone_shared")")" = 0 ]
+kill "$site_pid"
+for c in "$ops_claim" "$ops_tools" "$site_claim" "$tools_claim" "$gone_shared" "$ops_shared"; do rm -rf "$(mailbox_of "$c")"; done
+rm -f "$ops_claim" "$ops_tools" "$site_claim" "$gone_shared" "$ops_shared" "$CLAUDE_CONFIG_DIR/sessions/$site_pid.json"
 
 rm -f "$claims/"*.json
 codex_role "$script/claim.sh"

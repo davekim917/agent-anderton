@@ -773,6 +773,26 @@ is_holder() {
     registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
 }
 
+# The mailbox of repository $1's role, or of its scope $2's: one file per message another Anderton sent it, named
+# <19-digit UTC nanoseconds>-<id>.json, so a sorted listing is oldest first. It is keyed like the role's claim file
+# (holder_path), not by the file a claim is in, so a claim the machine-wide file held keeps it once claim.sh moves it.
+# A message is addressed to the role, not to a session, so whoever holds the role when it is delivered receives it;
+# claims and their rewrites never touch it.
+mailbox_dir() {
+  printf '%s/mailbox/%s\n' "$holders" "$(basename "$(holder_path "$1" "${2:-}")" .json)"
+}
+
+# mailbox_head <dir>: the oldest message file in it, if any.
+mailbox_head() {
+  local f LC_ALL=C
+  for f in "$1"/[0-9]*.json; do
+    if [ -f "$f" ]; then
+      printf '%s\n' "$f"
+      return
+    fi
+  done
+}
+
 # The record of project $1's holder, or of scope $2's: its own file, else, for the project's role,
 # the machine-wide file earlier versions wrote, while that holder's session belongs to this project.
 # Prints the path, or nothing.

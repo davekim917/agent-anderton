@@ -304,7 +304,7 @@ class Anderton:
     def addressed(self, to):
         if not isinstance(to, str):
             return False
-        if self.name and (to == self.name or to.startswith(self.name + " [")):
+        if self.name and to == self.name:
             return True
         match = SOCKET_PID.match(to)
         return bool(match and match.group(1) in self.processes)
@@ -366,10 +366,11 @@ def delivered(event, block):
     return bool(re.search(r'\\*"success\\*"\s*:\s*true', content))
 
 
-def scan_inbound(events, anderton, launch, final_replies_report, held, seen):
+def scan_inbound(events, anderton, launch, final_replies_report, held, seen, role_sends=frozenset()):
     """Walks one transcript in order, keeping in held the messages that arrived since the worker's last report: a message
     it delivered to its Anderton, or under a Codex Anderton, which reads its final replies, a reply, either one a
-    RESULT:. A question, a block or an answer is not one: the worker is not done.
+    RESULT:. A question, a block or an answer is not one: the worker is not done. Nor is a send report-gate.sh recorded
+    in role_sends, made while the session held an Anderton role: that is one Anderton's message to another.
     An entry, or a tool call, Claude Code appends again (a resumed or forked session) counts once, where it first
     appeared."""
     sends = {}
@@ -389,8 +390,8 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen):
                         continue
                     seen["tools"].add(block.get("id"))
                     args = block.get("input") or {}
-                    if isinstance(args.get("message"), str) and report_kind(args["message"]) == "RESULT" and \
-                            anderton.addressed(args.get("to")):
+                    if block.get("id") not in role_sends and isinstance(args.get("message"), str) and \
+                            report_kind(args["message"]) == "RESULT" and anderton.addressed(args.get("to")):
                         sends[block.get("id")] = True
             if final_replies_report and message.get("stop_reason") == "end_turn" and \
                     report_kind(entry_text(message.get("content"))) == "RESULT":
@@ -485,6 +486,12 @@ def unreviewed(held, through, latest):
     return kept
 
 
+def role_sends(home, session):
+    """The SendMessage tool ids report-gate.sh recorded for session as sent while it held an Anderton role."""
+    folder = home / "anderton" / "role-sends" / session
+    return frozenset(path.name for path in folder.iterdir()) if folder.is_dir() else frozenset()
+
+
 def inbound_since_report(worker, home, through):
     anderton = anderton_of(worker, home)
     launch = {"brief": True, "line": f'You are a worker the Anderton session "{worker.get("spawner")}" started for the task '
@@ -495,7 +502,7 @@ def inbound_since_report(worker, home, through):
     latest = None
     for identity in worker_identities(worker, home):
         latest = scan_inbound(transcript_events({**worker, "claudeSession": identity}, strict=True), anderton, launch,
-                              final_replies_report, held, seen) or latest
+                              final_replies_report, held, seen, role_sends(home, identity["id"])) or latest
     return unreviewed(held, through, latest)
 
 def main():

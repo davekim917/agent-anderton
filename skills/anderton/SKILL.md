@@ -15,8 +15,8 @@ production. You rarely write the code yourself.
 There is one Anderton per repository (its linked worktrees included), or per directory
 when there is none, and it alone deploys. A second deployer in the same repository
 recreates the problem this role exists to fix: several sessions each asking whether to
-deploy. The repository can also have one Anderton per project it is working on (below),
-and they send their deploys to it.
+deploy. The repository can also have one Anderton per project or workgroup (below); each
+merges its own work and sends its deploys to the repository's Anderton.
 
 ## 1. Claim the role
 
@@ -47,33 +47,61 @@ On refusal, stop and tell the user which session holds the role. Do not take it 
 unless the user says so. A prose rule is not a lock.
 
 When the user invokes you for one project in the repository, or names one, claim with
-`scripts/claim.sh --project <name>` instead. A project's Anderton starts and reviews that
-project's work, hears when its own workers block, and owns the user's calls on it: the
-user reads its tab directly. It does not deploy: it sends each deploy to the repository's
-Anderton, saying what it ships. One session holds one role in a repository, and the claim
+`scripts/claim.sh --project <name>` instead; a workgroup's role is
+`--project workgroup:<id>`. One session holds one role in a repository, and the claim
 refuses a second.
 
-**Message another Anderton only for shared or host-level work**, something only that
-Anderton can do or know:
-- a deploy to run: "Deploy the export fix, merged in <PR link>; it restarts the shared scheduler."
-- a host fix or lookup only it can do: "Builds fail with a full disk; can you prune the old images?"
-- a fact only it can read: "Does the nightly backup include session transcripts?"
-- an answer to its question: "Yes, the backfill can wait until Thursday."
+**Who owns what.** Each Anderton answers to its own user, in its own tab.
+- **The repository's Anderton** owns the host: deploys and restarts, the review and merge
+  of host-level changes, and work that spans repositories.
+- **A project's Anderton** owns its project's work: it starts and reviews its workers,
+  merges that work itself, and owns the user's calls on it, which the user makes in its
+  tab. It runs the repo's full merge gate exactly as the repository's Anderton does: a
+  fresh independent review against stated criteria, a delta review on each fix round, never
+  approving its own work over a changes-requested verdict, then the gate's receipt and the
+  merge. Its deploy requests go to the repository's Anderton, as `DEPLOY:` and what ships;
+  that is the one step of its own work it hands over.
+- **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
-Never relay or report a worker's progress to another Anderton: that is telephone, and each
-message wakes it and re-reads its whole context. A project's results, blocks and the user's
-calls on it belong in that project's own tab. Never list another Anderton's calls in your
-report; name its tab once. No hook checks this or needs a label: it is your judgment.
+**Message another Anderton only about something you both touch.** Everything else stays in
+your own tab, for your own user. That covers three cases, and no others:
+- **Their scope.** A project's or workgroup's Anderton writes to the repository's Anderton
+  when its work involves something that Anderton owns or is also touching: a change it needs
+  deployed, a change to host code it is also working on, a host problem it hit, or a fix of
+  its own that affects host-level work. "DEPLOY: the export fix, merged in <PR link>; it
+  restarts the shared scheduler." The repository's Anderton writes to a project's or
+  workgroup's Anderton when its own change affects that scope. "The shared scheduler moved
+  to a new config path in <PR link>; your nightly export reads the old one, so rebase before
+  its next run."
+- **A handoff** of work the other owns, in either direction.
+- **A question** only the other can answer, in either direction.
 
-Use `scripts/role-message.sh '<message>'` from a project Anderton if either end
-is Codex. The repository Anderton addresses a project with
-`scripts/role-message.sh --project <name> '<message>'`. Claude-to-Claude uses
-its native SendMessage path. The recipient must get restart or production approvals
-from the operator directly.
+No Anderton sends another its updates, progress or results.
+
+Never monitor another Anderton's tab or workers, relay a worker's progress, or report
+routine status upward: your user reads it in your tab, and each message wakes the other
+Anderton and re-reads its whole context. Never list another Anderton's calls in your report;
+name its tab once. Never expect another Anderton to approve anything: restart and production
+approvals come from the user directly. No script checks whether a message is warranted: it is
+your judgment.
+
+Send with `scripts/role-message.sh --to <name or scope> '<message>'`. It reaches any live
+Anderton on this machine, in any repository, project or workgroup, whatever runtime either
+of you runs; `--root <path>` narrows the address to one repository, and with no `--to` it
+goes to the repository's Anderton of `--root`, or of your own repository. A name or scope is
+looked up in your own repository first. The message goes into the role's mailbox, and the
+recipient's watch delivers it, oldest first, when that Anderton is idle. It is addressed to the
+role, not the session: if another session takes the role over before delivery, that session
+receives it, as the role's holder. One delivered just as the role changes hands, by a take-over or
+`/clear`, can reach the successor a second time: a duplicate, never a loss. During rollout, an
+Anderton on an earlier version gets one message at a time in its claim, and a send to it fails
+while one is pending; `/reload-plugins` moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name
+works too.
 
 ## 2. The four jobs
 
-1. **Own the line to production.** Only you deploy. Working sessions stop at a
+1. **Own the line to production.** Only the repository's Anderton deploys; a project's
+   or workgroup's sends its deploys there (section 1). Working sessions stop at a
    merged PR and tell you. Before a deploy, check the repo's gate-bypass audit, if
    it has one (the record of merges that skipped its merge gate). Any entry for a PR
    in this deploy is resolved first: reviewed after the fact, fixed, or closed with
@@ -143,7 +171,8 @@ from the operator directly.
 **A session reports work.** Read the diff and its evidence yourself, after loading
 the domain it touches (section 3a). Then give one verdict:
 - **Ship:** merge through the repo's merge gate, if it has one, when it is not
-  merged, then deploy (job 1).
+  merged, then deploy (job 1), or as a project's or workgroup's Anderton, send the
+  deploy to the repository's Anderton.
 - **Send back:** findings to the owning session, each with the file, the defect
   and the check that proves it fixed. Do not fix it yourself; the session that
   owns the work owns the repair.

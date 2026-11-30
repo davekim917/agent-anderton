@@ -7,8 +7,9 @@
 # succeeds (PostToolUse) it records the message, so a send that failed or was denied is never counted as sent.
 # It judges a message from a worker spawn.sh started to the session that started it, and a message from any session
 # in a repository to that repository's live Anderton. A worker's report needs its kind because the milestone event and
-# a Codex or agy Anderton's transcript sweep read it. One Anderton writing to another needs none: whether it should
-# write at all is the skill's instruction, since a label cannot tell a warranted message from chatter.
+# a Codex or agy Anderton's transcript sweep read it. One Anderton writing to another live Anderton, in any repository,
+# needs none, and may send any: whether it should write at all is the skill's instruction, since a label cannot tell a
+# warranted message from chatter.
 # It blocks (exit 2, the reason on stderr) and never prints a decision, so it cannot approve anything. The body runs in
 # a subshell that reports a block as 10, so a crash, which bash may report as 2, is read as allow. On any failure it
 # exits 0 and prints nothing.
@@ -28,6 +29,7 @@ $fields
 EOF
   pending="$holders/reports/pending"
   case $id in */* | .*) id="" ;; esac
+  case $sid in */* | .*) exit 0 ;; esac
 
   if [ "$event" = PostToolUse ]; then
     local target sum
@@ -58,9 +60,9 @@ EOF
   [ -z "$home_dir" ] || cwd=$home_dir
   [ -n "$cwd" ] || exit 0
 
-  # Who the sender is comes first. A role holder writing to another role holder passes peer_gate; the repository's
-  # Anderton is held nowhere else.
-  local own=""
+  # Who the sender is comes first. A role holder writing to another live role holder, in any repository, is held only
+  # for a kind with nothing after it or a word-for-word repeat; the repository's Anderton is held nowhere else.
+  local own="" kind="" kinds="ANSWER" report="" required=""
   root=$(project_root "$cwd")
   project=$(holder_record "$root")
   if [ -n "$project" ] && names_sender "$project"; then own=$project; fi
@@ -69,61 +71,19 @@ EOF
   done <<EOF
 $(project_holders "$root")
 EOF
-  if [ -n "$own" ] && to_role_holder "$root" "$own"; then peer_gate; fi
-  if [ -n "$own" ] && [ "$own" = "$project" ]; then exit 0; fi
-  wrec=$(worker_record "$name" "$cwd" "$sid" "$pid" "$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null)")
-  if [ -n "$wrec" ]; then
-    worker=1
-    gate_stale_worker_report "$wrec" "$root"
+  # A send made while the sender holds a role is one Anderton's message to another, never a worker's report, whatever
+  # the sender holds by the time the retirement scan reads it (claude-worker.py scan_inbound). It is recorded before the
+  # send: a record for a send that then failed only keeps a worker held, never lets one go.
+  # Outside reports/, whose age prune an earlier version runs too.
+  if [ -n "$own" ] && [ -n "$id" ] && mkdir -p "$holders/role-sends/$sid" 2>/dev/null; then
+    : >| "$holders/role-sends/$sid/$id" 2>/dev/null
   fi
-
-  # The project's holder, only while it is the live process its record names; when that is uncertain, allow.
-  if [ -n "$project" ]; then
-    hpid=$(jq -r '.pid // empty' "$project" 2>/dev/null)
-    if [ -n "$hpid" ] && is_holder "$sessions/$hpid.json" "$project"; then
-      hname=$(jq -r '.name // empty' "$sessions/$hpid.json" 2>/dev/null)
-      if addresses "$hpid" "$hname"; then
-        recipient=${hname:-the Anderton}
-        rkey="pid:$hpid"
-        to_repo=1
-      fi
-    fi
-  fi
-  if [ -z "$recipient" ] && [ -n "$worker" ]; then
-    spawner=$(jq -r '.spawner // empty' "$wrec" 2>/dev/null)
-    if [ -n "$spawner" ] && addresses "" "$spawner"; then
-      recipient=$spawner
-      rkey="name:$spawner"
-    fi
-  fi
-  [ -n "$recipient" ] || exit 0
-
-  # A worker's report needs its kind. A project's Anderton writing to the repository's Anderton is not reporting, even
-  # when it is recorded as a worker; reporting to the session that started it, it is a worker like any other.
-  # A session that holds no role and no Anderton started learns the kinds only from this hold: nothing else reaches it.
-  local kind="" kinds="ANSWER" report="" required=""
-  if [ -n "$worker" ] && { [ -z "$scope" ] || [ -z "$to_repo" ]; }; then
-    report=1 required=1
-    kinds="RESULT|QUESTION|BLOCKED|ANSWER"
-  elif [ -z "$worker" ] && [ -z "$scope" ]; then
-    required=1
-    kinds="RESULT|QUESTION|BLOCKED|ANSWER|DIRECTION"
-  fi
-  warn_no_parser
-  kind=$(printf '%s' "$input" | jq -j '.tool_input.message // ""' 2>/dev/null | "$anderton_scripts/claude-worker.py" report-kind "$kinds") ||
-    case $? in 3 | 4) ;; *) exit 0 ;; esac
-  if [ -n "$required" ] && [ -z "$kind" ]; then
-    {
-      echo "Not sent. Message \"$recipient\" only when it changes what they do, with the kind as the first word:"
-      echo "  RESULT: a milestone done (PR ready, task finished), with its link and what you verified"
-      echo "  QUESTION: a decision you need, with your recommendation"
-      echo "  BLOCKED: what stops you and what would unblock it"
-      echo "  ANSWER: a reply to something \"$recipient\" asked you"
-      [ -n "$report" ] || echo "  DIRECTION: a person's instruction you are passing on, in their words"
-      echo "Acknowledgements, \"still waiting\", restated instructions and FYIs that change nothing are not sent: each one"
-      echo "wakes \"$recipient\" for nothing. If none of these fits, keep working and report at the next milestone."
-    } >&2
-    exit 10
+  if [ -n "$own" ] && to_role_holder "$own"; then
+    peer_gate
+    if [ "$own" = "$project" ]; then exit 0; fi
+    recipient=$peer_name rkey="session:$(jq -r '.sessionId // empty' "$sessions/$peer_pid.json" 2>/dev/null)"
+  else
+    worker_gate
   fi
 
   # Two answers can be the same short word to different questions.
@@ -152,19 +112,78 @@ EOF
   exit 0
 }
 
-# True when $to addresses the live holder of a role in repository $1 other than holder record $2.
+# Anyone else's message, to its repository's live Anderton or a worker's to the session that started it. Shares main's
+# locals: it sets recipient, rkey, kind and report, or exits.
+worker_gate() {
+  if [ -n "$own" ] && [ "$own" = "$project" ]; then exit 0; fi
+  wrec=$(worker_record "$name" "$cwd" "$sid" "$pid" "$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null)")
+  if [ -n "$wrec" ]; then
+    worker=1
+    gate_stale_worker_report "$wrec" "$root"
+  fi
+
+  # The project's holder, only while it is the live process its record names; when that is uncertain, allow.
+  if [ -n "$project" ]; then
+    hpid=$(jq -r '.pid // empty' "$project" 2>/dev/null)
+    if [ -n "$hpid" ] && is_holder "$sessions/$hpid.json" "$project"; then
+      hname=$(jq -r '.name // empty' "$sessions/$hpid.json" 2>/dev/null)
+      if addresses "$hpid" "$hname"; then
+        recipient=${hname:-the Anderton}
+        rkey="session:$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null)"
+        to_repo=1
+      fi
+    fi
+  fi
+  if [ -z "$recipient" ] && [ -n "$worker" ]; then
+    spawner=$(jq -r '.spawner // empty' "$wrec" 2>/dev/null)
+    if [ -n "$spawner" ] && addresses "" "$spawner"; then
+      recipient=$spawner
+      rkey="name:$spawner"
+    fi
+  fi
+  [ -n "$recipient" ] || exit 0
+
+  # A worker's report needs its kind. A project's Anderton writing to the repository's Anderton is not reporting, even
+  # when it is recorded as a worker; reporting to the session that started it, it is a worker like any other.
+  # A session that holds no role and no Anderton started learns the kinds only from this hold: nothing else reaches it.
+  if [ -n "$worker" ] && { [ -z "$scope" ] || [ -z "$to_repo" ]; }; then
+    report=1 required=1
+    kinds="RESULT|QUESTION|BLOCKED|ANSWER"
+  elif [ -z "$worker" ] && [ -z "$scope" ]; then
+    required=1
+    kinds="RESULT|QUESTION|BLOCKED|ANSWER|DIRECTION"
+  fi
+  warn_no_parser
+  kind=$(printf '%s' "$input" | jq -j '.tool_input.message // ""' 2>/dev/null | "$anderton_scripts/claude-worker.py" report-kind "$kinds") ||
+    case $? in 3 | 4) ;; *) exit 0 ;; esac
+  if [ -n "$required" ] && [ -z "$kind" ]; then
+    {
+      echo "Not sent. Message \"$recipient\" only when it changes what they do, with the kind as the first word:"
+      echo "  RESULT: a milestone done (PR ready, task finished), with its link and what you verified"
+      echo "  QUESTION: a decision you need, with your recommendation"
+      echo "  BLOCKED: what stops you and what would unblock it"
+      echo "  ANSWER: a reply to something \"$recipient\" asked you"
+      [ -n "$report" ] || echo "  DIRECTION: a person's instruction you are passing on, in their words"
+      echo "Acknowledgements, \"still waiting\", restated instructions and FYIs that change nothing are not sent: each one"
+      echo "wakes \"$recipient\" for nothing. If none of these fits, keep working and report at the next milestone."
+    } >&2
+    exit 10
+  fi
+}
+
+# True when $to addresses the live holder of a role, in any repository on this host, other than holder record $1. Sets
+# peer_pid and peer_name to that holder's.
 to_role_holder() {
-  local r p
-  while IFS= read -r r; do
-    if [ -z "$r" ] || [ "$r" = "$2" ]; then continue; fi
-    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
-    if [ -n "$p" ] && is_holder "$sessions/$p.json" "$r" &&
-      addresses "$p" "$(jq -r '.name // empty' "$sessions/$p.json" 2>/dev/null)"; then
+  local r
+  for r in "$holders"/*.json "$legacy_holder"; do
+    if [ ! -f "$r" ] || [ "$r" = "$1" ]; then continue; fi
+    peer_pid=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    peer_name=$(jq -r '.name // empty' "$sessions/$peer_pid.json" 2>/dev/null)
+    if [ -n "$peer_pid" ] && is_holder "$sessions/$peer_pid.json" "$r" && addresses "$peer_pid" "$peer_name"; then
+      peer_name=${peer_name:-the Anderton}
       return 0
     fi
-  done <<EOF
-$(project_holders "$1")
-EOF
+  done
   return 1
 }
 
@@ -183,17 +202,13 @@ warn_no_parser() {
   exit 0
 }
 
-# One Anderton writing to another: never a RESULT:, a worker's completion report and the one a retirement hold waits
-# for, and never a kind with nothing after it. Anything else, or a parser that cannot answer, passes.
+# One Anderton writing to another: any kind or none, only never a kind with nothing after it. Sets kind for the repeat
+# check. A parser that cannot answer passes.
 peer_gate() {
-  local kind status=0
+  local status=0
   warn_no_parser
   kind=$(printf '%s' "$input" | jq -j '.tool_input.message // ""' 2>/dev/null |
     "$anderton_scripts/claude-worker.py" report-kind "RESULT|QUESTION|BLOCKED|ANSWER|DIRECTION|DEPLOY|LOOKUP" 2>/dev/null) || status=$?
-  if [ "$status" = 0 ] && [ "$kind" = RESULT ]; then
-    echo "Not sent: RESULT: is a worker's completion report. Between Andertons, say what you need: a deploy to run, a lookup, a question or an answer." >&2
-    exit 10
-  fi
   if [ "$status" = 4 ]; then
     echo "Not sent: a kind with nothing after it says nothing. Say after it what you need." >&2
     exit 10

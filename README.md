@@ -458,15 +458,51 @@ the Anderton when an owned session blocks on a person.
 
 **Can I have more than one?**
 
-Yes, one per project. Open an Anderton for each thing you're working on in the same repo
-(`claim.sh --project <name>`, or invoke the skill and name the project). Each starts and reviews its
-own workers, and hears when they block. Only one per repository deploys, though: the others send
-their deploys to it, since two sessions that both ship is the problem this exists to stop. One
-session holds one role.
+Yes, one per project or workgroup. Open an Anderton for each thing you're working on in the same repo
+(`claim.sh --project <name>`, or invoke the skill and name the project; a workgroup's is
+`--project workgroup:<id>`). One session holds one role. Each Anderton answers to you in its own tab:
 
-Andertons message each other only for shared or host-level work: a deploy to run, a host fix or
-lookup only the other can do, a fact only it can read, or an answer to its question. They never
-relay their workers' progress to each other; each project's results stay in its own tab.
+- **The repository's Anderton** owns the host: deploys and restarts, the review and merge of host-level
+  changes, and work that spans repositories.
+- **A project's Anderton** owns its project's work and your calls on it. It reviews and merges that work
+  itself, through the repo's full merge gate, exactly as the repository's Anderton would: a fresh
+  independent review against stated criteria, a delta review on each fix round, never approving its own
+  work over a changes-requested verdict. It sends its deploy requests to the repository's Anderton, as
+  `DEPLOY:`, since two sessions that both ship is the problem this exists to stop.
+- **A workgroup's Anderton** owns its workgroup's asks and its queue.
+
+Andertons message each other only about something they both touch. A project's or workgroup's Anderton
+writes to the repository's only when its work involves something that one owns or is also touching: a
+change it needs deployed, host code they are both changing, a host problem it hit, or a fix that affects
+host-level work ("DEPLOY: the export fix, merged in <PR link>; it restarts the shared scheduler"). The
+repository's writes to a project's or workgroup's only when its own change affects that scope ("The
+shared scheduler moved to a new config path in <PR link>; your nightly export reads the old one"). Any
+of them may hand off work another owns, or ask a question only another can answer. None monitors
+another's tab or workers, relays a worker's progress, reports routine status upward, or expects another
+to approve anything: your approvals come from you. This is the skill's instruction, not a guardrail; no
+script checks whether a message is warranted.
+
+`role-message.sh --to <name or scope> '<message>'` reaches any live Anderton on the machine, in any
+repository, project or workgroup, whatever runtime either end runs (`--root <path>` narrows it to one
+repository; with no `--to` it goes to the repository's Anderton). A name or scope is looked up in your own
+repository first, and on the whole machine when no live Anderton there matches. Each message is its own file
+in the role's mailbox, `~/.claude/anderton/mailbox/<role key>/`, keyed by repository and scope as the claim file is,
+written whole and then renamed into place, so senders need no lock and never overwrite each other. The recipient's watch delivers the oldest first
+when that Anderton is idle and deletes it only on the delivery's receipt; a busy lock only delays it. A claim's
+re-claim, rebind, `/clear` or take-over never touches the mailbox, and a message is addressed to the role, so
+a session that takes the role over receives what its predecessor had not. It refuses only a sender that holds
+no role, a blank message, a kind with nothing after it, a word-for-word repeat between the same two sessions within
+`ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), a claim that is gone, and an address that
+matches no live Anderton or more than one, listing the live ones. Two Claude Andertons can also use
+`SendMessage`.
+
+Each message is written once, to the one place the recipient reads. A claim made by this version records its
+inbox (`"inbox": "mailbox-1"`) on every claim, re-claim and rebind. A claim without it is held by an earlier
+version, whose watch reads only the claim's single `peerMessage`: the message goes there, and while that is taken
+the send fails with "<name> runs an older agent-anderton with a message already pending; it needs
+/reload-plugins". A message an earlier version's sender left in `peerMessage` is moved into the mailbox and
+delivered once. A message delivered just as the role changes hands, by a take-over or `/clear`, before its receipt
+is read, can reach the successor again: a duplicate, never a loss, since it is addressed to the role.
 
 <details>
 <summary><b>How it works</b></summary>
@@ -591,7 +627,11 @@ cannot read or compare with its base is kept too. Gitignored files don't count a
 Before it closes anything, `retire.sh` reads the worker's conversation since its last completion report (`RESULT:`) to
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a
 final reply that is one; for a Codex worker, a completed turn whose final message is one. A question, a block, an
-answer or any other send never clears a hold, from anyone: a worker that just asked is not done. A message after it
+answer or any other send never clears a hold, from anyone: a worker that just asked is not done. Nor does a
+`RESULT:` the session sent while it held an Anderton role: `report-gate.sh` records each such send before it is
+made (`~/.claude/anderton/role-sends/<session>/<tool id>`, outside `reports/`, which an earlier version's prune sweeps), so what the session holds at retirement does not change it. A
+send counts only when it names the Anderton exactly, by name or by its socket; a listing reference after the name
+can pick someone else. A message after it
 from anyone but that Anderton (typed in the worker's tab, a voice relay, another session, a Codex TUI turn)
 holds the retirement: it exits 4, lists each message's time and first line, and writes `<name>.held` beside the
 record, which `waiting.sh` (and so the watch) lists until the worker is retired. The Anderton's own messages are
@@ -689,14 +729,14 @@ with a listing ref, or by socket. A worker's message, and one from a session tha
 it opens with `RESULT:`, `QUESTION:`, `BLOCKED:` or `ANSWER:` followed by text (a session that holds no role also has
 `DIRECTION:`, for passing on a person's instruction). A worker's kind is what the milestone event and a Codex or
 agy Anderton's transcript sweep read; a session that holds no role learns the kinds only from the hold, since
-nothing else from the plugin reaches it. One Anderton writing to another, the repository's or a named
-project's, needs no kind: whether it should write at all is the skill's rule (shared or host-level work only,
-never a worker's progress), not a label's. Any of these is also held when it repeats, word for word, the
+nothing else from the plugin reaches it. One Anderton writing to another live Anderton, in any repository,
+needs no kind and may send any, `RESULT:` included: whether it should write at all is the skill's rule (only
+about something both touch), not a label's. It is held only for a kind with nothing after it. Any of these is also held when it repeats, word for word, the
 sender's last message to that recipient within 30 minutes (`ANDERTON_REPEAT_WINDOW`, in seconds); an
 `ANSWER:` is never a repeat, since two questions can have the same short answer. A message counts as sent
-only once the send succeeds, so a failed or denied send can be retried. The repository's Anderton's own
-messages, messages to anyone else, and sessions in other repositories pass untouched, and the repository is
-the one the session started in. It only blocks: it prints no decision, so it can't approve a call, and it
+only once the send succeeds, so a failed or denied send can be retried. The repository's Anderton's messages
+to anyone but another Anderton, messages to anyone else, and sessions in other repositories that hold no role
+pass untouched, and the repository is the one the session started in. It only blocks: it prints no decision, so it can't approve a call, and it
 allows whenever it can't tell, a crash included.
 
 **`prompt.sh <name>`** reads a Claude Code permission prompt from the session's herdr tab or tmux pane.
