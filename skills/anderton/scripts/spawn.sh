@@ -207,7 +207,10 @@ if ! (set -C && : > "$record") 2>/dev/null; then
   exit 1
 fi
 reserved=1
-trap '[ -z "$reserved" ] || rm -f "$record"' EXIT
+# The task as given, which review.sh judges the work against, for the worker and the Anderton alike.
+brief_file="${record%.json}.brief"
+trap '[ -z "$reserved" ] || rm -f "$record" "$brief_file"' EXIT
+(umask 077 && printf '%s\n' "$brief" > "$brief_file")
 agy_instance="" agy_config="${record%.json}.agy-config"
 if command -v claude >/dev/null 2>&1 &&
   claude agents --json 2>/dev/null | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null; then
@@ -246,7 +249,7 @@ if [ "$provider" != claude ] || [ "$caller_provider" != claude ]; then
   report_instructions="- Put each milestone in your final reply. Anderton reads those replies"
   report_footer="  Skip acknowledgements, \"still waiting\" or \"holding\", restated instructions, and repeated reports. Each report wakes \"$me\"."
 fi
-if [ "$provider" = codex ]; then reviewer=Claude; else reviewer=Codex; fi
+review=$(printf '%q %s %q' "$anderton_scripts/review.sh" "$provider" "$brief_file")
 brief="$brief
 
 ---
@@ -257,7 +260,7 @@ $report_instructions only when it changes what they do, one message per mileston
   BLOCKED: what stops you and what would unblock it.
   ANSWER: a reply to something \"$me\" asked you.
 $report_footer
-- When the work is a PR, have $reviewer, a different model family from yours, review the pushed head before you report it, never on a small-tier model. Use the repository's own review tool when it has one, else that family's CLI run read-only, with the exact head and this brief's requirements as its checklist. Fix what it finds and have it review the delta until it approves, three rounds at most, then report the head, the review file and the number of rounds. Stop and report instead if it has not approved by then, or if a finding keeps reopening or conflicts with this brief. Leave the PR open: \"$me\" merges it. Skip this for work that changes no files.
+- For a PR, push, then run \`$review\` once in its checkout. Fix each blocker, show its check passing, and report the head and review file. Don't rerun it or merge: \"$me\" does both.
 - Give every sub-agent you start an explicit effort that fits its task (low for lookups and mechanical edits). Prefer a one-shot sub-agent that returns its result over a named one you keep alive and message for days. /orchestrate, if installed, does both.
 - Do not deploy, restart a service, or message anyone off this machine unless the task says to; \"$me\" owns those."
 
@@ -302,7 +305,7 @@ failed() {
     echo "Kept $dir and its worker record because Git could not safely remove it ($work)." >&2
     exit 1
   fi
-  rm -f "$record" "$agy_config"
+  rm -f "$record" "$brief_file" "$agy_config"
   exit 1
 }
 

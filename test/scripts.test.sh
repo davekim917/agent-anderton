@@ -1110,7 +1110,10 @@ check "passing on the caller's Claude home, which the tab would not inherit" gre
 tab_session=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")
 check "running claude in that tab's pane with the recorded session ID" [ "$(tr '\n' ' ' < "$FAKE_LOG.start")" = "agent start tab-worker --kind claude --pane w9:p5 --timeout 120000 -- -n tab-worker --permission-mode acceptEdits --effort high --model opus --session-id $tab_session " ]
 check "given the brief" grep -qF "Tidy the README." "$FAKE_LOG.prompt"
-check "a Claude worker is told to have Codex review a PR before it reports" grep -qF "When the work is a PR, have Codex, a different model family from yours, review the pushed head" "$FAKE_LOG.prompt"
+check "a Claude worker is told the one command that reviews its PR against its brief" grep -qF "run \`$scripts/review.sh claude $CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.brief\` once" "$FAKE_LOG.prompt"
+check "in a rule of at most 40 words" [ "$(grep -F review.sh "$FAKE_LOG.prompt" | wc -w)" -le 40 ]
+check "which leaves the merge to its Anderton" eval 'grep -F review.sh "$FAKE_LOG.prompt" | grep -qF "merge: \"lead-session\" does both"'
+check "that brief being the task alone" [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.brief")" = "Tidy the README." ]
 check "and told to report to the caller by name" grep -qF 'Message "lead-session" by SendMessage only when' "$FAKE_LOG.prompt"
 check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
 check "recording its tab and herdr server, which retire.sh closes it in" [ "$(jq -r '"\(.launcher) \(.tab) \(.socket)"' "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")" = "herdr w9:t5 $work/herdr.sock" ]
@@ -1346,6 +1349,7 @@ run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_CREATE_FAIL=1 "$scripts/sp
 Task.
 BRIEF
 check "a herdr that cannot open a tab fails the spawn" eval '[ "$status" -eq 1 ] && contains "Could not open a herdr tab"'
+check "leaving no brief" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-tab.brief" ]
 check "without dispatching elsewhere or leaving a retry marker" eval '[ ! -e "$FAKE_LOG.window" ] && [ ! -e "$FAKE_LOG.bg" ] &&
   [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-tab.herdr-failed" ]'
 check "removing the unused worktree and record" eval '[ ! -e "$work/wt-no-tab" ] &&
@@ -1384,11 +1388,13 @@ run env FAKE_HERDR_CLOSE_FAIL=1 "$scripts/retire.sh" tab-worker
 check "retire.sh keeps a tab worker whose tab did not close, listed or not" [ "$status" -eq 1 ]
 check "its worktree" [ -d "$work/wt-tab-worker" ]
 echo '[{"kind":"interactive","name":"tab-worker","id":null,"cwd":"/","status":"busy"}]' > "$FAKE_AGENTS"
+: > "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.brief.review-0abcdef0.aaaaaa"
 run env FAKE_HERDR_CLOSE_ENDS=1 HERDR_SOCKET_PATH=/elsewhere/herdr.sock "$scripts/retire.sh" tab-worker
 check "it retires a tab worker by closing its tab" eval '[ "$status" -eq 0 ] && grep -qx "w9:t5" "$FAKE_LOG.closed"'
 check "in the herdr server it was opened in, not the caller's" grep -qx "$work/herdr.sock" "$FAKE_LOG.closed-socket"
 check "removing its worktree" [ ! -e "$work/wt-tab-worker" ]
 check "and its record" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json" ]
+check "with the brief and reviews kept beside it" [ -z "$(find "$CLAUDE_CONFIG_DIR/anderton/workers" -name 'tab-worker.brief*')" ]
 check "without claude stop or rm, which need an id a tab session lacks" [ ! -s "$FAKE_LOG.life" ]
 
 # Inside tmux a worker opens in its own window; retire.sh kills the window.
@@ -3901,7 +3907,7 @@ wait "$!" 2>/dev/null || true
 check "spawn.sh starts an agy worker in herdr, its brief sent once agy shows its prompt" eval '[ "$status" -eq 0 ] && [ -e "$FAKE_LOG.prompt" ]'
 check "running herdr's agy kind, the agy on PATH, in that tab's pane without prompts, with the model, which names its effort, with agy's saved settings plus that worktree's trust" \
   [ "$(tr '\n' ' ' < "$FAKE_LOG.start")" = "agent start agy-worker --kind agy --pane w9:p5 --timeout 120000 -- --dangerously-skip-permissions --model gemini-example --settings {\"exampleSetting\":true,\"trustedWorkspaces\":[\"$agyhome\",\"$work/wt-agy-worker\"]} " ]
-check "told to have Codex review a PR before it reports" grep -qF "When the work is a PR, have Codex, a different model family from yours" "$FAKE_LOG.prompt"
+check "told the review command for an agy author" grep -qF "/review.sh agy $CLAUDE_CONFIG_DIR/anderton/workers/agy-worker.brief\` once" "$FAKE_LOG.prompt"
 check "given the brief, with milestones in its replies" eval 'grep -qF "Tidy the example module." "$FAKE_LOG.prompt" &&
   grep -qF "Put each milestone in your final reply" "$FAKE_LOG.prompt"'
 check "recording it as an agy worker in that pane, bound to the session herdr reports" \
@@ -4012,6 +4018,92 @@ check "retire.sh holds an agy worker given no review, since nothing reads what i
   eval '[ "$status" -eq 4 ] && contains "agy keeps no transcript" && [ -d "$work/wt-agy-worker" ]'
 agy_retire agy-worker
 check "and retires one whose pane is gone once reviewed" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-agy-worker" ] && [ ! -e "$agy_record" ]'
+
+# review.sh: one review of one commit. Fake reviewers print what they were given, then $FAKE_VERDICT.
+mkdir -p "$work/reviewers"
+cat > "$work/reviewers/codex" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FAKE_LOG.review-args"
+for prompt; do :; done
+printf '%s' "$prompt" > "$FAKE_LOG.review-prompt"
+find . -type f | LC_ALL=C sort > "$FAKE_LOG.review-files"
+cat base/file head/file change.diff > "$FAKE_LOG.review-trees"
+[ -z "${FAKE_CODEX_MODEL-gpt-example-sol}" ] || echo "model: ${FAKE_CODEX_MODEL-gpt-example-sol}" >&2
+printf 'BLOCKERS\nnone\n%s\n' "${FAKE_VERDICT-VERDICT: APPROVE}"
+exit "${FAKE_REVIEW_EXIT:-0}"
+FAKE
+cat > "$work/reviewers/claude" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FAKE_LOG.review-args"
+cat > "$FAKE_LOG.review-prompt"
+echo "VERDICT: APPROVE"
+FAKE
+chmod +x "$work/reviewers/codex" "$work/reviewers/claude"
+rev="$work/reviewed"
+git init -q -b main "$rev"
+rgit() { git -C "$rev" -c user.name=Example -c user.email=dev@example.com "$@"; }
+echo old > "$rev/file"
+mkdir "$rev/sub"
+echo kept > "$rev/sub/other"
+printf 'file export-ignore\n' > "$rev/.gitattributes"
+rgit add -A
+rgit commit -qm base
+rgit update-ref refs/remotes/origin/main HEAD
+echo new > "$rev/file"
+rgit commit -qam change
+reviewed=$(rgit rev-parse HEAD)
+echo later > "$rev/file"
+rgit commit -qam later
+echo uncommitted > "$rev/file"
+printf 'Make the file say new.\n' > "$work/example.brief"
+review() { # review [VAR=value...] [args]: review.sh from a folder of that repository; sets $out, $status and $review
+  set +e
+  out=$(cd "$rev/sub" && env PATH="$work/reviewers:$PATH" "$@" 2>&1)
+  status=$?
+  set -e
+  review=$(printf '%s\n' "$out" | sed -n 's/^VERDICT: .*: //p')
+}
+review "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+check "review.sh approves a Claude author's commit that Codex approved" eval '[ "$status" -eq 0 ] &&
+  contains "VERDICT: APPROVE on $reviewed (base $(rgit rev-parse origin/main))"'
+check "keeping the review beside the brief" eval 'case $review in "$work/example.brief.review-"*) grep -qx "VERDICT: APPROVE" "$review" ;; *) false ;; esac'
+check "run by a Codex that can write nothing, at high effort" eval 'grep -qx read-only "$FAKE_LOG.review-args" &&
+  grep -qx approval_policy=never "$FAKE_LOG.review-args" && grep -qx model_reasoning_effort=high "$FAKE_LOG.review-args"'
+check "on that commit and its base alone, without the repository's history" eval '
+  [ "$(tr "\n" " " < "$FAKE_LOG.review-files")" = "./base/.gitattributes ./base/file ./base/sub/other ./change.diff ./head/.gitattributes ./head/file ./head/sub/other " ] &&
+  [ "$(grep -E "^(old|new|.old|.new|later|uncommitted)$" "$FAKE_LOG.review-trees" | tr "\n" " ")" = "old new -old +new " ]'
+check "given the criteria, then the brief" [ "$(cat "$FAKE_LOG.review-prompt")" = "$(cat "$scripts/../references/review.md")
+
+# The brief
+
+Make the file say new." ]
+cp "$FAKE_LOG.review-prompt" "$work/worker-prompt"
+first=$review
+review "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+check "the Anderton's run of it gives the same text and its own review" eval 'cmp -s "$work/worker-prompt" "$FAKE_LOG.review-prompt" && [ "$review" != "$first" ] && [ -s "$first" ]'
+review "$scripts/review.sh" agy "$work/example.brief" "$reviewed"
+check "an agy author's commit goes to Codex too" eval '[ "$status" -eq 0 ] && grep -qx read-only "$FAKE_LOG.review-args"'
+rm -f "$FAKE_LOG.review-args"
+review "$scripts/review.sh" codex "$work/example.brief" "$reviewed"
+check "a Codex author's goes to Claude, on Opus with tools that only read" eval '[ "$status" -eq 0 ] &&
+  [ "$(grep -A1 -x -- --model "$FAKE_LOG.review-args" | tail -n 1)" = opus ] && [ "$(grep -A1 -x -- --tools "$FAKE_LOG.review-args" | tail -n 1)" = Read,Grep,Glob ]'
+check "with the same text" cmp -s "$work/worker-prompt" "$FAKE_LOG.review-prompt"
+review FAKE_VERDICT="VERDICT: CHANGES" "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+check "CHANGES exits 3" eval '[ "$status" -eq 3 ] && contains "VERDICT: CHANGES on $reviewed"'
+review FAKE_VERDICT= "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+check "a review without a verdict is not an approval" eval '[ "$status" -eq 1 ] && contains "gave no verdict"'
+review FAKE_REVIEW_EXIT=13 "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+check "nor is one whose reviewer failed" eval '[ "$status" -eq 1 ] && contains "gave no verdict"'
+for small in gpt-example-mini example-luna ""; do
+  review FAKE_CODEX_MODEL="$small" "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+  check "nor one on ${small:-a model Codex does not name}" eval '[ "$status" -eq 1 ] && contains "may not review"'
+done
+review FAKE_CODEX_MODEL=gemini-example-frontier "$scripts/review.sh" claude "$work/example.brief" "$reviewed"
+check "while a name that only contains a small tier's may" [ "$status" -eq 0 ]
+review "$scripts/review.sh" claude "$work/example.brief" origin/main
+check "it refuses a commit that changes nothing" eval '[ "$status" -eq 2 ] && contains "changes nothing from its base"'
+review "$scripts/review.sh" claude "$work/no.brief" "$reviewed"
+check "and a missing brief" eval '[ "$status" -eq 2 ] && contains "no brief"'
 
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed"; exit 1; }
 echo "all checks passed"

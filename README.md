@@ -45,12 +45,11 @@ Anderton hands that job to a Claude Code or Codex session in your repository. In
   instead, unless one is stuck on a prompt and can't.
 - **Reviews before anything deploys.** Each change gets three questions: is it the right thing to
   build, is it built right ([the engineering bar](skills/anderton/references/good-code.md)), and,
-  for data work, are the numbers right. It treats passing tests and a bot review as evidence to
-  weigh, not as the decision. Work that falls short goes back to the session that wrote it, with the file, the defect
-  and the check that proves the fix.
-- **Owns deploys.** Workers stop at a reviewed PR and report. The
-  Anderton reviews and merges it, deploys using your repo's own steps, and asks you before any restart. If a merge to
-  your main branch deploys on its own, protect the branch: nothing here stops a worker's merge.
+  for data work, are the numbers right. It treats passing tests and a bot review as evidence, not the decision.
+  Work that falls short goes back to its session, with the defect and the check that proves the fix.
+- **Owns deploys.** Workers stop at a reviewed PR. The Anderton merges it, deploys using your repo's own
+  steps, and asks you before any restart. If a merge to your main branch deploys on its own, protect the
+  branch: nothing here stops a worker's merge.
 - **Turns repeat mistakes into checks.** When the same mistake happens twice, the fix becomes a
   check rather than another instruction. It prefers, in order: a design that can't express the
   mistake, a type, a CI rule, a test, and a written rule only as a last resort. Each new check must fail on the
@@ -464,9 +463,8 @@ Yes, one per project or workgroup. Open an Anderton for each thing you're workin
 - **The repository's Anderton** owns the host: deploys and restarts, the review and merge of host-level
   changes, and work that spans repositories.
 - **A project's Anderton** owns its project's work and your calls on it. It reviews and merges that work
-  itself, through the repo's full merge gate, exactly as the repository's Anderton would: a fresh
-  independent review against stated criteria, a delta review on each fix round, never approving its own
-  work over a changes-requested verdict. It sends its deploy requests to the repository's Anderton, as
+  itself, through the repo's full merge gate, exactly as the repository's Anderton would, never approving its
+  own work over a changes-requested verdict. It sends its deploy requests to the repository's Anderton, as
   `DEPLOY:`, since two sessions that both ship is the problem this exists to stop.
 - **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
@@ -574,7 +572,7 @@ starts a full Claude Code or Codex worker labelled `<name>` in a new git worktre
 `$ANDERTON_WORKTREES/wt-<name>` (default: the folder that holds the repository). The base is
 `origin/HEAD`, else `origin/main`, `origin/master` or `HEAD`.
 New Claude workers launch interactively from herdr or tmux. A failed launch stops there, with
-startup details for the operator. Existing background sessions use `claude attach`.
+startup details. Existing background sessions use `claude attach`.
 
 - Inside herdr (`HERDR_ENV=1`), the worker opens in a new tab of the caller's workspace, labelled
   `<name>`, or `<caller>/<name>` when the caller is a named project's Anderton, its name folded to
@@ -603,9 +601,7 @@ startup details for the operator. Existing background sessions use `claude attac
 - The brief, from the file or stdin, asks the worker to report a `RESULT:`, `QUESTION:`,
   `BLOCKED:` or `ANSWER:` at each milestone. Claude workers reporting to Claude Code use
   SendMessage. Other pairings report in final replies. The brief also sets the rules for sub-agents
-  and external actions, and has a worker whose work is a PR get its pushed head reviewed by another model
-  family (Codex for a Claude or agy worker, Claude for a Codex one) until it approves, three rounds at most, before it
-  reports. The Anderton still runs its own review of that head before it merges.
+  and external actions, and has a worker run `review.sh` on its PR before it reports.
 - The worker is recorded in `~/.claude/anderton/workers/<name>.json`, with the herdr or tmux server
   it was opened in. For Claude the record reserves its session UUID before opening the worker.
   The startup hook records its process identity. A `/clear` in the same process keeps the worker's
@@ -616,6 +612,9 @@ startup details for the operator. Existing background sessions use `claude attac
   and let its current Codex Anderton read that milestone from the transcript. This applies when
   the repository's Codex Anderton inherits a scoped worker. Recovery of native sends with an unknown
   recipient requires the worker to report again in its final reply.
+
+**`review.sh <author's runtime> <brief> [commit [base]]`** has Codex (Claude for a Codex author) review that
+commit read-only against [one bar](skills/anderton/references/review.md): the worker once, then the Anderton once.
 
 **`retire.sh <name> [--reviewed-through <ISO time>]`** stops that worker, then removes its worktree and record. A herdr tab or tmux
 window is closed only when it still carries the label it was opened with, in the server recorded at spawn, and
