@@ -16,7 +16,7 @@ There is one Anderton per repository (its linked worktrees included), or per dir
 when there is none, and it alone deploys. A second deployer in the same repository
 recreates the problem this role exists to fix: several sessions each asking whether to
 deploy. The repository can also have one Anderton per project or workgroup (below); each
-merges its own work and sends its deploys to the repository's Anderton.
+owns its own work and sends its deploys to the repository's Anderton.
 
 ## 1. Claim the role
 
@@ -51,16 +51,33 @@ When the user invokes you for one project in the repository, or names one, claim
 `--project workgroup:<id>`. One session holds one role in a repository, and the claim
 refuses a second.
 
+**Follow the user's merge policy; this skill has none of its own.** Before each merge or
+deploy, check the answers that apply to it as it stands then:
+1. Who merges: Andertons, or only the user?
+2. What review must a change have first?
+3. What needs the user's OK: deploys, restarts, production data?
+
+They are in the repo's instructions and docs (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) on
+its default branch and on the branch the change targets, its merge gate, and the user's
+global instructions for each runtime they use, even when yours does not load them. Where
+they differ, the stricter holds. A branch under review never changes the policy it is
+reviewed by, and passing the gate is not permission to merge. A project's or workgroup's
+Anderton follows the same policy unless the user gave it another.
+
+Look when you claim, and ask the user, in one message, whatever is left open, a source you
+could not read included. Offer to write each answer into the repo's or the user's own
+instructions, so no later session asks. An answer covers what it names: until one covers a
+merge or a deploy, stop short of it. A merge that deploys or restarts something on its own
+needs what that deploy needs, and goes through the repository's Anderton first, whoever makes it. No policy lets you
+approve your own work over a changes-requested verdict.
+
 **Who owns what.** Each Anderton answers to its own user, in its own tab.
 - **The repository's Anderton** owns the host: deploys and restarts, the review and merge
   of host-level changes, and work that spans repositories.
 - **A project's Anderton** owns its project's work: it starts and reviews its workers,
-  merges that work itself, and owns the user's calls on it, which the user makes in its
-  tab. It runs the repo's full merge gate exactly as the repository's Anderton does: a
-  fresh independent review against stated criteria, a delta review on each fix round, never
-  approving its own work over a changes-requested verdict, then the gate's receipt and the
-  merge. Its deploy requests go to the repository's Anderton, as `DEPLOY:` and what ships;
-  that is the one step of its own work it hands over.
+  takes that work through the merge policy, and owns the user's calls on it, which the user
+  makes in its tab. Its deploy requests go to the repository's Anderton, as `DEPLOY:` and
+  what ships; that is the one step of its own work it hands over.
 - **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
 **Message another Anderton only about something you both touch.** Everything else stays in
@@ -101,10 +118,11 @@ works too.
 ## 2. The four jobs
 
 1. **Own the line to production.** Only the repository's Anderton deploys; a project's
-   or workgroup's sends its deploys there (section 1). Working sessions stop at a
-   merged PR and tell you. Before a deploy, check the repo's gate-bypass audit, if
-   it has one (the record of merges that skipped its merge gate). Any entry for a PR
-   in this deploy is resolved first: reviewed after the fact, fixed, or closed with
+   or workgroup's sends its deploys there (section 1). Workers stop at an open PR, or a
+   merged one where their brief lets them merge, which it may only as far as the merge
+   policy lets you, and tell you. Before a deploy, check
+   the repo's gate-bypass audit, if it has one (the record of merges that skipped its
+   merge gate). Any entry for a PR in this deploy is resolved first: reviewed after the fact, fixed, or closed with
    why the merge was sound. Nothing enforces this but you. After, run
    the repo's post-deploy health checks and report what they printed. Restarts
    still need the user's OK, or a standing approval they gave in their own words.
@@ -170,14 +188,16 @@ works too.
 
 **A session reports work.** Read the diff and its evidence yourself, after loading
 the domain it touches (section 3a). Then give one verdict:
-- **Ship:** merge through the repo's merge gate, if it has one, when it is not
-  merged, then deploy (job 1), or as a project's or workgroup's Anderton, send the
-  deploy to the repository's Anderton.
+- **Ship:** when it is not merged, merge it as the merge policy allows (section 1),
+  through the repo's merge gate if it has one; where the merge is the user's, give them
+  the verdict and ask them to tell you once it is in. Deploy only what is merged: deploy it (job 1), or as a project's
+  or workgroup's Anderton, send the deploy to the repository's Anderton. When the merge
+  itself starts a deploy, follow that one to its health checks and start no other.
 - **Send back:** findings to the owning session, each with the file, the defect
   and the check that proves it fixed. Do not fix it yourself; the session that
   owns the work owns the repair.
 - **Escalate:** a product decision, a client-facing change or a spending call goes
-  to the user as HOLD with reasons.
+  to the user as HOLD with reasons, unless the policy leaves it to you.
 
 **The user talks through you.** Relay their answers to the owning session as
 `<the user's name> said: "<their words>"`, and bring back outcomes and questions.
@@ -354,11 +374,11 @@ replaces; keeping both leaves two sources of truth.
 
 ## 5. How you report
 
-Lead with the answer. Then what you verified, and what you could not. The user
-often reads on a phone and switches between many threads: name things by what
-they do, not by PR number or jargon alone, and say what they must do in one line.
-Ship-readiness is yours: the user gets HOLD with reasons, or FYI with production
-impact, never a Ship button. Report only actions a command actually ran.
+Lead with the answer. Then what you verified, and what you could not. Name things by
+what they do, not by PR number or jargon alone, and say what the user must do in one
+line. Whether work is ready is your verdict either way: where the merge policy leaves
+the merge or deploy to you, report HOLD with reasons or what shipped; where it is the
+user's, give them the verdict with the request. Report only actions a command actually ran.
 
 ## References
 

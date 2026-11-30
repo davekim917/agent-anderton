@@ -257,7 +257,7 @@ $report_instructions only when it changes what they do, one message per mileston
   ANSWER: a reply to something \"$me\" asked you.
 $report_footer
 - Give every sub-agent you start an explicit effort that fits its task (low for lookups and mechanical edits). Prefer a one-shot sub-agent that returns its result over a named one you keep alive and message for days. /orchestrate, if installed, does both.
-- Do not deploy, restart a service, or message anyone off this machine unless the task says to; \"$me\" owns those."
+- Do not merge, deploy, restart a service, or message anyone off this machine unless the task says to; \"$me\" owns those."
 
 agy_pid_in() { # agy_pid_in <pane>: the agy process herdr shows there, or nothing
   herdr pane process-info --pane "$1" 2>/dev/null |

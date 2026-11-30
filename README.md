@@ -48,10 +48,12 @@ Anderton hands that job to a Claude Code or Codex session in your repository. In
   for data work, are the numbers right. It treats passing tests and a bot review as evidence to
   weigh, not as the decision. Work that falls short goes back to the session that wrote it, with the file, the defect
   and the check that proves the fix.
-- **Owns deploys.** Workers stop at a PR, or a merge if your repo lets them merge, and report. The
-  Anderton deploys using your repo's own steps, and asks you before any restart. If a merge to your
-  main branch deploys on its own, protect the branch or tell the Anderton that workers must not
-  merge; otherwise a worker's merge is a deploy.
+- **Follows your merge policy.** Who merges, what review a change needs and what needs your OK come from
+  your repo's instructions and your own global ones. If they don't say, it asks you once, offers to write
+  the answers down, and until you answer it stops at an open PR.
+- **Owns deploys.** Workers stop at a PR, or a merge if their brief lets them merge, and report. The
+  Anderton deploys using your repo's own steps, and asks you before any restart. A merge that
+  deploys on its own counts as a deploy.
 - **Turns repeat mistakes into checks.** When the same mistake happens twice, the fix becomes a
   check rather than another instruction. It prefers, in order: a design that can't express the
   mistake, a type, a CI rule, a test, and a written rule only as a last resort. Each new check must fail on the
@@ -94,7 +96,7 @@ Then tell it what you want done:
 
 It writes a brief for each task and starts a worker for each. From then on the workers ask the
 Anderton, not you. It answers what it can, brings you the decisions that are yours, reviews each
-PR, and deploys what passes.
+PR, and merges and deploys what passes as far as your merge policy allows.
 
 **Requirements:** Claude Code with `claude agents`, built and
 tested on 2.1.312, and support for `--session-id`; `git`, `jq`, `gh`, and Python 3 (`python3`, which reads reports for the
@@ -376,7 +378,7 @@ the role that holds it. The rule against deploying is in every worker's brief, n
 
 Whatever your repo says it means. The plugin has no deploy config of its own: the Anderton reads
 your CLAUDE.md and docs for the deploy and health-check steps, and goes through your merge gate if
-you have one.
+you have one. It asks before deploying when none of them say whether a deploy needs your OK.
 
 **What if the Anderton session ends?**
 
@@ -472,11 +474,10 @@ Yes, one per project or workgroup. Open an Anderton for each thing you're workin
 
 - **The repository's Anderton** owns the host: deploys and restarts, the review and merge of host-level
   changes, and work that spans repositories.
-- **A project's Anderton** owns its project's work and your calls on it. It reviews and merges that work
-  itself, through the repo's full merge gate, exactly as the repository's Anderton would: a fresh
-  independent review against stated criteria, a delta review on each fix round, never approving its own
-  work over a changes-requested verdict. It sends its deploy requests to the repository's Anderton, as
-  `DEPLOY:`, since two sessions that both ship is the problem this exists to stop.
+- **A project's Anderton** owns its project's work and your calls on it, and takes that work through the
+  same merge policy as the repository's Anderton unless you give it another. It sends its deploy requests
+  to the repository's Anderton, as `DEPLOY:`, since two sessions that both ship is the problem this exists
+  to stop.
 - **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
 Andertons message each other only about something they both touch. A project's or workgroup's Anderton
