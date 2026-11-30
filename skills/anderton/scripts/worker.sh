@@ -15,6 +15,12 @@ if [ "$action" = sweep ] && [ "$#" -eq 1 ]; then
   root=$(invoking_root)
   anderton_watch_reads=1
   role=$(caller_claim "$root")
+  # First: the watch cuts a long sweep's output, and these are one line each.
+  while IFS= read -r record; do
+    [ -z "$record" ] || "$anderton_scripts/agy-worker.sh" sweep "$record" || result=1
+  done <<RECORDS
+$("$anderton_scripts/waiting.sh" --agy-workers)
+RECORDS
   "$anderton_scripts/codex-workers.sh" sweep || result=1
   while IFS= read -r record; do
     [ -n "$record" ] || continue
@@ -26,11 +32,6 @@ if [ "$action" = sweep ] && [ "$#" -eq 1 ]; then
     "$anderton_scripts/claude-worker.py" "${args[@]}" || result=1
   done <<RECORDS
 $("$anderton_scripts/waiting.sh" --transcript-workers)
-RECORDS
-  while IFS= read -r record; do
-    [ -z "$record" ] || "$anderton_scripts/agy-worker.sh" sweep "$record" || result=1
-  done <<RECORDS
-$("$anderton_scripts/waiting.sh" --agy-workers)
 RECORDS
   exit "$result"
 fi

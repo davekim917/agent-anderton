@@ -3995,10 +3995,11 @@ agy_sweep
 check "one that finished wakes its Anderton, with a pointer and none of what it said" agy_told "$agy_turn"
 agy_heard
 check "again if that could not be delivered" agy_told "$agy_turn"
-agy_agent agy "done" "" "" "" 12
+agy_agent agy "done" "" "" "" 11
 agy_heard
 check "but once it has been, not twice, whatever herdr says of it" agy_told
 agy_said 3 "QUESTION: which branch?"
+agy_agent agy idle "" "" "" 12
 agy_heard
 check "a turn the watch never saw it working on wakes it once" agy_told "$agy_turn"
 agy_heard
@@ -4053,6 +4054,10 @@ check "a worker that exited is told at once" agy_told \
   "agy worker agy-worker exited: herdr pane w9:p5 is open, with no agy running in it. Read the last it said with worker.sh output agy-worker."
 agy_heard
 check "and once" agy_told
+awk '$2 != "w9:p5"' "$FAKE_LOG.herdr-panes" > "$FAKE_LOG.herdr-panes.tmp" && mv "$FAKE_LOG.herdr-panes.tmp" "$FAKE_LOG.herdr-panes"
+agy_heard
+check "its pane closing later included" agy_told
+agy_pane
 run env HOME="$agyhome" "$scripts/worker.sh" output agy-worker
 check "and worker.sh output reads its last message from agy's log" eval '[ "$status" -eq 0 ] && contains "RESULT: example server left running"'
 

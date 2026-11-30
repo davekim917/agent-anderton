@@ -18,7 +18,7 @@ launch_seconds=180
 
 # The newest ended turn in the conversation agy logs for the recorded session: {id, text, busy}, busy while a background
 # task the worker started since its last direction runs. agy ends its turn then, and starts another when the task does.
-# A task that never ends stops counting after half an hour. Fails with no log to read.
+# A task that never ends stops counting half an hour after it started. Fails with no log to read.
 newest_turn() {
   local session log
   session=$(jq -r '.agyInstance // empty' "$record")
@@ -29,12 +29,12 @@ newest_turn() {
       ($e.content // "" | tostring) as $text
       | .at = ($e.created_at // "" | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601? // 0)
       | if $e.type == "USER_INPUT" or ($e.type == "SYSTEM_MESSAGE" and ($text | test("background tasks have been stopped"))) then .tasks = {}
-        elif $e.status == "RUNNING" then reduce ($text | scan("background task with task id: (\\S+)")[0]) as $t (.; .tasks[$t] = true)
+        elif $e.status == "RUNNING" then reduce ($text | scan("background task with task id: (\\S+)")[0]) as $t (.; .tasks[$t] = .at)
         elif $e.type == "SYSTEM_MESSAGE" then reduce ($text | scan("Task id \"([^\"]+)\" (?:finished|was canceled)")[0]) as $t (.; del(.tasks[$t]))
         elif $e.type == "PLANNER_RESPONSE" and $e.status == "DONE" and ($e.tool_calls // [] | length) == 0 and ($text | test("\\S"))
         then .id = "\($e.step_index)@\($e.created_at)" | .text = $text
         else . end)
-    | {id, text, busy: ((.tasks | length) > 0 and now - .at < 1800)}' "$log" 2>/dev/null
+    | {id, text, busy: any(.tasks[]; now - . < 1800)}' "$log" 2>/dev/null
 }
 
 if [ "$1" = last ]; then
@@ -50,7 +50,7 @@ case $agy_state:$agy_left in
   *) exit 0 ;;
 esac
 # The first session seen for the process spawn.sh launched is the worker's from then on.
-if [ "$agy_state" = running ] && [ -n "$agy_session" ] && ! jq -e '.agyInstance' "$record" >/dev/null; then
+if [ "$agy_state" = running ] && [ -n "$agy_session" ] && jq -e '.agyInstance == null and .agyLaunchPid != null' "$record" >/dev/null; then
   (
     lock_worker "$record" 2>/dev/null || exit 0
     updated=$(mktemp "$record.XXXXXX")
@@ -77,10 +77,10 @@ save() {
     '{id: $id, told: $told, seq: $seq, worked: $worked, up: $up, seen: $seen, left: $left}')
   [ "$now" = "$saved" ] || printf '%s\n' "$now" > "$ANDERTON_PROBE_STAGE/$bookmark"
 }
-launching=$(jq -r --argjson s "$launch_seconds" '(.startedAt // "" | fromdateiso8601? // 0) as $at | if now - $at < $s then 1 else empty end' "$record")
+launching=$(jq -r --argjson s "$launch_seconds" '(.startedAt // "" | fromdateiso8601? // 0) as $at | if .agyLaunchPid == null and now - $at < $s then 1 else empty end' "$record")
 
 if [ -n "$gone" ]; then
-  [ "$left" != "$agy_left" ] || exit 0
+  [ -z "$left" ] || exit 0
   # Its pane stands empty while spawn.sh starts agy in it.
   [ -n "$up" ] || [ -z "$launching" ] || exit 0
   left=$agy_left
@@ -109,12 +109,10 @@ if [ "$told" = none ] && [ -z "$worked" ] && [ "$agy_seq" = "$seq" ]; then told=
 ended=""
 if [ "$newest" != none ] && [ -n "$newest" ] && [ "$newest" != "$told" ]; then
   ended=1
-elif [ -n "$worked" ] || { [ "$newest" = none ] && [ "$agy_seq" != "$seq" ]; }; then
+elif [ -n "$worked" ] || [ "$agy_seq" != "$seq" ]; then
   # No log, or a turn it shows no end of: it has ended once the worker has stayed idle.
   if [ "${seen%% *}" != "idle:$agy_seq" ]; then seen="idle:$agy_seq $(date +%s)"; fi
   if [ "$(( $(date +%s) - ${seen##* } ))" -ge "$idle_wait" ] && [ "$was" = "$seen" ]; then ended=1; fi
-else
-  seq=$agy_seq
 fi
 if [ -n "$ended" ]; then
   told=$newest seq=$agy_seq worked="" seen=""

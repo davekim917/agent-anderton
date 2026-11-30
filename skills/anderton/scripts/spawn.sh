@@ -259,6 +259,11 @@ $report_footer
 - Give every sub-agent you start an explicit effort that fits its task (low for lookups and mechanical edits). Prefer a one-shot sub-agent that returns its result over a named one you keep alive and message for days. /orchestrate, if installed, does both.
 - Do not deploy, restart a service, or message anyone off this machine unless the task says to; \"$me\" owns those."
 
+agy_pid_in() { # agy_pid_in <pane>: the agy process herdr shows there, or nothing
+  herdr pane process-info --pane "$1" 2>/dev/null |
+    jq -r 'first(.result.process_info.foreground_processes[]? | select(.name == "agy") | .pid) // empty' 2>/dev/null || true
+}
+
 write_record() {
   if (write_launch_record); then reserved=""; else return 1; fi
 }
@@ -283,7 +288,7 @@ write_launch_record() {
       + if $provider == "claude" then {claudeLaunchId: $claude_launch} else {} end
       + if $provider == "claude" and $spawner_provider != "claude" then {reportTransport: "transcript"} else {} end
       + if $provider == "codex" then {provider: $provider, codexHome: $codex, codexLaunchedAt: ($launched | tonumber), codexLaunchToken: $token} else {} end
-      + if $provider == "agy" then {provider: $provider} + if $agy_instance != "" then {agyInstance: $agy_instance} else {} end
+      + if $provider == "agy" then {provider: $provider} + if $agy_instance != "" then {agyInstance: ($previous[0].agyInstance // $agy_instance)} else {} end
           + if $agy_launch_start != "" then {agyLaunchPid: ($agy_launch_pid | tonumber), agyLaunchStart: $agy_launch_start} else {} end
         else {} end' > "$updated" || return 1
   mv -f "$updated" "$record"
@@ -424,9 +429,9 @@ if [ "$launcher" = herdr ]; then
     fi
   fi
   if [ "$provider" = agy ] && [ "$started" -eq 0 ]; then
-    agy_launch_pid=$(herdr pane process-info --pane "$pane" 2>/dev/null |
-      jq -r 'first(.result.process_info.foreground_processes[]? | select(.name == "agy") | .pid) // empty' 2>/dev/null) || agy_launch_pid=""
+    agy_launch_pid=$(agy_pid_in "$pane")
     if [ -n "$agy_launch_pid" ]; then agy_launch_start=$(proc_start "$agy_launch_pid"); fi
+    if [ -n "$agy_launch_start" ]; then write_record; fi
   fi
   if [ "$started" -ne 0 ] || ! out=$(herdr agent prompt "$pane" "$brief" 2>&1); then
     screen=$(herdr agent read "$pane" 2>/dev/null | tail -n 20 || true)
@@ -455,6 +460,7 @@ $screen"
       [ -z "$agy_instance" ] || break
       sleep 0.5
     done
+    if [ -n "$agy_launch_start" ] && [ "$(agy_pid_in "$pane")" != "$agy_launch_pid" ]; then agy_instance=""; fi
     write_record
     present=$(grep -v '	absent$' "$agy_config" | cut -f1 | grep -F "$dir/" || true)
     if [ -n "$present" ]; then
