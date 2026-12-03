@@ -153,6 +153,9 @@ check() {
       die "$file has an $inbox_key entry other than agy-hooks.sh register writes; rerun that."
     fi
     [ -f "$path/watch.sh" ] || die "$file runs $path/watch.sh, which is missing."
+    # Run as agy would, with no payload: one that handles --agy-stop answers {}, an older watch.sh nothing.
+    [ "$(/bin/bash "$path/watch.sh" --agy-stop < /dev/null 2>/dev/null)" = "{}" ] ||
+      die "$file runs $path/watch.sh --agy-stop, which does not answer as agy's Stop hook (an older checkout?); rerun agy-hooks.sh register from a current one."
   fi
   # agy-guard.sh runs bun from the hook's environment, which is agy's own.
   command -v bun >/dev/null 2>&1 || die "bun is not on PATH, so the guard would deny every agy tool call."

@@ -126,6 +126,12 @@ check "check accepts a registration from before the inbox's Stop hook" [ "$statu
 rewrite '. + {($k): {Stop: [{type: "command", command: "/bin/bash /example/watch.sh --agy-stop --example", timeout: 10}]}}'
 hooks check
 check "and refuses an inbox entry register did not write" eval '[ "$status" -eq 1 ] && contains "$inbox entry other than"'
+mkdir -p "$work/older/scripts"
+printf '#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n' > "$work/older/scripts/watch.sh"
+rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $work/older/scripts/watch.sh --agy-stop\", timeout: 10}]}}"
+hooks check
+check "and one whose watch.sh does not answer as agy's Stop hook, as an older checkout's does not" eval '[ "$status" -eq 1 ] &&
+  contains "does not answer as agy'"'"'s Stop hook"'
 hooks register --guard "$guard"
 cp -R "$guard" "$work/a guard"
 hooks register --guard "$work/a guard"

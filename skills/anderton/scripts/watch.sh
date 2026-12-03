@@ -54,7 +54,10 @@ agy_listen() {
     fi
   done
   agy_listen_file="$(agy_listener_file "$record").$$"
-  printf '%s\n%s\n%s\n' "$$" "$(proc_start $$)" "$conv" > "$agy_listen_file"
+  if ! printf '%s\n%s\n%s\n' "$$" "$(proc_start $$)" "$conv" 2>/dev/null > "$agy_listen_file"; then
+    echo "Could not register the inbox listener for $role: $holders is not writable, so messages for this role cannot reach you. Tell the user; do not start the listener again until it is fixed."
+    return 1
+  fi
   trap 'rm -f "$agy_listen_file"' EXIT
   while :; do
     id=$(cat "$pending/id" 2>/dev/null) || id=""
@@ -102,23 +105,21 @@ fi
 
 # --agy-stop: agy's Stop hook, run at the end of every turn of every agy session (agy-hooks.sh registers it). For an
 # agy that holds an Anderton role with no inbox listener running in this conversation, it keeps the turn going with the
-# command that starts one, at most once a minute per conversation; otherwise it lets the turn end. It always prints one
+# command that starts one, only at the turn's first stop (executionNum 0): once per turn, whatever the agent does with
+# it. Where the role's state cannot be written, a listener could not register, so it does not ask. It always prints one
 # JSON object, as agy requires.
 agy_stop() {
-  local payload=$1 conv r f asked last now
+  local payload=$1 conv r f
   conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
   [ -n "$conv" ] && [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
+  [ "$(jq -r '.executionNum // 0' <<< "$payload" 2>/dev/null)" = 0 ] || return 0
+  [ -w "$holders" ] || return 0
   for r in "$holders"/*.json; do
     [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] && [ "$(jq -r '.agyPid // empty' "$r")" = "$ANDERTON_AGY_PID" ] || continue
     caller_matches_claim "$r" || continue
     for f in "$(agy_listener_file "$r")".*; do
       if [ -f "$f" ] && agy_listener_live "$f" && [ "$(sed -n 3p "$f" 2>/dev/null)" = "$conv" ]; then return 0; fi
     done
-    asked="$(agy_listener_file "$r").asked"
-    now=$(date +%s)
-    { read -r last _ < "$asked"; } 2>/dev/null || last=""
-    if [ "$(cut -d' ' -f2 "$asked" 2>/dev/null)" = "$conv" ] && [ -n "$last" ] && [ "$((now - last))" -lt 60 ]; then return 0; fi
-    printf '%s %s\n' "$now" "$conv" > "$asked"
     jq -nc --arg reason "Anderton inbox: no inbox listener runs for $(claim_name "$r") in this conversation, so messages for it wait. Start it now: $(agy_listener_start "$r"). Then end your turn." \
       '{decision: "continue", reason: $reason}'
     return 0

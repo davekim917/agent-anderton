@@ -304,16 +304,24 @@ if [ "$provider" = codex ]; then
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"
-  # A watch from before the inbox listener types into this pane: it ends before this claim returns, not when the new
-  # watch gets to it.
+  # A watch from before the inbox listener types into this pane: it ends before this claim returns, with every process
+  # it started (claim.sh starts each watch in a session of its own, so its process group is the watch and its
+  # children), not when the new watch gets to it.
   old_watch=""
   { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
+  case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
   if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ]; then
     case $(ps -ww -o command= -p "$old_watch" 2>/dev/null) in
       *watch.sh*--agy*)
-        kill -TERM "$old_watch" 2>/dev/null || true
+        if kill -0 -- "-$old_watch" 2>/dev/null; then old_group=-$old_watch; else old_group=$old_watch; fi
+        kill -TERM -- "$old_group" 2>/dev/null || true
         for _ in $(seq 1 50); do
-          kill -0 "$old_watch" 2>/dev/null || break
+          kill -0 -- "$old_group" 2>/dev/null || break
+          sleep 0.1
+        done
+        if kill -0 -- "$old_group" 2>/dev/null; then kill -KILL -- "$old_group" 2>/dev/null || true; fi
+        for _ in $(seq 1 20); do
+          kill -0 -- "$old_group" 2>/dev/null || break
           sleep 0.1
         done
         ;;

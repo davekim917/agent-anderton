@@ -241,11 +241,13 @@ without touching the input box. Its output ends with the command that starts the
 then does the watch commit the notice (the peer message leaves the mailbox, and block and probe bookmarks advance).
 A listener that finds a notice offered by one that has ended, with no receipt, offers it again: a cancelled background
 task wakes no one. A listener started in a conversation that `/clear` has since replaced, or for a claim since taken
-over, offers nothing. Each listener registers in a file of its own and takes no lock.
+over, offers nothing new, though one already past its checks when the take-over came can still print a duplicate.
+Each listener registers in a file of its own and takes no lock.
 
 At the end of each turn, agy's Stop hook (`watch.sh --agy-stop`, which `agy-hooks.sh register` installs) checks
 whether a listener is registered for the conversation; if none is, it keeps the turn going with the command that starts
-one, at most once a minute. So while no listener runs, notices wait in their sources, the mailbox and the unmoved
+one, once per turn (at the turn's first stop only, so an agent that does not start one cannot loop). Where the role's
+state cannot be written, a listener could not register: the listener says so once, and the hook stops asking. So while no listener runs, notices wait in their sources, the mailbox and the unmoved
 bookmarks, and an idle agy with a dead listener hears them at the end of its next turn. Delivery is at least once: a
 notice is never lost, and can be shown twice, as when a listener is started without the id. A take-over commits nothing
 a holder staged, so the successor's watch, of any provider, tells the successor again from the sources. A probe must
