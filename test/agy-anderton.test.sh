@@ -372,7 +372,8 @@ rm -f "${record%.json}.watch.agy-inbox"
 in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh"
 check "a reclaim ends the watch from before the listener, and what it started, before it returns" eval '[ "$status" -eq 0 ] &&
   ! kill -0 -- "-$earlier_watch" 2>/dev/null && ! kill -0 "$earlier_child" 2>/dev/null'
-check "and a watch of this version serves the role" eventually eval '[ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null)" ]'
+check "and a watch of this version serves the role" eventually eval 'replacement=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
+  [ -n "$replacement" ] && [ "$replacement" != "$earlier_watch" ] && [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$replacement" ]'
 rm -f "$FAKE/screen.w9:p77"
 # The input box is read as empty only when it plainly is; worker.sh message types an Anderton's direction into an agy
 # worker's pane only then.
