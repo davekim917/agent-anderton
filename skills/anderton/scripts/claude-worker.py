@@ -505,35 +505,56 @@ def inbound_since_report(worker, home, through):
                               final_replies_report, held, seen, role_sends(home, identity["id"])) or latest
     return unreviewed(held, through, latest)
 
+TURN_END = re.compile(rb'"stop_reason":\s*"(?:end_turn|stop_sequence)"|\[Request interrupted')
+TURN_ENTRY = re.compile(rb'"type":\s*"(?:user|assistant)"')
+
+
 def turn_ended(line):
     """True when a transcript line ends its turn: a final reply rather than a tool call, or an interruption."""
-    interrupted = b"[Request interrupted" in line
-    if not interrupted and b'"stop_reason":"end_turn"' not in line and b'"stop_reason":"stop_sequence"' not in line:
+    if not TURN_END.search(line):
         return False
     try:
         entry = json.loads(line)
     except ValueError:
         return False
-    message = entry.get("message") or {}
+    message = entry.get("message") if isinstance(entry, dict) else None
+    if not isinstance(message, dict):
+        return False
     content = message.get("content")
-    if interrupted:
+    blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+    if entry.get("type") == "assistant":
+        return (message.get("stop_reason") in ("end_turn", "stop_sequence")
+                and not any(block.get("type") == "tool_use" for block in blocks))
+    if entry.get("type") == "user":
         text = content if isinstance(content, str) else " ".join(
-            block.get("text", "") for block in content or [] if isinstance(block, dict) and block.get("type") == "text")
-        return entry.get("type") == "user" and text.lstrip().startswith("[Request interrupted")
-    return (entry.get("type") == "assistant" and message.get("stop_reason") in ("end_turn", "stop_sequence")
-            and not (isinstance(content, list) and any(block.get("type") == "tool_use" for block in content)))
+            str(block.get("text", "")) for block in blocks if block.get("type") == "text")
+        return text.lstrip().startswith("[Request interrupted")
+    return False
+
+
+def turn_entry(line):
+    """The timestamp of a line that can open a turn: a user or assistant entry that is not harness metadata."""
+    if not TURN_ENTRY.search(line) or b'"isMeta":true' in line:
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant") or entry.get("isMeta"):
+        return None
+    return entry.get("timestamp") or None
 
 
 def current_run_start(path):
     """When the turn a sub-agent transcript is in now started, or None when its last turn has ended. Read from the end
-    and only as far back as the last turn's end, so a long transcript costs a long current turn at most."""
+    and only as far back as the last turn's end, so a long transcript costs a long current turn at most. Quotes inside
+    a JSON string are escaped, so the byte patterns match only an entry's own fields."""
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
-        end = handle.tell()
-        position, tail, after = end, b"", []
+        position, tail, earliest = handle.tell(), b"", None
         while True:
             if position == 0:
-                lines, tail = tail.split(b"\n"), b""
+                lines, tail = [tail], b""
             else:
                 step = min(position, 1 << 20)
                 position -= step
@@ -544,52 +565,52 @@ def current_run_start(path):
                 if not line.strip():
                     continue
                 if turn_ended(line):
-                    return run_start(after)
-                after.append(line)
-                del after[:-64]
+                    return turn_entry(earliest) if earliest else None
+                if TURN_ENTRY.search(line):
+                    earliest = line
             if position == 0 and not tail:
-                return run_start(after) if after else None
+                break
+    return turn_entry(earliest) if earliest else None
 
 
-def run_start(after):
-    """The first conversation entry after a turn's end, from the lines read after it, latest first."""
-    for line in reversed(after):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if entry.get("type") in ("user", "assistant") and entry.get("timestamp"):
-            return entry["timestamp"]
-    return None
-
-
-def long_subagents(directory, limit, state, stage, now=None):
+def long_subagents(directory, limit, state, stage, now=None, most=20):
     """Prints each sub-agent of a session that has been in one turn for limit seconds or more, once per turn: a turn
-    told is bookmarked in state, and staged for it when it is new. A transcript left unwritten for an hour is read as
-    a sub-agent that ended without a final entry (a crash, or a session that exited), not one at work."""
+    told is bookmarked in state, and staged for it when it is new. At most `most` a run, so every notice told fits the
+    watch's wake; the rest are told on its next run. A transcript left unwritten for an hour is read as a sub-agent that
+    ended without a final entry (a crash, or a session that exited), not one at work. One that cannot be read is
+    skipped, never the rest."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
+    told_now = 0
     for path in sorted(Path(directory).glob("agent-*.jsonl")):
-        if now.timestamp() - path.stat().st_mtime > 3600:
-            continue
+        if told_now >= most:
+            break
         try:
-            meta = json.loads(path.with_suffix(".meta.json").read_text())
-        except (OSError, ValueError):
-            meta = {}
-        if meta.get("finished") is True:
-            continue
-        started = current_run_start(path)
-        if not started:
-            continue
-        minutes = int((now - instant(started)).total_seconds() // 60)
-        if minutes * 60 < limit:
-            continue
-        bookmark = path.stem
-        told = state / bookmark if state else None
-        if told and told.is_file() and told.read_text().strip() == started:
+            if now.timestamp() - path.stat().st_mtime > 3600:
+                continue
+            try:
+                meta = json.loads(path.with_suffix(".meta.json").read_text())
+            except (OSError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            if meta.get("finished") is True:
+                continue
+            started = current_run_start(path)
+            if not started:
+                continue
+            seconds = (now - instant(started)).total_seconds()
+            if seconds < limit:
+                continue
+            bookmark = path.stem
+            told = state / bookmark if state else None
+            if told and told.is_file() and told.read_text().strip() == started:
+                continue
+        except (OSError, ValueError, TypeError):
             continue
         name = meta.get("name") or meta.get("description") or bookmark
-        print(f'Sub-agent "{name}" has run {minutes} minutes in this session, since {started}. Let it finish its current'
-              " change, then send the rest of its work to a spawn.sh worker.")
+        print(f'Sub-agent "{name}" has run {int(seconds // 60)} minutes in this session, since {started}. Let it finish its'
+              " current change, then send the rest of its work to a spawn.sh worker.")
+        told_now += 1
         if stage:
             (stage / bookmark).write_text(started + "\n")
 

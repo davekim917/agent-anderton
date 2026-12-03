@@ -687,11 +687,16 @@ while still_holds_role; do
   probe_news="" probe_alert="" probe_run=""
   # A reporting probe ends this watch. Give the least recently run probe the first chance to wake it. A session already
   # blocked is told now: a probe can run for minutes, and the next watch runs the probes this one skipped.
-  sources=(codex custom)
-  if [ "$(probe_last "$holders/$key.probe")" -lt "$(probe_last "$holders/$key.codex-probe")" ]; then
-    sources=(custom codex)
+  order="$(probe_last "$holders/$key.codex-probe") codex
+$(probe_last "$holders/$key.probe") custom"
+  if [ -n "$subagent_probe" ] && [ -d "$subagent_dir" ]; then
+    order="$order
+$(probe_last "$holders/$key.subagent-probe") subagents"
   fi
-  if [ -n "$subagent_probe" ] && [ -d "$subagent_dir" ]; then sources=(subagents "${sources[@]}"); fi
+  sources=()
+  while read -r _ source; do sources+=("$source"); done <<EOF
+$(printf '%s\n' "$order" | sort -s -n -k1,1)
+EOF
   [ -z "$new$peer" ] || sources=()
   for source in ${sources[@]+"${sources[@]}"}; do
     if [ "$source" = subagents ]; then
