@@ -505,6 +505,126 @@ def inbound_since_report(worker, home, through):
                               final_replies_report, held, seen, role_sends(home, identity["id"])) or latest
     return unreviewed(held, through, latest)
 
+TURN_END = re.compile(rb'"stop_reason"\s*:\s*"(?:end_turn|stop_sequence)"|\[Request interrupted')
+TURN_ENTRY = re.compile(rb'"type"\s*:\s*"(?:user|assistant)"')
+META_ENTRY = re.compile(rb'"isMeta"\s*:\s*true')
+# The watch shows a probe's first 6,000 bytes: the notices of one run stay well inside that.
+NOTICE_BUDGET = 5000
+
+
+def turn_ended(line):
+    """True when a transcript line ends its turn: a final reply rather than a tool call, or an interruption."""
+    if not TURN_END.search(line):
+        return False
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    message = entry.get("message") if isinstance(entry, dict) else None
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+    if entry.get("type") == "assistant":
+        return (message.get("stop_reason") in ("end_turn", "stop_sequence")
+                and not any(block.get("type") == "tool_use" for block in blocks))
+    if entry.get("type") == "user":
+        text = content if isinstance(content, str) else " ".join(
+            str(block.get("text", "")) for block in blocks if block.get("type") == "text")
+        return text.lstrip().startswith("[Request interrupted")
+    return False
+
+
+def turn_entry(line):
+    """The timestamp of a line that can open a turn: a user or assistant entry that is not harness metadata."""
+    if not opens_turn(line):
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant") or entry.get("isMeta"):
+        return None
+    stamp = entry.get("timestamp")
+    return stamp if isinstance(stamp, str) and stamp else None
+
+
+def opens_turn(line):
+    return bool(TURN_ENTRY.search(line)) and not META_ENTRY.search(line)
+
+
+def current_run_start(path):
+    """When the turn a sub-agent transcript is in now started, or None when its last turn has ended. Read from the end
+    and only as far back as the last turn's end, so a long transcript costs a long current turn at most. Quotes inside
+    a JSON string are escaped, so the byte patterns match only an entry's own fields."""
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        position, tail, earliest = handle.tell(), b"", None
+        while True:
+            if position == 0:
+                lines, tail = [tail], b""
+            else:
+                step = min(position, 1 << 20)
+                position -= step
+                handle.seek(position)
+                lines = (handle.read(step) + tail).split(b"\n")
+                tail = lines.pop(0)
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                if turn_ended(line):
+                    return turn_entry(earliest) if earliest else None
+                if opens_turn(line) and turn_entry(line):
+                    earliest = line
+            if position == 0 and not tail:
+                break
+    return turn_entry(earliest) if earliest else None
+
+
+def long_subagents(directory, limit, state, stage, now=None):
+    """Prints each sub-agent of a session that has been in one turn for limit seconds or more, once per turn: a turn
+    told is bookmarked in state, and staged for it when it is new. Only as many notices as fit NOTICE_BUDGET a run, so
+    every one staged reaches the holder's wake; the rest are told on a later run. A transcript left unwritten for an hour is read as a sub-agent that
+    ended without a final entry (a crash, or a session that exited), not one at work. One that cannot be read is
+    skipped, never the rest."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    spent = 0
+    for path in sorted(Path(directory).glob("agent-*.jsonl")):
+        try:
+            if now.timestamp() - path.stat().st_mtime > 3600:
+                continue
+            try:
+                meta = json.loads(path.with_suffix(".meta.json").read_text())
+            except (OSError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            if meta.get("finished") is True:
+                continue
+            started = current_run_start(path)
+            if not started:
+                continue
+            seconds = (now - instant(started)).total_seconds()
+            if seconds < limit:
+                continue
+            bookmark = path.stem
+            told = state / bookmark if state else None
+            if told and told.is_file() and told.read_text().strip() == started:
+                continue
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        # A sidecar's JSON can carry an unpaired surrogate, which UTF-8 cannot encode.
+        name = str(meta.get("name") or meta.get("description") or bookmark)[:120].encode("utf-8", "replace").decode("utf-8")
+        notice = (f'Sub-agent "{name}" has run {int(seconds // 60)} minutes in this session, since {started}. Let it'
+                  " finish its current change, then send the rest of its work to a spawn.sh worker.")
+        if spent + len(notice.encode()) + 1 > NOTICE_BUDGET:
+            continue
+        spent += len(notice.encode()) + 1
+        print(notice)
+        if stage:
+            (stage / bookmark).write_text(started + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -530,6 +650,9 @@ def main():
     inbound.add_argument("--reviewed-through")
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
+    long = commands.add_parser("long-subagents")
+    long.add_argument("directory", type=Path)
+    long.add_argument("limit", type=int)
     kind = commands.add_parser("report-kind")
     kind.add_argument("kinds", nargs="?", default="|".join(REPORT_KINDS))
     args = parser.parse_args()
@@ -544,6 +667,10 @@ def main():
             return 0
         # 4: a kind with nothing after it, which is no report.
         return 4 if re.match(rf"({'|'.join(kinds)}):", text) else 3
+    if args.command == "long-subagents":
+        state, stage = (os.environ.get(name) for name in ("ANDERTON_PROBE_STATE", "ANDERTON_PROBE_STAGE"))
+        long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)
+        return 0
     if args.command == "reviewed-time":
         reviewed_instant(args.value)
         return 0

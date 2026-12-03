@@ -179,6 +179,8 @@ elif [ "${1:-}" = --agy ]; then
   reg=""
 else
   input=$(cat)
+  # The Claude Code process this Stop hook runs under, before the watch sets CLAUDE_PID to the holder's.
+  hook_pid=${CLAUDE_PID:-}
   sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null) || exit 0
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || exit 0
   claude_transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
@@ -325,6 +327,17 @@ if [ "$runtime" = claude ]; then export CLAUDE_PID="$pid"; fi
 scripts=$(cd "$(dirname "$0")" && pwd)
 printf -v codex_probe '%q sweep' "$scripts/codex-workers.sh"
 printf -v worker_probe '%q sweep' "$scripts/worker.sh"
+# A sub-agent of a Claude holder still in one turn after this many seconds is told to the holder, once per turn: work that
+# long belongs in a spawn.sh worker's tab. It is read from the sub-agent transcripts beside the holder's own.
+subagent_limit=${ANDERTON_SUBAGENT_LIMIT:-600}
+subagent_dir="" subagent_probe=""
+# Only from the holder's own process: a session id can name two, and the transcript beside the payload is the caller's.
+if [ "$runtime" = claude ] && [ -n "${hook_pid:-}" ] && [ "$hook_pid" = "$pid" ]; then
+  case $claude_transcript in "$home"/projects/*/"$sid.jsonl") subagent_dir=${claude_transcript%.jsonl}/subagents ;; esac
+fi
+if [ -n "$subagent_dir" ]; then
+  printf -v subagent_probe '%q long-subagents %q %q' "$scripts/claude-worker.py" "$subagent_dir" "$subagent_limit"
+fi
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
 probe_fail_at=${ANDERTON_PROBE_FAILURES:-3}
@@ -677,13 +690,21 @@ while still_holds_role; do
   probe_news="" probe_alert="" probe_run=""
   # A reporting probe ends this watch. Give the least recently run probe the first chance to wake it. A session already
   # blocked is told now: a probe can run for minutes, and the next watch runs the probes this one skipped.
-  sources=(codex custom)
-  if [ "$(probe_last "$holders/$key.probe")" -lt "$(probe_last "$holders/$key.codex-probe")" ]; then
-    sources=(custom codex)
+  order="$(probe_last "$holders/$key.codex-probe") codex
+$(probe_last "$holders/$key.probe") custom"
+  if [ -n "$subagent_probe" ] && [ -d "$subagent_dir" ]; then
+    order="$order
+$(probe_last "$holders/$key.subagent-probe") subagents"
   fi
+  sources=()
+  while read -r _ source; do sources+=("$source"); done <<EOF
+$(printf '%s\n' "$order" | sort -s -n -k1,1)
+EOF
   [ -z "$new$peer" ] || sources=()
   for source in ${sources[@]+"${sources[@]}"}; do
-    if [ "$source" = codex ]; then
+    if [ "$source" = subagents ]; then
+      probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
+    elif [ "$source" = codex ]; then
       every=${tick%%.*} probe_dir="$holders/$key.codex-probe"
     else
       probe=$(jq -r '.probe.command // empty' "$record" 2>/dev/null)

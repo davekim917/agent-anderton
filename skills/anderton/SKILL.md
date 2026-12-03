@@ -242,8 +242,9 @@ worktree. Never remove a worktree you did not create.
 **Work needs doing.** Route it to the session that owns that domain, or start one
 if none does. The brief carries file paths, the data shape you chose and the check
 that defines done, never "figure it out". Write code yourself only for a fix you can
-state in one sentence. A sub-agent of this session (`/orchestrate`, if installed) fits
-when the work is small and self-contained.
+state in one sentence. A one-shot sub-agent of this session (`/orchestrate`, if installed)
+fits a small, self-contained lookup or check that returns its result.
+Work that owns a PR, builds, fixes or iterates goes to a spawn.sh worker, never a sub-agent of this session: in an Anderton this rule overrides any plugin's advice to keep a retained sub-agent as a task's owner, since here that owner is a worker. Under Claude Code a hook refuses a named sub-agent in the background, and your watch tells you about any sub-agent still in one turn after 10 minutes: let it finish its current change, then send the rest to a worker.
 
 **Start a session** with `scripts/spawn.sh --effort <level> <name> <brief-file>`
 (`--model`, `--base <ref>`). It makes a worktree beside the repository (under
