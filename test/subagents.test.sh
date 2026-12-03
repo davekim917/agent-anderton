@@ -56,13 +56,16 @@ spawn; p_lead=$pid; session "$p_lead" lead-1 "$repo" lead
 spawn; p_other=$pid; session "$p_other" other-1 "$repo" other
 
 # --- subagent-gate.sh -------------------------------------------------------------------------------------------------
-gate() { # gate <pid|-> <session id> <tool_input JSON>: sets $out and $status. "-" leaves the session's env unset.
+gate() { # gate <pid|-|sid> <session id> <tool_input JSON> [cwd]: sets $out and $status. "-" leaves the session's env
+  # unset, "sid" sets only its session id.
   local payload
-  payload=$(jq -nc --arg sid "$2" --arg cwd "$repo" --argjson input "$3" \
+  payload=$(jq -nc --arg sid "$2" --arg cwd "${4:-$repo}" --argjson input "$3" \
     '{session_id: $sid, cwd: $cwd, hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "toolu_t", tool_input: $input}')
   set +e
   if [ "$1" = - ]; then
     out=$(printf '%s' "$payload" | "$scripts/subagent-gate.sh" 2>&1)
+  elif [ "$1" = sid ]; then
+    out=$(printf '%s' "$payload" | env CLAUDE_CODE_SESSION_ID="$2" "$scripts/subagent-gate.sh" 2>&1)
   else
     out=$(printf '%s' "$payload" | env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$scripts/subagent-gate.sh" 2>&1)
   fi
@@ -83,6 +86,10 @@ gate "$p_lead" lead-1 '{"name":"fix-ci","subagent_type":"general-purpose","promp
 check "named and explicitly in the background: refused" [ "$status" -eq 2 ]
 gate - lead-1 "$retained"
 check "a hook whose environment names no Claude Code process is not judged" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+gate sid lead-1 "$retained"
+check "nor one whose environment names only a session id" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+gate "$p_lead" lead-1 "$retained" "$work/removed-directory"
+check "a payload directory that is gone leaves the registry's to decide" [ "$status" -eq 2 ]
 gate "$p_lead" lead-1 '{"name":"fix-ci","subagent_type":"general-purpose","prompt":"p","run_in_background":false}'
 check "named in the foreground: allowed" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 for input in '{"subagent_type":"general-purpose","prompt":"p","run_in_background":true}' \
@@ -135,6 +142,7 @@ entry() { # entry <file> <user|assistant|tool|interrupt|final> <seconds ago>: ap
       content: [{type: "text", text: "It showed [Request interrupted by user] once; done now."}]}}' ;;
     meta) jq -nc --arg at "$at" '{type: "user", isMeta: true, timestamp: $at, message: {role: "user", content: "harness note"}}' ;;
     request) jq -nc --arg at "$at" '{type: "api-request", timestamp: $at}' ;;
+    spaced) printf '{"type" : "assistant", "timestamp" : "%s", "message" : {"stop_reason" : "end_turn", "content" : [{"type" : "text", "text" : "Done."}]}}\n' "$at" ;;
   esac >> "$1"
 }
 agent() { # agent <id> <meta JSON> <kind:ago>...
@@ -155,6 +163,8 @@ agent aismeta '{"name":"meta-note-job"}' user:1200 final:1100 meta:1000
 # Sorts last, so an earlier agent's reading never depends on getting past this one.
 agent azznull 'null' user:1200 tool:1100
 # An earlier turn, then more harness rows than a reader keeping a window of lines would hold, then the current turn.
+agent ametaturn '{"name":"meta-turn-job"}' user:3000 final:2900 meta:2800 user:1250 tool:1200
+agent aspaced '{"name":"spaced-job"}' user:1200 tool:1100 spaced:900
 agent arows '{"name":"rows-job"}' user:3000 final:2900
 for _ in $(seq 1 80); do entry "$subagents/agent-arows.jsonl" request 2800; done
 entry "$subagents/agent-arows.jsonl" user 1300
@@ -195,9 +205,20 @@ jq -nc --arg at "$(date -u -r $(($(date +%s) - 650)) +%Y-%m-%dT%H:%M:%SZ 2>/dev/
   '{type: "user", timestamp: $at, message: {role: "user", content: "Do the task."}}' > "$work/limit/agent-alimit.jsonl"
 out=$("$scripts/claude-worker.py" long-subagents "$work/limit" 620)
 check "the limit is compared in seconds, not whole minutes" contains '"agent-alimit" has run 10 minutes'
+mkdir -p "$work/many" "$work/many-stage"
+long_name=$(head -c 120 /dev/zero | tr '\0' n)
+for i in $(seq 10 49); do
+  printf '{"name":"%s-%s"}\n' "$long_name" "$i" > "$work/many/agent-a$i.meta.json"
+  jq -nc --arg at "$(ago 1200)" '{type: "user", timestamp: $at, message: {role: "user", content: "Do the task."}}' > "$work/many/agent-a$i.jsonl"
+done
+out=$(ANDERTON_PROBE_STAGE="$work/many-stage" "$scripts/claude-worker.py" long-subagents "$work/many" 600)
+# shellcheck disable=SC2034 # read by the check's eval
+told=$(printf '%s\n' "$out" | grep -c '^Sub-agent ')
+check "one run tells only what fits the watch's 6,000-byte wake, and stages only those" \
+  eval '[ "$(printf "%s\n" "$out" | wc -c)" -le 5000 ] && [ "$told" -gt 0 ] && [ "$told" -lt 40 ] && [ "$(ls "$work/many-stage" | wc -l | tr -d " ")" = "$told" ]'
 watch_once ANDERTON_SUBAGENT_LIMIT=1800
 check "no sub-agent past a 30-minute limit: the check runs to its end, and the watch keeps running and says nothing" \
-  eval '[ -s "$probe_dir/last" ] && ! ls -d "$probe_dir"/run.* >/dev/null 2>&1 && [ "$status" = running ] && [ -z "$out" ]'
+  eval '[ -s "$probe_dir/last" ] && ! ls -d "$probe_dir"/run.* >/dev/null 2>&1 && [ ! -e "$probe_dir/failures" ] && [ "$status" = running ] && [ -z "$out" ]'
 watch_once
 check "past the default 10 minutes, the watch wakes the holder" [ "$status" = 2 ]
 check "naming the sub-agent and how long it has run" eval 'contains "Sub-agent \"long-job\" has run 2" && contains " minutes in this session, since $(ago 1200)."'
@@ -207,12 +228,13 @@ check "timing a turn longer than one read chunk from that turn's start" contains
 check "reading its turn's start past more harness rows than a window of lines" contains "\"rows-job\" has run 2"
 check "from that turn's start" contains "minutes in this session, since $(ago 1300)."
 check "and one whose sidecar is not an object, by its transcript's name" contains '"agent-azznull" has run'
-for quiet in short-job done-job finished-job halted-job again-job stale-job quoting-job meta-note-job; do
+check "and one whose turn opened after a harness note, from the turn's prompt" contains "minutes in this session, since $(ago 1250)."
+for quiet in short-job done-job finished-job halted-job again-job stale-job quoting-job meta-note-job spaced-job; do
   check "and not $quiet" eval '! contains "\"$quiet\""'
 done
 watch_once
 check "a turn already told is not told again" \
-  eval '! ls -d "$probe_dir"/run.* >/dev/null 2>&1 && [ "$status" = running ] && [ -z "$out" ]'
+  eval '! ls -d "$probe_dir"/run.* >/dev/null 2>&1 && [ ! -e "$probe_dir/failures" ] && [ "$status" = running ] && [ -z "$out" ]'
 entry "$subagents/agent-along.jsonl" final 30
 entry "$subagents/agent-along.jsonl" user 900
 watch_once

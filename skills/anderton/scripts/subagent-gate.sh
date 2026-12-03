@@ -22,10 +22,11 @@ main() {
 
   # shellcheck source=SCRIPTDIR/session-lib.sh
   . "$(dirname "$0")/session-lib.sh" || exit 0
-  # The session is the Claude Code process the hook's environment names (CLAUDE_PID), as for every script here; a hook
-  # without it is not judged. The payload's directory stands in only where that process's registry entry has none.
-  [ "$(invoking_provider)" = claude ] && [ -n "$(invoking_pid)" ] || exit 0
-  [ -z "$cwd" ] || cd "$cwd" 2>/dev/null || exit 0
+  # The session is the Claude Code process the hook's environment names: Claude Code sets CLAUDE_PID for a hook, and a
+  # session id alone can name two processes, so a hook without it is not judged. The payload's directory stands in only
+  # where that process's registry entry has none.
+  [ "$(invoking_provider)" = claude ] && [ -n "${CLAUDE_PID:-}" ] || exit 0
+  [ -z "$cwd" ] || cd "$cwd" 2>/dev/null || true
   claim=$(caller_claim "$(invoking_root)")
   [ -n "$claim" ] || exit 0
   {

@@ -505,8 +505,11 @@ def inbound_since_report(worker, home, through):
                               final_replies_report, held, seen, role_sends(home, identity["id"])) or latest
     return unreviewed(held, through, latest)
 
-TURN_END = re.compile(rb'"stop_reason":\s*"(?:end_turn|stop_sequence)"|\[Request interrupted')
-TURN_ENTRY = re.compile(rb'"type":\s*"(?:user|assistant)"')
+TURN_END = re.compile(rb'"stop_reason"\s*:\s*"(?:end_turn|stop_sequence)"|\[Request interrupted')
+TURN_ENTRY = re.compile(rb'"type"\s*:\s*"(?:user|assistant)"')
+META_ENTRY = re.compile(rb'"isMeta"\s*:\s*true')
+# The watch shows a probe's first 6,000 bytes: the notices of one run stay well inside that.
+NOTICE_BUDGET = 5000
 
 
 def turn_ended(line):
@@ -534,7 +537,7 @@ def turn_ended(line):
 
 def turn_entry(line):
     """The timestamp of a line that can open a turn: a user or assistant entry that is not harness metadata."""
-    if not TURN_ENTRY.search(line) or b'"isMeta":true' in line:
+    if not opens_turn(line):
         return None
     try:
         entry = json.loads(line)
@@ -542,7 +545,12 @@ def turn_entry(line):
         return None
     if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant") or entry.get("isMeta"):
         return None
-    return entry.get("timestamp") or None
+    stamp = entry.get("timestamp")
+    return stamp if isinstance(stamp, str) and stamp else None
+
+
+def opens_turn(line):
+    return bool(TURN_ENTRY.search(line)) and not META_ENTRY.search(line)
 
 
 def current_run_start(path):
@@ -566,24 +574,22 @@ def current_run_start(path):
                     continue
                 if turn_ended(line):
                     return turn_entry(earliest) if earliest else None
-                if TURN_ENTRY.search(line):
+                if opens_turn(line):
                     earliest = line
             if position == 0 and not tail:
                 break
     return turn_entry(earliest) if earliest else None
 
 
-def long_subagents(directory, limit, state, stage, now=None, most=20):
+def long_subagents(directory, limit, state, stage, now=None):
     """Prints each sub-agent of a session that has been in one turn for limit seconds or more, once per turn: a turn
-    told is bookmarked in state, and staged for it when it is new. At most `most` a run, so every notice told fits the
-    watch's wake; the rest are told on its next run. A transcript left unwritten for an hour is read as a sub-agent that
+    told is bookmarked in state, and staged for it when it is new. Only as many notices as fit NOTICE_BUDGET a run, so
+    every one staged reaches the holder's wake; the rest are told on a later run. A transcript left unwritten for an hour is read as a sub-agent that
     ended without a final entry (a crash, or a session that exited), not one at work. One that cannot be read is
     skipped, never the rest."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    told_now = 0
+    spent = 0
     for path in sorted(Path(directory).glob("agent-*.jsonl")):
-        if told_now >= most:
-            break
         try:
             if now.timestamp() - path.stat().st_mtime > 3600:
                 continue
@@ -605,12 +611,15 @@ def long_subagents(directory, limit, state, stage, now=None, most=20):
             told = state / bookmark if state else None
             if told and told.is_file() and told.read_text().strip() == started:
                 continue
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             continue
-        name = meta.get("name") or meta.get("description") or bookmark
-        print(f'Sub-agent "{name}" has run {int(seconds // 60)} minutes in this session, since {started}. Let it finish its'
-              " current change, then send the rest of its work to a spawn.sh worker.")
-        told_now += 1
+        name = str(meta.get("name") or meta.get("description") or bookmark)[:120]
+        notice = (f'Sub-agent "{name}" has run {int(seconds // 60)} minutes in this session, since {started}. Let it'
+                  " finish its current change, then send the rest of its work to a spawn.sh worker.")
+        spent += len(notice.encode()) + 1
+        if spent > NOTICE_BUDGET:
+            break
+        print(notice)
         if stage:
             (stage / bookmark).write_text(started + "\n")
 
