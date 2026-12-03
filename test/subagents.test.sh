@@ -142,6 +142,9 @@ entry() { # entry <file> <user|assistant|tool|interrupt|final> <seconds ago>: ap
       content: [{type: "text", text: "It showed [Request interrupted by user] once; done now."}]}}' ;;
     meta) jq -nc --arg at "$at" '{type: "user", isMeta: true, timestamp: $at, message: {role: "user", content: "harness note"}}' ;;
     request) jq -nc --arg at "$at" '{type: "api-request", timestamp: $at}' ;;
+    spaced-user) printf '{"type" : "user", "timestamp" : "%s", "message" : {"role" : "user", "content" : "Do the task."}}\n' "$at" ;;
+    numeric) jq -nc --arg at "$at" '{type: "user", timestamp: 1700000000, message: {role: "user", content: "Do the task."}}' ;;
+    nested) jq -nc --arg at "$at" '{type: "data-flow-records", records: [{type: "user", note: "not a message"}]}' ;;
     spaced) printf '{"type" : "assistant", "timestamp" : "%s", "message" : {"stop_reason" : "end_turn", "content" : [{"type" : "text", "text" : "Done."}]}}\n' "$at" ;;
   esac >> "$1"
 }
@@ -165,6 +168,9 @@ agent azznull 'null' user:1200 tool:1100
 # An earlier turn, then more harness rows than a reader keeping a window of lines would hold, then the current turn.
 agent ametaturn '{"name":"meta-turn-job"}' user:3000 final:2900 meta:2800 user:1250 tool:1200
 agent aspaced '{"name":"spaced-job"}' user:1200 tool:1100 spaced:900
+agent aspacedopen '{"name":"spaced-open-job"}' user:3000 final:2900 spaced-user:1220 tool:1100
+agent aaabadtime '{"name":"bad-time-job"}' numeric:1200 tool:1100
+agent anested '{"name":"nested-job"}' user:3000 final:2900 nested:2850 user:1240 tool:1100
 agent arows '{"name":"rows-job"}' user:3000 final:2900
 for _ in $(seq 1 80); do entry "$subagents/agent-arows.jsonl" request 2800; done
 entry "$subagents/agent-arows.jsonl" user 1300
@@ -229,6 +235,9 @@ check "reading its turn's start past more harness rows than a window of lines" c
 check "from that turn's start" contains "minutes in this session, since $(ago 1300)."
 check "and one whose sidecar is not an object, by its transcript's name" contains '"agent-azznull" has run'
 check "and one whose turn opened after a harness note, from the turn's prompt" contains "minutes in this session, since $(ago 1250)."
+check "and one whose prompt is written with spaces around its colons" contains "minutes in this session, since $(ago 1220)."
+check "and one with a non-message row naming a user type before its prompt" contains "minutes in this session, since $(ago 1240)."
+check "and one whose prompt has no readable timestamp, from its first entry that has one" contains "minutes in this session, since $(ago 1100)."
 for quiet in short-job done-job finished-job halted-job again-job stale-job quoting-job meta-note-job spaced-job; do
   check "and not $quiet" eval '! contains "\"$quiet\""'
 done
@@ -238,7 +247,7 @@ check "a turn already told is not told again" \
 entry "$subagents/agent-along.jsonl" final 30
 entry "$subagents/agent-along.jsonl" user 900
 watch_once
-check "the same sub-agent's next long turn is told" eval '[ "$status" = 2 ] && contains "since $(ago 900)."'
+check "the same sub-agent's next long turn is told" eval '[ -s "$probe_dir/last" ] && [ "$status" = 2 ] && contains "since $(ago 900)."'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"

@@ -574,7 +574,7 @@ def current_run_start(path):
                     continue
                 if turn_ended(line):
                     return turn_entry(earliest) if earliest else None
-                if opens_turn(line):
+                if opens_turn(line) and turn_entry(line):
                     earliest = line
             if position == 0 and not tail:
                 break
@@ -616,9 +616,9 @@ def long_subagents(directory, limit, state, stage, now=None):
         name = str(meta.get("name") or meta.get("description") or bookmark)[:120]
         notice = (f'Sub-agent "{name}" has run {int(seconds // 60)} minutes in this session, since {started}. Let it'
                   " finish its current change, then send the rest of its work to a spawn.sh worker.")
+        if spent + len(notice.encode()) + 1 > NOTICE_BUDGET:
+            continue
         spent += len(notice.encode()) + 1
-        if spent > NOTICE_BUDGET:
-            break
         print(notice)
         if stage:
             (stage / bookmark).write_text(started + "\n")
