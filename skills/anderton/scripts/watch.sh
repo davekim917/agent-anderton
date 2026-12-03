@@ -202,7 +202,13 @@ EOF
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
   rebind() { # rebind <record>: as this session; true once this session's process holds it
     local p scope args
-    p=$(session_pid "$sid")
+    # The process this hook runs under, when Claude Code names it: a session id can name two processes.
+    if [ -n "${CLAUDE_PID:-}" ]; then
+      p=$CLAUDE_PID
+      [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || return 1
+    else
+      p=$(session_pid "$sid")
+    fi
     [ -n "$p" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
@@ -220,6 +226,8 @@ EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
   fi
+  # Another process sharing the holder's session id is not the holder: its Stop runs no watch for the role.
+  if [ -n "$record" ] && [ -n "${CLAUDE_PID:-}" ] && [ "$CLAUDE_PID" != "$pid" ]; then exit 0; fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then
     watch_claude_worker

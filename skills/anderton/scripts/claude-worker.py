@@ -613,7 +613,8 @@ def long_subagents(directory, limit, state, stage, now=None):
                 continue
         except (OSError, ValueError, TypeError, AttributeError):
             continue
-        name = str(meta.get("name") or meta.get("description") or bookmark)[:120]
+        # A sidecar's JSON can carry an unpaired surrogate, which UTF-8 cannot encode.
+        name = str(meta.get("name") or meta.get("description") or bookmark)[:120].encode("utf-8", "replace").decode("utf-8")
         notice = (f'Sub-agent "{name}" has run {int(seconds // 60)} minutes in this session, since {started}. Let it'
                   " finish its current change, then send the rest of its work to a spawn.sh worker.")
         if spent + len(notice.encode()) + 1 > NOTICE_BUDGET:

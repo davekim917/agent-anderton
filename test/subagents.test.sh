@@ -155,6 +155,8 @@ agent() { # agent <id> <meta JSON> <kind:ago>...
   for step; do entry "$subagents/agent-$id.jsonl" "${step%%:*}" "${step#*:}"; done
 }
 agent along '{"name":"long-job","description":"Long job"}' user:1200 tool:1100
+# A JSON escape for an unpaired surrogate (backslash, u, d800), which UTF-8 cannot encode.
+agent a0surrogate "$(printf '{"name":"\\%s-bad"}' ud800)" user:1200 tool:1100
 agent ashort '{"name":"short-job"}' user:120 tool:60
 agent adone '{"name":"done-job"}' user:1200 tool:1100 final:900
 agent afinished '{"name":"finished-job","finished":true}' user:1200 tool:1100
@@ -190,7 +192,7 @@ watch_once() { # watch_once [env...]: the holder's Stop hook, with the check due
   local w
   rm -f "$probe_dir/last"
   jq -nc --arg cwd "$repo" --arg t "$transcript" '{session_id: "lead-1", cwd: $cwd, transcript_path: $t, hook_event_name: "Stop"}' |
-    env "$@" ANDERTON_WATCH_TICK=0.2 "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+    env CLAUDE_PID="$p_lead" ANDERTON_WATCH_TICK=0.2 "$@" "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
   w=$!
   sleepers="$sleepers $w"
   for _ in $(seq 1 100); do
@@ -222,11 +224,17 @@ out=$(ANDERTON_PROBE_STAGE="$work/many-stage" "$scripts/claude-worker.py" long-s
 told=$(printf '%s\n' "$out" | grep -c '^Sub-agent ')
 check "one run tells only what fits the watch's 6,000-byte wake, and stages only those" \
   eval '[ "$(printf "%s\n" "$out" | wc -c)" -le 5000 ] && [ "$told" -gt 0 ] && [ "$told" -lt 40 ] && [ "$(ls "$work/many-stage" | wc -l | tr -d " ")" = "$told" ]'
+spawn; p_dup=$pid; session "$p_dup" lead-1 "$repo" lead
+watch_once CLAUDE_PID="$p_dup"
+check "another process sharing the holder's session id runs no watch for the role" \
+  eval '[ "$status" = 0 ] && [ -z "$out" ] && [ ! -e "$probe_dir/last" ]'
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_dup.json"
 watch_once ANDERTON_SUBAGENT_LIMIT=1800
 check "no sub-agent past a 30-minute limit: the check runs to its end, and the watch keeps running and says nothing" \
   eval '[ -s "$probe_dir/last" ] && ! ls -d "$probe_dir"/run.* >/dev/null 2>&1 && [ ! -e "$probe_dir/failures" ] && [ "$status" = running ] && [ -z "$out" ]'
 watch_once
 check "past the default 10 minutes, the watch wakes the holder" [ "$status" = 2 ]
+check "a sidecar name UTF-8 cannot encode is told with a replacement, and the scan goes on" contains '"?-bad" has run'
 check "naming the sub-agent and how long it has run" eval 'contains "Sub-agent \"long-job\" has run 2" && contains " minutes in this session, since $(ago 1200)."'
 check "telling it to let the sub-agent finish its change and send the rest to a spawn.sh worker" \
   contains "Let it finish its current change, then send the rest of its work to a spawn.sh worker."
