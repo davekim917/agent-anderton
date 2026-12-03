@@ -354,7 +354,9 @@ unhooked. So `spawn.sh` records what agy loads hooks, plugins and agents from as
 
 A sub-agent runs inside the Anderton's own session and hands back a summary. You can't open it or
 talk to it. A worker is an ordinary Claude Code session with its own context, in its own tab, so
-you can watch it, steer it, and leave it running for hours.
+you can watch it, steer it, and leave it running for hours. So an Anderton keeps sub-agents to quick
+one-shots: a hook refuses it a named background sub-agent, and its watch tells it about one still working
+after 10 minutes.
 
 **What does it cost?**
 
@@ -704,6 +706,10 @@ sub-agents included, it exits 2 and Claude Code's `asyncRewake` wakes the holder
 name, even when the holder is idle. The next `Stop` starts it again. The alert carries none of the
 blocked session's text. The hook can't answer a prompt: a background hook can't return a decision.
 While a woken holder is mid-turn no watch runs, so a block in that turn is reported when the turn ends.
+A Claude holder's watch also reads its own sub-agents' transcripts, beside the holder's, once a minute: a sub-agent
+still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes the holder once per turn, to let it
+finish its current change and send the rest to a `spawn.sh` worker. A transcript nothing has written to for an
+hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code marks finished.
 One watch runs per role. A second `Stop` from the same install leaves at once, but one from another
 install path, after a plugin update and `/reload-plugins`, replaces the running watch and its probe, so an
 update reaches a live role without a restart.
@@ -766,6 +772,14 @@ only once the send succeeds, so a failed or denied send can be retried. The repo
 to anyone but another Anderton, messages to anyone else, and sessions in other repositories that hold no role
 pass untouched, and the repository is the one the session started in. It only blocks: it prints no decision, so it can't approve a call, and it
 allows whenever it can't tell, a crash included.
+
+**`subagent-gate.sh`** is a hook on `Agent`. In a session that holds an Anderton role, the repository's or a
+project's (`claim.sh`'s claim, checked against the live process as every script checks it), it refuses a named
+sub-agent that runs in the background: a `name`, and `run_in_background` anything but `false`. The refusal points at
+`spawn.sh`. Unnamed one-shots, and `Explore`, `web-fetch` and `claude-code-guide` whatever their flags, start as
+before, and no other session is judged. It is a habit guard, not a boundary: an unnamed background sub-agent passes it
+(the watch's 10-minute check covers that one), and it allows whenever it can't tell the session is an Anderton, a
+crash included. Like `report-gate.sh` it only blocks and prints no decision.
 
 **`prompt.sh <name>`** reads a Claude Code permission prompt from the session's herdr tab or tmux pane.
 Approve or deny the request directly in that pane. A dialog taller than its screen has lost its top,

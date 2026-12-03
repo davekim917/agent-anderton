@@ -505,6 +505,95 @@ def inbound_since_report(worker, home, through):
                               final_replies_report, held, seen, role_sends(home, identity["id"])) or latest
     return unreviewed(held, through, latest)
 
+def turn_ended(line):
+    """True when a transcript line ends its turn: a final reply rather than a tool call, or an interruption."""
+    interrupted = b"[Request interrupted" in line
+    if not interrupted and b'"stop_reason":"end_turn"' not in line and b'"stop_reason":"stop_sequence"' not in line:
+        return False
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    message = entry.get("message") or {}
+    content = message.get("content")
+    if interrupted:
+        text = content if isinstance(content, str) else " ".join(
+            block.get("text", "") for block in content or [] if isinstance(block, dict) and block.get("type") == "text")
+        return entry.get("type") == "user" and text.lstrip().startswith("[Request interrupted")
+    return (entry.get("type") == "assistant" and message.get("stop_reason") in ("end_turn", "stop_sequence")
+            and not (isinstance(content, list) and any(block.get("type") == "tool_use" for block in content)))
+
+
+def current_run_start(path):
+    """When the turn a sub-agent transcript is in now started, or None when its last turn has ended. Read from the end
+    and only as far back as the last turn's end, so a long transcript costs a long current turn at most."""
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        end = handle.tell()
+        position, tail, after = end, b"", []
+        while True:
+            if position == 0:
+                lines, tail = tail.split(b"\n"), b""
+            else:
+                step = min(position, 1 << 20)
+                position -= step
+                handle.seek(position)
+                lines = (handle.read(step) + tail).split(b"\n")
+                tail = lines.pop(0)
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                if turn_ended(line):
+                    return run_start(after)
+                after.append(line)
+                del after[:-64]
+            if position == 0 and not tail:
+                return run_start(after) if after else None
+
+
+def run_start(after):
+    """The first conversation entry after a turn's end, from the lines read after it, latest first."""
+    for line in reversed(after):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("type") in ("user", "assistant") and entry.get("timestamp"):
+            return entry["timestamp"]
+    return None
+
+
+def long_subagents(directory, limit, state, stage, now=None):
+    """Prints each sub-agent of a session that has been in one turn for limit seconds or more, once per turn: a turn
+    told is bookmarked in state, and staged for it when it is new. A transcript left unwritten for an hour is read as
+    a sub-agent that ended without a final entry (a crash, or a session that exited), not one at work."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    for path in sorted(Path(directory).glob("agent-*.jsonl")):
+        if now.timestamp() - path.stat().st_mtime > 3600:
+            continue
+        try:
+            meta = json.loads(path.with_suffix(".meta.json").read_text())
+        except (OSError, ValueError):
+            meta = {}
+        if meta.get("finished") is True:
+            continue
+        started = current_run_start(path)
+        if not started:
+            continue
+        minutes = int((now - instant(started)).total_seconds() // 60)
+        if minutes * 60 < limit:
+            continue
+        bookmark = path.stem
+        told = state / bookmark if state else None
+        if told and told.is_file() and told.read_text().strip() == started:
+            continue
+        name = meta.get("name") or meta.get("description") or bookmark
+        print(f'Sub-agent "{name}" has run {minutes} minutes in this session, since {started}. Let it finish its current'
+              " change, then send the rest of its work to a spawn.sh worker.")
+        if stage:
+            (stage / bookmark).write_text(started + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -530,6 +619,9 @@ def main():
     inbound.add_argument("--reviewed-through")
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
+    long = commands.add_parser("long-subagents")
+    long.add_argument("directory", type=Path)
+    long.add_argument("limit", type=int)
     kind = commands.add_parser("report-kind")
     kind.add_argument("kinds", nargs="?", default="|".join(REPORT_KINDS))
     args = parser.parse_args()
@@ -544,6 +636,10 @@ def main():
             return 0
         # 4: a kind with nothing after it, which is no report.
         return 4 if re.match(rf"({'|'.join(kinds)}):", text) else 3
+    if args.command == "long-subagents":
+        state, stage = (os.environ.get(name) for name in ("ANDERTON_PROBE_STATE", "ANDERTON_PROBE_STAGE"))
+        long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)
+        return 0
     if args.command == "reviewed-time":
         reviewed_instant(args.value)
         return 0

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The plugin's PreToolUse hook on Agent. In a session that holds an Anderton role, the repository's or a project's, it
+# refuses a named sub-agent that runs in the background (a name, and run_in_background anything but false): the shape
+# a long job takes when it hides inside the Anderton instead of running in a worker's tab the user can watch. Unnamed
+# one-shots and the read-only built-in roles pass whatever their flags. Any other session is never judged.
+# A habit guard, not a boundary: it fails open. When the session cannot be identified as an Anderton, on input it
+# cannot read, or on any failure, it exits 0 and prints nothing. It blocks (exit 2, the reason on stderr) and never
+# prints a decision, so it cannot approve anything. The body runs in a subshell that reports a block as 10, so a
+# crash, which bash may report as 2, is read as allow.
+
+input=$(cat)
+
+main() {
+  local fields sid cwd claim
+  # The shape is judged before anything is read about the session, so most calls cost one jq.
+  fields=$(printf '%s' "$input" | jq -r '
+    (.tool_input // {}) as $t
+    | select(($t.name | type) == "string" and ($t.name | test("\\S")) and $t.run_in_background != false
+        and (["Explore", "web-fetch", "claude-code-guide"] | index($t.subagent_type) | not))
+    | [.session_id // "", .cwd // ""] | @tsv' 2>/dev/null) || exit 0
+  [ -n "$fields" ] || exit 0
+  IFS=$'\t' read -r sid cwd <<EOF
+$fields
+EOF
+
+  # shellcheck source=SCRIPTDIR/session-lib.sh
+  . "$(dirname "$0")/session-lib.sh" || exit 0
+  [ "$(invoking_provider)" = claude ] || exit 0
+  # Claude Code gives a hook the session's id in its environment; the payload's stands in where it does not.
+  case $sid in '' | */* | .*) ;; *) [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || export CLAUDE_CODE_SESSION_ID=$sid ;; esac
+  [ -z "$cwd" ] || cd "$cwd" 2>/dev/null || exit 0
+  claim=$(caller_claim "$(invoking_root)")
+  [ -n "$claim" ] || exit 0
+  {
+    echo "Not started: this session is an Anderton, and a named sub-agent in the background runs inside it, where the"
+    echo "user cannot watch or steer it. Work that owns a PR, builds, fixes or iterates goes to a worker in its own tab:"
+    echo "  $anderton_scripts/spawn.sh --effort <level> <name> <brief-file>"
+    echo "In an Anderton this overrides any plugin's advice to keep a retained sub-agent as a task's owner: that owner is"
+    echo "a spawn.sh worker. Quick one-shot helpers stay allowed: start one without a name, and it returns its result."
+  } >&2
+  exit 10
+}
+
+(main)
+[ $? -eq 10 ] && exit 2
+exit 0

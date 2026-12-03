@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # check runs its eval strings later, so they must not expand here
+# An Anderton's sub-agents: subagent-gate.sh refuses a named one in the background, and the watch tells the holder once
+# about one still in a turn past the limit. Against a throwaway Claude Code home.
+# Runs under macOS's bash 3.2 as well as Linux: bash test/subagents.test.sh
+set -euo pipefail
+
+scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
+work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-subagents.XXXXXX")
+work=$(cd "$work" && pwd -P)
+sleepers=""
+cleanup() {
+  for p in $sleepers; do kill "$p" 2>/dev/null || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+export CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff"
+unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH TMUX \
+  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED ANDERTON_EVENT_COMMAND ANDERTON_SUBAGENT_LIMIT
+export ANDERTON_CODEX_ACCOUNTS="$work/no-codex-accounts"
+# No test reaches this machine's real sessions: `claude agents` lists none.
+mkdir -p "$work/bin" "$CLAUDE_CONFIG_DIR/sessions"
+printf '#!/bin/sh\n[ "$1" = agents ] && echo "[]"\nexit 0\n' > "$work/bin/claude"
+chmod +x "$work/bin/claude"
+export PATH="$work/bin:$PATH"
+
+failures=0
+check() { # check <description> <command...>
+  local what=$1
+  shift
+  if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failures=$((failures + 1)); fi
+}
+contains() { grep -qF -- "$1" <<EOF
+$out
+EOF
+}
+spawn() {
+  sleep 3600 >/dev/null 2>&1 &
+  pid=$!
+  sleepers="$sleepers $pid"
+}
+session() { # session <pid> <id> <cwd> <name>
+  printf '{"pid":%s,"startedAt":%s000,"sessionId":"%s","cwd":"%s","name":"%s","kind":"interactive"}\n' \
+    "$1" "$(date +%s)" "$2" "$3" "$4" > "$CLAUDE_CONFIG_DIR/sessions/$1.json"
+}
+ago() { # ago <seconds> [format]: that long ago, in UTC
+  local at=$(($(date +%s) - $1)) format=${2:-%Y-%m-%dT%H:%M:%S.000Z}
+  date -u -r "$at" "+$format" 2>/dev/null || date -u -d "@$at" "+$format"
+}
+
+repo="$work/repo"
+git init -q "$repo"
+spawn; p_lead=$pid; session "$p_lead" lead-1 "$repo" lead
+spawn; p_other=$pid; session "$p_other" other-1 "$repo" other
+
+# --- subagent-gate.sh -------------------------------------------------------------------------------------------------
+gate() { # gate <pid|-> <session id> <tool_input JSON>: sets $out and $status. "-" leaves the session's env unset.
+  local payload
+  payload=$(jq -nc --arg sid "$2" --arg cwd "$repo" --argjson input "$3" \
+    '{session_id: $sid, cwd: $cwd, hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "toolu_t", tool_input: $input}')
+  set +e
+  if [ "$1" = - ]; then
+    out=$(printf '%s' "$payload" | "$scripts/subagent-gate.sh" 2>&1)
+  else
+    out=$(printf '%s' "$payload" | env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$scripts/subagent-gate.sh" 2>&1)
+  fi
+  status=$?
+  set -e
+}
+retained='{"name":"fix-ci","subagent_type":"general-purpose","description":"d","prompt":"p"}'
+
+gate "$p_lead" lead-1 "$retained"
+check "before any claim, a named background sub-agent starts" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+(cd "$repo" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" >/dev/null)
+gate "$p_lead" lead-1 "$retained"
+check "once the session holds the role, the same call is refused" [ "$status" -eq 2 ]
+check "naming spawn.sh by its path" contains "$scripts/spawn.sh --effort <level> <name> <brief-file>"
+check "saying quick one-shot helpers stay allowed" contains "Quick one-shot helpers stay allowed"
+check "and that it overrides a plugin's advice to keep a retained sub-agent" contains "overrides any plugin's advice"
+gate "$p_lead" lead-1 '{"name":"fix-ci","subagent_type":"general-purpose","prompt":"p","run_in_background":true}'
+check "named and explicitly in the background: refused" [ "$status" -eq 2 ]
+gate - lead-1 "$retained"
+check "identified from the payload's session id when the hook's environment has none" [ "$status" -eq 2 ]
+gate "$p_lead" lead-1 '{"name":"fix-ci","subagent_type":"general-purpose","prompt":"p","run_in_background":false}'
+check "named in the foreground: allowed" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+for input in '{"subagent_type":"general-purpose","prompt":"p","run_in_background":true}' \
+  '{"name":"  ","subagent_type":"general-purpose","prompt":"p"}'; do
+  gate "$p_lead" lead-1 "$input"
+  check "unnamed one-shot $input: allowed" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+done
+for role in Explore web-fetch claude-code-guide; do
+  gate "$p_lead" lead-1 "{\"name\":\"look\",\"subagent_type\":\"$role\",\"prompt\":\"p\",\"run_in_background\":true}"
+  check "named background $role: allowed" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+done
+gate "$p_other" other-1 "$retained"
+check "another session in the Anderton's repository is untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+spawn; p_proj=$pid; session "$p_proj" proj-1 "$repo" proj
+(cd "$repo" && env CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID=proj-1 "$scripts/claim.sh" --project tabs >/dev/null)
+gate "$p_proj" proj-1 "$retained"
+check "a project's Anderton is refused too" [ "$status" -eq 2 ]
+set +e
+out=$(printf 'not json' | env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/subagent-gate.sh" 2>&1)
+status=$?
+set -e
+check "input it cannot read is allowed, silently" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+mkdir -p "$work/broken"
+cp "$scripts/subagent-gate.sh" "$work/broken/"
+printf 'exit 2\n' > "$work/broken/session-lib.sh"
+set +e
+out=$(jq -nc --arg cwd "$repo" --argjson input "$retained" '{session_id: "lead-1", cwd: $cwd, tool_input: $input}' |
+  env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$work/broken/subagent-gate.sh" 2>&1)
+status=$?
+set -e
+check "a library that dies with status 2 allows the call" [ "$status" -eq 0 ]
+
+# --- the watch: a sub-agent still in one turn past the limit ----------------------------------------------------------
+transcript="$CLAUDE_CONFIG_DIR/projects/p/lead-1.jsonl"
+subagents="${transcript%.jsonl}/subagents"
+mkdir -p "$subagents"
+: > "$transcript"
+entry() { # entry <file> <user|assistant|tool|interrupt|final> <seconds ago>: appends one transcript line
+  local at
+  at=$(ago "$3")
+  case $2 in
+    user) jq -nc --arg at "$at" '{type: "user", timestamp: $at, message: {role: "user", content: "Do the task."}}' ;;
+    tool) jq -nc --arg at "$at" '{type: "assistant", timestamp: $at, message: {stop_reason: "tool_use",
+      content: [{type: "tool_use", id: "t", name: "Bash", input: {command: "make"}}]}}' ;;
+    interrupt) jq -nc --arg at "$at" '{type: "user", timestamp: $at,
+      message: {role: "user", content: [{type: "text", text: "[Request interrupted by user]"}]}}' ;;
+    final) jq -nc --arg at "$at" '{type: "assistant", timestamp: $at, message: {stop_reason: "end_turn",
+      content: [{type: "text", text: "Done."}]}}' ;;
+  esac >> "$1"
+}
+agent() { # agent <id> <meta JSON> <kind:ago>...
+  local id=$1 meta=$2 step
+  shift 2
+  printf '%s\n' "$meta" > "$subagents/agent-$id.meta.json"
+  for step; do entry "$subagents/agent-$id.jsonl" "${step%%:*}" "${step#*:}"; done
+}
+agent along '{"name":"long-job","description":"Long job"}' user:1200 tool:1100
+agent ashort '{"name":"short-job"}' user:120 tool:60
+agent adone '{"name":"done-job"}' user:1200 tool:1100 final:900
+agent afinished '{"name":"finished-job","finished":true}' user:1200 tool:1100
+agent ahalted '{"name":"halted-job"}' user:1200 tool:1100 interrupt:900
+agent aagain '{"name":"again-job"}' user:3600 final:3000 user:180 tool:120
+agent astale '{"name":"stale-job"}' user:9000 tool:8000
+touch -t "$(ago 7200 %Y%m%d%H%M)" "$subagents/agent-astale.jsonl" 2>/dev/null ||
+  touch -d "@$(($(date +%s) - 7200))" "$subagents/agent-astale.jsonl"
+# A current turn longer than one read chunk, after an earlier turn that ended an hour ago.
+agent abig '{"description":"Big job"}' user:4000 final:3600 user:1500
+big_start=$(ago 1500)
+pad=$(head -c 2000 /dev/zero | tr '\0' x)
+jq -nc --arg at "$(ago 1400)" --arg pad "$pad" '{type: "assistant", timestamp: $at,
+  message: {stop_reason: "tool_use", content: [{type: "text", text: $pad}, {type: "tool_use", id: "t", name: "Bash", input: {}}]}}' > "$work/line"
+for _ in $(seq 1 700); do cat "$work/line"; done >> "$subagents/agent-abig.jsonl"
+
+probe_dir="$CLAUDE_CONFIG_DIR/anderton/$(printf '%s' "$repo" | git hash-object --stdin).subagent-probe"
+watch_once() { # watch_once [env...]: the holder's Stop hook, with the check due, for at most 10 seconds; sets $out and $status
+  local w
+  rm -f "$probe_dir/last"
+  jq -nc --arg cwd "$repo" --arg t "$transcript" '{session_id: "lead-1", cwd: $cwd, transcript_path: $t, hook_event_name: "Stop"}' |
+    env "$@" ANDERTON_WATCH_TICK=0.2 "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+  w=$!
+  sleepers="$sleepers $w"
+  for _ in $(seq 1 100); do
+    kill -0 "$w" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$w" 2>/dev/null; then
+    kill "$w" 2>/dev/null || true
+    wait "$w" 2>/dev/null || true
+    status=running
+  else
+    set +e; wait "$w"; status=$?; set -e
+  fi
+  out=$(cat "$work/watch.out")
+}
+watch_once ANDERTON_SUBAGENT_LIMIT=1800
+check "no sub-agent past a 30-minute limit: the check runs, and the watch keeps running and says nothing" \
+  eval '[ -s "$probe_dir/last" ] && [ "$status" = running ] && [ -z "$out" ]'
+watch_once
+check "past the default 10 minutes, the watch wakes the holder" [ "$status" = 2 ]
+check "naming the sub-agent and how long it has run" contains 'Sub-agent "long-job" has run 20 minutes'
+check "telling it to let the sub-agent finish its change and send the rest to a spawn.sh worker" \
+  contains "Let it finish its current change, then send the rest of its work to a spawn.sh worker."
+check "timing a turn longer than one read chunk from that turn's start" contains "Sub-agent \"Big job\" has run 25 minutes in this session, since $big_start."
+for quiet in short-job done-job finished-job halted-job again-job stale-job; do
+  check "and not $quiet" eval '! contains "\"$quiet\""'
+done
+watch_once
+check "a turn already told is not told again" eval '[ "$status" = running ] && [ -z "$out" ]'
+entry "$subagents/agent-along.jsonl" final 30
+entry "$subagents/agent-along.jsonl" user 900
+watch_once
+check "the same sub-agent's next long turn is told" eval '[ "$status" = 2 ] && contains "Sub-agent \"long-job\" has run 15 minutes"'
+
+if [ "$failures" -gt 0 ]; then
+  echo "$failures check(s) failed"
+  exit 1
+fi
+echo "subagents: ok"

@@ -325,6 +325,16 @@ if [ "$runtime" = claude ]; then export CLAUDE_PID="$pid"; fi
 scripts=$(cd "$(dirname "$0")" && pwd)
 printf -v codex_probe '%q sweep' "$scripts/codex-workers.sh"
 printf -v worker_probe '%q sweep' "$scripts/worker.sh"
+# A sub-agent of a Claude holder still in one turn after this many seconds is told to the holder, once per turn: work that
+# long belongs in a spawn.sh worker's tab. It is read from the sub-agent transcripts beside the holder's own.
+subagent_limit=${ANDERTON_SUBAGENT_LIMIT:-600}
+subagent_dir="" subagent_probe=""
+if [ "$runtime" = claude ]; then
+  case $claude_transcript in "$home"/projects/*/"$sid.jsonl") subagent_dir=${claude_transcript%.jsonl}/subagents ;; esac
+fi
+if [ -n "$subagent_dir" ]; then
+  printf -v subagent_probe '%q long-subagents %q %q' "$scripts/claude-worker.py" "$subagent_dir" "$subagent_limit"
+fi
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
 probe_fail_at=${ANDERTON_PROBE_FAILURES:-3}
@@ -681,9 +691,12 @@ while still_holds_role; do
   if [ "$(probe_last "$holders/$key.probe")" -lt "$(probe_last "$holders/$key.codex-probe")" ]; then
     sources=(custom codex)
   fi
+  if [ -n "$subagent_probe" ] && [ -d "$subagent_dir" ]; then sources=(subagents "${sources[@]}"); fi
   [ -z "$new$peer" ] || sources=()
   for source in ${sources[@]+"${sources[@]}"}; do
-    if [ "$source" = codex ]; then
+    if [ "$source" = subagents ]; then
+      probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
+    elif [ "$source" = codex ]; then
       every=${tick%%.*} probe_dir="$holders/$key.codex-probe"
     else
       probe=$(jq -r '.probe.command // empty' "$record" 2>/dev/null)

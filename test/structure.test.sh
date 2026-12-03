@@ -44,7 +44,7 @@ grep -qx '  allow_implicit_invocation: false' "$root/skills/anderton/agents/open
 hooks="$root/hooks/hooks.json"
 [ "$(jq -c '.hooks | keys' "$hooks")" = '["PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
   fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse and PostToolUse"
-[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 5 ] || fail "hooks.json must have five handlers"
+[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 6 ] || fail "hooks.json must have six handlers"
 # What a UserPromptSubmit hook prints joins the prompt, so it runs only the turn-start branch, which prints nothing.
 jq -e '.hooks.UserPromptSubmit | length == 1 and (.[0].hooks[0] | .type == "command" and (.asyncRewake | not)
   and (.command | endswith("/skills/anderton/scripts/watch.sh\" --turn-start")))' "$hooks" >/dev/null ||
@@ -52,14 +52,19 @@ jq -e '.hooks.UserPromptSubmit | length == 1 and (.[0].hooks[0] | .type == "comm
 jq -e '.hooks.SessionStart[0] | .matcher == "startup" and
   (.hooks[0].command | endswith("/skills/anderton/scripts/watch.sh\" --claude-start"))' "$hooks" >/dev/null ||
   fail "the startup hook must register the Claude launch"
-for event in PreToolUse PostToolUse; do
-  jq -e --arg e "$event" '.hooks[$e] | length == 1 and .[0].matcher == "SendMessage"
-    and (.[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))' "$hooks" >/dev/null ||
-    fail "the $event hook must run report-gate.sh on SendMessage only"
+jq -e '.hooks.PostToolUse | length == 1 and .[0].matcher == "SendMessage"
+  and (.[0].hooks | length == 1) and (.[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))' "$hooks" >/dev/null ||
+  fail "the PostToolUse hook must run report-gate.sh on SendMessage only"
+# PreToolUse: report-gate.sh on SendMessage and subagent-gate.sh on Agent, each alone on its tool.
+jq -e '.hooks.PreToolUse | length == 2 and (map(.matcher) | sort) == ["Agent", "SendMessage"] and all(.hooks | length == 1)
+  and (map(select(.matcher == "SendMessage"))[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))
+  and (map(select(.matcher == "Agent"))[0].hooks[0].command | endswith("/skills/anderton/scripts/subagent-gate.sh\""))' \
+  "$hooks" >/dev/null || fail "PreToolUse must run report-gate.sh on SendMessage and subagent-gate.sh on Agent only"
+# A PreToolUse hook that printed a decision could allow a call; each gate's only verdict is exit 2.
+for gate in report-gate.sh subagent-gate.sh; do
+  ! grep -q 'permissionDecision\|"decision"\|"allow"' "$root/skills/anderton/scripts/$gate" ||
+    fail "$gate must not print a hook decision"
 done
-# A PreToolUse hook that printed a decision could allow a call; the gate's only verdict is exit 2.
-! grep -q 'permissionDecision\|"decision"\|"allow"' "$root/skills/anderton/scripts/report-gate.sh" ||
-  fail "report-gate.sh must not print a hook decision"
 jq -e '.hooks.Stop[0].hooks[0] | .type == "command" and .asyncRewake == true and (.command | endswith("/skills/anderton/scripts/watch.sh\""))' "$hooks" >/dev/null ||
   fail "the Stop hook must run watch.sh in the background with asyncRewake"
 # Claude Code enforces timeout on asyncRewake, and its default of 600 seconds would end an idle holder's watch.
@@ -71,7 +76,7 @@ awk 'NR == 1 { if ($0 != "---") exit; next }
   END { exit (closed && found) ? 0 : 1 }' "$root/skills/anderton/SKILL.md" ||
   fail "SKILL.md frontmatter must set disable-model-invocation: true"
 
-for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh report-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh agy-hooks.sh agy-anderton.sh; do
+for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh report-gate.sh subagent-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh agy-hooks.sh agy-anderton.sh; do
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"
