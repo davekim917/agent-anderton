@@ -179,6 +179,8 @@ elif [ "${1:-}" = --agy ]; then
   reg=""
 else
   input=$(cat)
+  # The Claude Code process this Stop hook runs under, before the watch sets CLAUDE_PID to the holder's.
+  hook_pid=${CLAUDE_PID:-}
   sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null) || exit 0
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || exit 0
   claude_transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
@@ -202,13 +204,7 @@ EOF
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
   rebind() { # rebind <record>: as this session; true once this session's process holds it
     local p scope args
-    # The process this hook runs under, when Claude Code names it: a session id can name two processes.
-    if [ -n "${CLAUDE_PID:-}" ]; then
-      p=$CLAUDE_PID
-      [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || return 1
-    else
-      p=$(session_pid "$sid")
-    fi
+    p=$(session_pid "$sid")
     [ -n "$p" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
@@ -226,8 +222,6 @@ EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
   fi
-  # Another process sharing the holder's session id is not the holder: its Stop runs no watch for the role.
-  if [ -n "$record" ] && [ -n "${CLAUDE_PID:-}" ] && [ "$CLAUDE_PID" != "$pid" ]; then exit 0; fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then
     watch_claude_worker
@@ -337,7 +331,8 @@ printf -v worker_probe '%q sweep' "$scripts/worker.sh"
 # long belongs in a spawn.sh worker's tab. It is read from the sub-agent transcripts beside the holder's own.
 subagent_limit=${ANDERTON_SUBAGENT_LIMIT:-600}
 subagent_dir="" subagent_probe=""
-if [ "$runtime" = claude ]; then
+# Only from the holder's own process: a session id can name two, and the transcript beside the payload is the caller's.
+if [ "$runtime" = claude ] && [ -n "${hook_pid:-}" ] && [ "$hook_pid" = "$pid" ]; then
   case $claude_transcript in "$home"/projects/*/"$sid.jsonl") subagent_dir=${claude_transcript%.jsonl}/subagents ;; esac
 fi
 if [ -n "$subagent_dir" ]; then

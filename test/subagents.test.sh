@@ -226,8 +226,11 @@ check "one run tells only what fits the watch's 6,000-byte wake, and stages only
   eval '[ "$(printf "%s\n" "$out" | wc -c)" -le 5000 ] && [ "$told" -gt 0 ] && [ "$told" -lt 40 ] && [ "$(ls "$work/many-stage" | wc -l | tr -d " ")" = "$told" ]'
 spawn; p_dup=$pid; session "$p_dup" lead-1 "$repo" lead
 watch_once CLAUDE_PID="$p_dup"
-check "another process sharing the holder's session id runs no watch for the role" \
-  eval '[ "$status" = 0 ] && [ -z "$out" ] && [ ! -e "$probe_dir/last" ]'
+check "another process sharing the holder's session id does not read the sub-agents" \
+  eval '[ "$status" = running ] && [ -z "$out" ] && [ ! -e "$probe_dir/last" ]'
+watch_once CLAUDE_PID=
+check "nor does a Stop hook whose environment names no process" \
+  eval '[ "$status" = running ] && [ -z "$out" ] && [ ! -e "$probe_dir/last" ]'
 rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_dup.json"
 watch_once ANDERTON_SUBAGENT_LIMIT=1800
 check "no sub-agent past a 30-minute limit: the check runs to its end, and the watch keeps running and says nothing" \
