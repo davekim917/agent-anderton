@@ -84,8 +84,13 @@ if [ "$(record_provider "$record")" = agy ]; then
         echo "agy worker '$name' is not running in its pane $pane, so the direction was not sent.${agy_why:+ $agy_why}" >&2
         exit 1
       fi
-      if ! out=$(HERDR_SOCKET_PATH="$socket" herdr agent prompt "$pane" "$3" 2>&1); then
-        echo "herdr did not take the direction for agy worker '$name': $out" >&2
+      status=0
+      agy_type "$socket" "$pane" "$3" || status=$?
+      if [ "$status" = 3 ]; then
+        echo "agy worker '$name''s input box in pane $pane is not empty, or could not be read: someone may be typing there, so the direction was not sent. Send it again later." >&2
+        exit 1
+      elif [ "$status" != 0 ]; then
+        echo "herdr did not take the direction for agy worker '$name'." >&2
         exit 1
       fi
       echo "Sent the direction to agy worker '$name' in pane $pane."

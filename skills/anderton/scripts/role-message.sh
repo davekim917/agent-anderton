@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Queues a message for another live Anderton on this host, of any provider, in any repository: by its name or scope
 # (--to), by scope (--project), or the repository Anderton of --root or of the caller's own repository. The recipient's
-# watch delivers it, oldest first, from the role's mailbox (mailbox_dir): into a Codex thread's queue, an agy pane, or a
-# Claude session's Stop hook. A message is addressed to the role, so a successor holder receives what its predecessor
+# watch delivers it, oldest first, from the role's mailbox (mailbox_dir): into a Codex thread's queue, an agy Anderton's
+# inbox listener, or a Claude session's Stop hook. A message is addressed to the role, so a successor holder receives what its predecessor
 # had not yet been given.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh

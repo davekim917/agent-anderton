@@ -109,6 +109,10 @@ case "$1 $2" in
   "agent send-keys")
     echo "$3 $4" >> "$FAKE_LOG.keys"
     ;;
+  "pane read")
+    # agy's screen in pane $3: $FAKE_LOG.pane-screen.<pane>, else its input box empty.
+    cat "$FAKE_LOG.pane-screen.$3" 2>/dev/null || printf '%s\n' "  Example reply." "──────────" ">" "──────────" "? for shortcuts"
+    ;;
   "pane get")
     # A pane in $FAKE_LOG.herdr-panes ("<server socket> <pane id> <title>"), or pane_not_found, as it is from read
     # number $FAKE_HERDR_PANE_GONE_AT on.
