@@ -33,6 +33,7 @@ config="$home/.gemini/config"
 file="$config/hooks.json"
 mkdir -p "$config"
 key=agent-anderton-agy-guard
+inbox=agent-anderton-agy-inbox
 
 hooks() { # hooks <args...>: agy-hooks.sh as the worker user; sets $out and $status
   set +e
@@ -60,8 +61,10 @@ hooks register --guard "$guard"
 check "register refuses before agy has set up its configuration" eval '[ "$status" -eq 1 ] && contains "run agy once and sign in"'
 : > "$config/.migrated"
 hooks register --guard "$guard"
-check "register writes the guard's entry alone" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\"]" ]'
+check "register writes the guard's entry and the Anderton inbox's alone" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\"]" ]'
 check "with agy's hook timeout" [ "$(jq -r --arg k "$key" '.[$k].PreToolUse[0].hooks[0].timeout' "$file")" = 3660 ]
+check "the inbox's entry a Stop hook running this checkout's watch.sh in place" \
+  [ "$(jq -c --arg k "$inbox" '.[$k]' "$file")" = "{\"Stop\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\",\"timeout\":10}]}" ]
 check "and leaves the file read-only" [ "$(perms)" = "-r--r--r--" ]
 hooks check
 check "check accepts it" eval '[ "$status" -eq 0 ] && contains "$guard/plugins/workflow-agents/hooks/agy-guard.sh"'
@@ -80,7 +83,7 @@ check "and split on spaces" [ "$(PATH=/usr/bin:/bin "${words[@]}")" = "$want" ]
 # herdr's integration installed after the lock: its install fails, then succeeds once the file is writable, and register
 # locks the file again with herdr's entry kept.
 set +e; herdr_out=$(herdr_install); herdr_status=$?; set -e
-check "herdr's install cannot write the read-only registration" eval '[ "$herdr_status" -ne 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\"]" ]'
+check "herdr's install cannot write the read-only registration" eval '[ "$herdr_status" -ne 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\"]" ]'
 hooks register --guard "$guard"
 check "register says how to add herdr's entry it finds missing" eval '[ "$status" -eq 0 ] && contains "chmod u+w $file, then herdr integration install antigravity-cli"'
 chmod u+w "$file"
@@ -90,7 +93,7 @@ hooks check
 check "check refuses a writable registration" eval '[ "$status" -eq 1 ] && contains "is writable"'
 hooks register --guard "$guard"
 check "register keeps herdr's entry next to the guard's" eval '[ "$status" -eq 0 ] && [ "$(jq -c .herdr "$file")" = "$herdr_entry" ] &&
-  [ "$(jq -c "keys" "$file")" = "[\"$key\",\"herdr\"]" ]'
+  [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
 check "and locks the file again" [ "$(perms)" = "-r--r--r--" ]
 hooks check
 check "check accepts the guard's entry with herdr's" [ "$status" -eq 0 ]
@@ -109,7 +112,27 @@ jq -c '. + {example: {PreToolUse: []}}' "$file" > "$file.tmp" && mv -f "$file.tm
 hooks register --guard "$guard"
 check "register refuses a registration holding other hooks" eval '[ "$status" -eq 1 ] && contains "holds other hooks (example)"'
 hooks register --guard "$guard" --replace
-check "and drops them with --replace" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"herdr\"]" ]'
+check "and drops them with --replace" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+# A registration from before the inbox's Stop hook is still the guard's; one whose inbox entry register did not write
+# is not.
+rewrite() { # rewrite <jq filter>: hooks.json rewritten, read-only again
+  chmod u+w "$file"
+  jq -c --arg k "$inbox" "$1" "$file" > "$file.tmp" && mv -f "$file.tmp" "$file"
+  chmod 0444 "$file"
+}
+rewrite 'del(.[$k])'
+hooks check
+check "check accepts a registration from before the inbox's Stop hook" [ "$status" -eq 0 ]
+rewrite '. + {($k): {Stop: [{type: "command", command: "/bin/bash /example/watch.sh --agy-stop --example", timeout: 10}]}}'
+hooks check
+check "and refuses an inbox entry register did not write" eval '[ "$status" -eq 1 ] && contains "$inbox entry other than"'
+mkdir -p "$work/older/scripts"
+printf '#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n' > "$work/older/scripts/watch.sh"
+rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $work/older/scripts/watch.sh --agy-stop\", timeout: 10}]}}"
+hooks check
+check "and one whose watch.sh does not answer as agy's Stop hook, as an older checkout's does not" eval '[ "$status" -eq 1 ] &&
+  contains "does not answer as agy'"'"'s Stop hook"'
+hooks register --guard "$guard"
 cp -R "$guard" "$work/a guard"
 hooks register --guard "$work/a guard"
 check "register refuses a guard path agy would split" eval '[ "$status" -eq 1 ] && contains "may hold only"'

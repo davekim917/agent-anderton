@@ -304,10 +304,37 @@ if [ "$provider" = codex ]; then
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"
+  # A watch from before the inbox listener types into this pane: it ends before this claim returns, with every process
+  # it started (claim.sh starts each watch in a session of its own, so its process group is the watch and its
+  # children), not when the new watch gets to it.
+  old_watch=""
+  { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
+  case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
+  if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ]; then
+    case $(ps -ww -o command= -p "$old_watch" 2>/dev/null) in
+      *watch.sh*--agy*)
+        if kill -0 -- "-$old_watch" 2>/dev/null; then old_group=-$old_watch; else old_group=$old_watch; fi
+        kill -TERM -- "$old_group" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+          kill -0 -- "$old_group" 2>/dev/null || break
+          sleep 0.1
+        done
+        if kill -0 -- "$old_group" 2>/dev/null; then kill -KILL -- "$old_group" 2>/dev/null || true; fi
+        for _ in $(seq 1 20); do
+          kill -0 -- "$old_group" 2>/dev/null || break
+          sleep 0.1
+        done
+        ;;
+    esac
+  fi
   # agy ends a tool's processes when its command returns, so the watch runs in a session of its own.
   python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$anderton_scripts/watch.sh" --agy "$state"
   echo "$role claimed by agy session $sid ($name, herdr pane $agy_pane)."
+  echo "Start the role's inbox listener now: $(agy_listener_start "$state"). It ends with the watch's next message, which agy then hands you, and its output says how to start it again. Nothing is typed into this pane: while no listener runs, messages wait, and agy's Stop hook says to start one at the end of your next turn."
+  if ! jq -e 'has("agent-anderton-agy-inbox")' "$agy_home/.gemini/config/hooks.json" >/dev/null 2>&1; then
+    echo "agy's Stop hook for the Anderton inbox is not registered, so no turn's end restarts a listener that stopped. Register it: $anderton_scripts/agy-hooks.sh register --guard <bootstrap checkout>, then restart agy."
+  fi
   if [ -n "${agy_prompts:-}" ] && [ -z "$rebind" ]; then
     echo "This agy was started without --dangerously-skip-permissions, so it stops for your approval on commands it does not auto-approve, and workers' reports and its watch's messages wait behind those prompts. To run as agy workers do, with the guard as the gate, $agy_relaunch."
   fi

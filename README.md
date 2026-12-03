@@ -226,11 +226,37 @@ cannot list its workers: run `claim.sh` again, which replaces it, and `waiting.s
 starts agy without prompts on a prompt that points it at `SKILL.md`, and leaves the identity to agy's process as
 above.
 
-agy has no Stop hook, so `claim.sh` starts the role's watch in the background. The watch runs as long as the role and
-tells the Anderton what Claude's watch would: blocked sessions, probe news, peer messages and worker reports, the same
-ways a Codex Anderton hears them. It types each message into the Anderton's pane once agy there is idle. The claim also
-records what agy loads hooks, plugins and agents from for the repository, and the watch tells the Anderton once when any
-of it changes.
+agy's hooks run synchronously at a turn's end and cannot wake an idle conversation, so `claim.sh` starts the role's
+watch in the background. The watch runs as long as the role and tells the Anderton what Claude's watch would: blocked
+sessions, probe news, peer messages and worker reports, the same ways a Codex Anderton hears them. The claim also records
+what agy loads hooks, plugins and agents from for the repository, and the watch tells the Anderton once when any of it
+changes.
+
+Nothing is typed into an agy Anderton's pane: the input box is yours. The watch stages each message as a notice with
+an id of its own, and the Anderton's inbox listener offers it: `watch.sh --agy-listen <claim>`, which `claim.sh`
+tells the agy to run as one of its own background tasks, with `IsDaemon` set. The listener waits for a staged notice,
+prints it and ends, and agy hands a finished background task's output to the conversation, waking it if it is idle,
+without touching the input box. Its output ends with the command that starts the next listener, carrying
+`--ack <id>`; a listener started with that id is the receipt, since only an agy that read the output has it, and only
+then does the watch commit the notice (the peer message leaves the mailbox, and block and probe bookmarks advance).
+A listener that finds a notice offered by one that has ended, with no receipt, offers it again: a cancelled background
+task wakes no one. A listener started in a conversation that `/clear` has since replaced, or for a claim since taken
+over, offers nothing new, though one already past its checks when the take-over came can still print a duplicate.
+Each listener registers in a file of its own and takes no lock.
+
+At the end of each turn, agy's Stop hook (`watch.sh --agy-stop`, which `agy-hooks.sh register` installs) checks
+whether a listener is registered for the conversation; if none is, it keeps the turn going with the command that starts
+one, once per turn (at the turn's first stop only, so an agent that does not start one cannot loop). Where the role's
+state cannot be written, a listener could not register: the listener says so once, and the hook stops asking. So while no listener runs, notices wait in their sources, the mailbox and the unmoved
+bookmarks, and an idle agy with a dead listener hears them at the end of its next turn. Delivery is at least once: a
+notice is never lost, and can be shown twice, as when a listener is started without the id. A take-over commits nothing
+a holder staged, so the successor's watch, of any provider, tells the successor again from the sources. A probe must
+therefore print an item again until its bookmark moves past it, as the probe contract already says.
+
+Verified with agy 1.5.21: a background task's output wakes an idle conversation, with or without `IsDaemon`, and text
+left in the input box is kept; a cancelled background task wakes no one; a `Stop` hook's `continue` reason reaches
+the model as a system message. agy tells a conversation idle for 30 minutes with background work still running that it
+is; with the listener marked `IsDaemon` no such notice came in an hour's idle test.
 
 Workers start from it with `spawn.sh` as from any Anderton. Its default provider is agy, as every Anderton's own
 provider is the default for its workers. A Claude worker under it starts in the permission mode your Claude settings give a new
@@ -239,8 +265,7 @@ that send held and read from its transcript, as a Codex Anderton reads one. Know
 that milestone in other words can be reported twice after a take-over, by a Codex Anderton too; only a reply with the
 same text is dropped.
 
-The watch reads the pane's state, then prompts it, in two herdr calls, and checks the claim before it reads. A
-take-over, or a turn you start, between those calls can send one notice to the former holder or into a busy pane. A "workgroup" Anderton is the same thing in a workgroup's own
+A "workgroup" Anderton is the same thing in a workgroup's own
 repository: the role is per repository, and per named project with `--project`.
 
 ### Prepare agy workers
@@ -272,7 +297,9 @@ normal `gh` login. agy's guard hook, from your bootstrap checkout, gates every t
    3660-second timeout, above the guard supervisor's own deadline. The entry points the guard at the checkout's
    `merge-scope.local.json` and `response-secrets.local.json`, and leaves the dev and lab scopes empty. It keeps
    herdr's entry and refuses any other hook unless you pass `--replace`, which drops them. It refuses links, and
-   leaves the file read-only (0444); rerunning it rewrites the file the same way.
+   leaves the file read-only (0444); rerunning it rewrites the file the same way. It also writes the Anderton inbox's
+   `Stop` hook, `watch.sh --agy-stop` from the checkout you run it from, which restarts an agy Anderton's inbox
+   listener at a turn's end and lets every other agy's turn end as before. agy sessions started afterwards load it.
 
 Then start a worker:
 
@@ -282,11 +309,11 @@ skills/anderton/scripts/spawn.sh --provider agy --effort high <name> brief.md
 
 Before it starts agy, `spawn.sh` runs `agy-hooks.sh check`. The check refuses unless all of these hold:
 
-- the registration holds exactly the guard's entry, plus herdr's when present;
+- the registration holds exactly the guard's entry, plus herdr's and the inbox's `Stop` hook when present;
 - the file is read-only;
 - the guard and `bun` are in place;
 - neither of agy's other global hook files defines hooks;
-- none of the new worktree's workspace roots (`.agents`, `.agent`, `_agents`, `_agent`) names either entry.
+- none of the new worktree's workspace roots (`.agents`, `.agent`, `_agents`, `_agent`) names any of those entries.
 
 Otherwise agy would run unguarded, and `spawn.sh` says so and starts nothing.
 
@@ -310,7 +337,8 @@ worker in auto mode does not, and its auto mode needs a terminal sandbox that a 
 agy falls back to prompting. The guard is the gate. `--mode accept-edits|auto|plan` runs that agy mode instead, and
 its prompts wait in the pane, where `waiting.sh` lists the worker as blocked. `worker.sh status`, `output` (a screen read) and
 `message` go through the worker's herdr pane, only while herdr shows the worker's agy session there, in its worktree or
-still running after that worktree was removed. A `status` of `gone` or `elsewhere` comes with `left` (`exited`,
+still running after that worktree was removed. `message` types only into an input box read as empty just before, and
+otherwise sends nothing and says so. A `status` of `gone` or `elsewhere` comes with `left` (`exited`,
 `replaced` or `moved`) and `why`, and `output` then prints the last message agy logged.
 
 The Anderton's watch, on Claude Code, Codex or agy, wakes it with one line per ended turn, block or exit that points at

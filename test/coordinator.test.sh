@@ -959,7 +959,7 @@ grep -qx 'RESULT: formatted lone milestone' "$tmp/agy-native-output"
 if grep -q 'fenced output example' "$tmp/agy-native-output"; then exit 1; fi
 [ "$(grep -c 'RESULT: formatted milestone' "$tmp/agy-native-output")" = 1 ]
 # The agy holder's watch runs beside agy, not under it, as claim.sh starts it: from there it still finds the role's
-# workers, sweeps their reports and types them into the holder's pane.
+# workers, sweeps their reports and stages them for the holder's inbox listener, typing nothing into its pane.
 as_agy_holder
 cat > "$tmp/agybin/herdr" <<'STUB'
 #!/usr/bin/env bash
@@ -984,14 +984,16 @@ mv "$tmp/updated-claim" "$root_claim"
 env PATH="$tmp/agybin:$PATH" FIXTURE_AGY_PID="$agy_holder" FIXTURE_AGY_PROMPTS="$tmp/agy-prompts" ANDERTON_WATCH_TICK=1 \
   python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$script/watch.sh" --agy "$root_claim"
+agy_staged="${root_claim%.json}.$(jq -r .sessionId "$root_claim").pending/message"
 for _ in $(seq 1 100); do
-  if grep -qx 'RESULT: example CI passed' "$tmp/agy-prompts" 2>/dev/null; then break; fi
+  if grep -qx 'RESULT: example CI passed' "$agy_staged" 2>/dev/null; then break; fi
   sleep 0.2
 done
 agy_watch=$(cut -d' ' -f1 "${root_claim%.json}.watch" 2>/dev/null || true)
 [ -z "$agy_watch" ] || kill "$agy_watch" 2>/dev/null || true
-grep -qx 'RESULT: example CI passed' "$tmp/agy-prompts"
-grep -qx 'RESULT: scoped socket milestone' "$tmp/agy-prompts"
+grep -qx 'RESULT: example CI passed' "$agy_staged"
+grep -qx 'RESULT: scoped socket milestone' "$agy_staged"
+[ ! -s "$tmp/agy-prompts" ]
 kill "$agy_holder"
 mv "$tmp/codex-claim" "$root_claim"
 if codex_role "$script/worker.sh" message legacy-reporter 'Refuse legacy transcript-only identity.' > "$tmp/refused" 2>&1; then exit 1; fi

@@ -43,13 +43,26 @@ export PATH="$tmp/bin:$PATH"
 
 # A fake herdr: one tab per create, its root pane w9:p5. agent get answers from $FAKE/agent-get.<pane>, else
 # agent_not_found; pane get from $FAKE/panes; pane process-info names the process in $FAKE/pid.<pane> as the pane's agy; prompts are logged one per line as "<pane> <text>".
+# pane read shows $FAKE/screen.<pane>, else agy's input box empty; keys or text sent to a pane are logged in $FAKE/keys.
+# Anything that would type into a pane listed in $FAKE/no-typing (a prompt, keys or text) is logged in $FAKE/typed and
+# refused.
 cat > "$tmp/bin/herdr" <<'FAKEHERDR'
 #!/usr/bin/env bash
+case "$1 $2" in
+  "agent prompt" | "agent send-keys" | "pane send-keys" | "pane send-text")
+    if grep -qx -- "$3" "$FAKE/no-typing" 2>/dev/null; then printf '%s\n' "$*" >> "$FAKE/typed"; exit 1; fi
+    ;;
+esac
 case "$1 $2" in
   "tab create") echo '{"result":{"root_pane":{"pane_id":"w9:p5","tab_id":"w9:t5"},"tab":{"tab_id":"w9:t5"}}}' ;;
   "agent start") printf '%s\n' "$@" > "$FAKE/start" ;;
   "agent read") printf 'Antigravity CLI example\n? for shortcuts\n' ;;
   "agent prompt") printf '%s %s\n' "$3" "$(printf '%s' "$4" | tr '\n' ' ')" >> "$FAKE/prompts" ;;
+  "pane read")
+    cat "$FAKE/screen.$3" 2>/dev/null ||
+      printf '%s\n' "  Example reply." "" "────────────────────" ">" "────────────────────" "? for shortcuts"
+    ;;
+  "pane send-text" | "pane send-keys" | "agent send-keys") printf '%s\n' "$*" >> "$FAKE/keys" ;;
   "agent get") cat "$FAKE/agent-get.$3" 2>/dev/null || { echo '{"error":{"code":"agent_not_found"}}' >&2; exit 1; } ;;
   "pane get")
     grep -qx "$3" "$FAKE/panes" 2>/dev/null || { echo '{"error":{"code":"pane_not_found"}}'; exit 1; }
@@ -205,23 +218,182 @@ check "a shell naming the holder's session, pane and agy process, but not runnin
 printf 'Tidy the example module.\n' | as "${forged[@]}" -- "$scripts/spawn.sh" --provider claude --effort low forged-worker
 check "nor act as the Anderton" eval '[ "$status" -ne 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/forged-worker.json" ]'
 
-# What agy loads hooks from in the Anderton's own checkout changes: its watch tells it once, through its pane.
+# The holder hears its watch through its inbox listener, one of its agy's background tasks: agy hands a finished task's
+# output to the conversation without touching the input box, and nothing is typed into the holder's pane.
+lead_pending="${record%.json}.$(agy_id "$record").pending"
+listen() { # listen: the holder's agy runs its inbox listener, here; sets $out, $status and $notice, the id it printed
+  in_agy "$lead_jobs" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77 -- "$scripts/watch.sh" --agy-listen "$record"
+  notice=$(printf '%s\n' "$out" | sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' | head -n 1)
+}
+ack() { # ack <id>: the holder's agy starts its next listener as the last one's output says, with that id; the test stops
+  # it, as a cancelled background task, once the watch has committed that notice
+  local job f
+  acked=$1
+  job=$(mktemp "$lead_jobs/job.XXXXXX")
+  {
+    printf 'cd %q || exit 1\nexec env' "$(pwd -P)"
+    printf ' %q' "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77 "$scripts/watch.sh" --agy-listen "$record" --ack "$1"
+    printf '\n'
+  } > "$job"
+  : > "$job.in"
+  echo "$job" > "$lead_jobs/fifo"
+  eventually eval '[ "$(cat "$lead_pending/id" 2>/dev/null)" != "$acked" ]'
+  for f in "${record%.json}".listener.*; do
+    if [ -f "$f" ]; then kill "$(head -n 1 "$f")" 2>/dev/null || true; fi
+  done
+  while [ ! -e "$job.status" ]; do sleep 0.1; done
+}
+drain() { # drain: every staged notice heard and acknowledged
+  while [ -f "$lead_pending/message" ]; do
+    listen
+    if [ -n "$notice" ]; then ack "$notice"; fi
+  done
+}
+lead_mailbox=$(bash -c '. "$1/session-lib.sh" && mailbox_dir "$2" ""' mailbox "$scripts" "$repo")
+sent=0
+send_peer() { # send_peer <id> <text>: a peer Anderton's message, queued in the holder's mailbox as role-message.sh queues it
+  sent=$((sent + 1))
+  mkdir -p "$lead_mailbox"
+  jq -nc --arg id "$1" --arg text "$2" '{id: $id, from: "example-peer", fromScope: null, fromRoot: "/example/peer", text: $text}' \
+    > "$lead_mailbox/.incoming-$1"
+  mv "$lead_mailbox/.incoming-$1" "$lead_mailbox/$(printf '%019d' "$sent")-$1.json"
+}
+queued() { ls "$lead_mailbox"/*-"$1".json >/dev/null 2>&1; } # queued <peer id>: its message is still in the mailbox
+box_screen() { # box_screen <pane> <input box line>: agy's screen, its task panel below the input box
+  printf '%s\n' "  Example reply." "" "────────────────────" "$2" "────────────────────" "  ● [00:00:00] example task running" \
+    "────────────────────" "? for shortcuts" > "$FAKE/screen.$1"
+}
+# What agy loads hooks from in the Anderton's own checkout changes: its watch tells it once.
+box_screen w9:p77 "> half-typed example text"
+: > "$FAKE/keys"
+echo w9:p77 > "$FAKE/no-typing"
 mkdir -p "$repo/.agents"
 printf '{}' > "$repo/.agents/hooks.json"
-check "the holder's watch prompts its pane with the change" eventually grep -qF "w9:p77 Anderton watch: a session you answer for is blocked" "$FAKE/prompts"
-check "naming the file" grep -qF "=== Anderton agy-lead (agy hook or agent configuration changed since it claimed the role" "$FAKE/prompts"
+check "the holder's watch stages a notice of the change" eventually [ -f "$lead_pending/message" ]
 sleep 1
-check "once" [ "$(grep -c "^w9:p77 " "$FAKE/prompts")" -eq 1 ]
+check "and sends the holder's pane no prompt, keys or text, leaving the text in its input box as it was" eval '
+  [ ! -s "$FAKE/typed" ] && ! grep -q "^w9:p77 " "$FAKE/prompts" && [ ! -s "$FAKE/keys" ] &&
+  grep -qx "> half-typed example text" "$FAKE/screen.w9:p77"'
+# A listener started in a conversation /clear has since replaced offers nothing: agy would hand it to the old one.
+in_agy "$lead_jobs" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-before-clear -- "$scripts/watch.sh" --agy-listen "$record"
+check "a listener from an earlier conversation ends without offering the notice" eval '[ "$status" -eq 0 ] &&
+  contains "started in an earlier conversation" && ! contains "Anderton watch:"'
+listen
+first=$notice
+check "the holder's inbox listener prints the notice, with its id, and ends" eval '[ "$status" -eq 0 ] && [ -n "$first" ] &&
+  contains "Anderton watch: a session you answer for is blocked" &&
+  contains "=== Anderton agy-lead (agy hook or agent configuration changed since it claimed the role"'
+check "saying how to start the next listener, with that id" contains "--ack $first as a background task"
+sleep 1
+check "the watch commits nothing on the offer alone" eval '[ "$(cat "$lead_pending/id")" = "$first" ]'
+: > "$lead_pending/received-0000-example"
+sleep 1
+check "nor on the receipt of another notice" eval '[ "$(cat "$lead_pending/id")" = "$first" ]'
+listen
+check "a listener started without the id offers the notice again: delivery is at least once" eval '[ "$status" -eq 0 ] && [ "$notice" = "$first" ]'
+send_peer peer-a "DIRECTION: example one."
+ack "$first"
+check "a listener started with the notice's id has the watch commit it" eval '[ "$(cat "$lead_pending/id" 2>/dev/null)" != "$first" ]'
+check "and the next notice, the peer message, is staged once that one is committed" eventually grep -qF "DIRECTION: example one." "$lead_pending/message"
+listen
+check "which the next listener offers" eval '[ "$status" -eq 0 ] && contains "Peer message peer-a from Anderton example-peer"'
+ack "$notice"
+check "and the watch commits once acknowledged, taking it from the mailbox" eval '! queued peer-a'
 rm -rf "$repo/.agents"
-: > "$FAKE/prompts"
-# A busy holder is told once it is idle again.
-agent_in w9:p77 agy working
-printf '{}' > "$HOME/.gemini/hooks.json"
-sleep 1
-check "a busy holder's pane is not prompted" eval '[ ! -s "$FAKE/prompts" ]'
-agent_in w9:p77 agy idle
-check "until it is idle" eventually grep -qF "w9:p77 Anderton watch" "$FAKE/prompts"
-rm -f "$HOME/.gemini/hooks.json"
+drain
+# agy's Stop hook: an agy holding the role with no listener in this conversation is told, at its turn's end, to start one.
+stop_hook() { # stop_hook <executionNum>: agy's Stop hook as the holder's agy runs it at a turn's end; sets $out and $status
+  printf '{"conversationId":"conv-w9:p77","hookEventName":"Stop","executionNum":%s}' "$1" > "$tmp/stop.json"
+  in_agy "$lead_jobs" --stdin "$tmp/stop.json" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77 -- "$scripts/watch.sh" --agy-stop
+}
+asks() { [ "$status" -eq 0 ] && [ "$(printf '%s' "$out" | jq -r .decision)" = continue ] &&
+  printf '%s' "$out" | jq -r .reason | grep -qF -- "--agy-listen $record as a background task"; }
+stop_hook 0
+check "agy's Stop hook keeps the holder's turn going with the command that starts its inbox listener" asks
+stop_hook 1
+check "once a turn: not again at the stop that continuation ends in" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+sleep 600 &
+held_listener=$!
+agy_procs="$agy_procs $held_listener"
+held_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$held_listener")
+printf '%s\n%s\nconv-w9:p77\n' "$held_listener" "$held_start" > "${record%.json}.listener.$held_listener"
+stop_hook 0
+check "it lets the turn end while a listener runs in this conversation" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+kill "$held_listener"
+wait "$held_listener" 2>/dev/null || true
+stop_hook 0
+check "and asks again at the next turn's end once that listener has gone, however soon" asks
+plain_agy w9:p95 -- bash -c '"$1" --agy-stop < "$2"' stop "$scripts/watch.sh" "$tmp/stop.json"
+check "an agy holding no role is let end its turn" eval '[ "$status" -eq 0 ] && [ "$(printf "%s\n" "$out" | tail -n 1)" = "{}" ]'
+# Where the role's state cannot be written, a listener cannot register: it says so once, and the Stop hook stops asking.
+chmod u-w "$CLAUDE_CONFIG_DIR/anderton"
+in_agy "$lead_jobs" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77 -- "$scripts/watch.sh" --agy-listen "$record"
+listen_status=$status listen_out=$out
+stop_hook 0
+chmod u+w "$CLAUDE_CONFIG_DIR/anderton"
+check "a listener that cannot register says so and ends" eval '[ "$listen_status" -eq 1 ] && case $listen_out in *"is not writable"*) true ;; *) false ;; esac'
+check "and the Stop hook then lets the turn end" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+# A take-over can leave a notice staged for the earlier holder. The source is the truth: nothing commits from that
+# notice, so its peer message stays queued and this holder hears it, and the block it carried is not taken as heard here.
+earlier="${record%.json}.agy-earlier.pending"
+mkdir -p "$tmp/earlier"
+printf '%s\n' 00000000-0000-4000-8000-00000000000f > "$tmp/earlier/id"
+{
+  printf 'Anderton notice 00000000-0000-4000-8000-00000000000f.\n\nPeer message peer-f from Anderton example-peer.\n\nDIRECTION: peer-f.\n'
+  printf 'Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved.\n'
+  printf '=== example-worker (an example block the earlier holder heard)\n'
+} > "$tmp/earlier/message"
+printf peer-f > "$tmp/earlier/peer"
+printf '=== example-worker (an example block the earlier holder heard)' > "$tmp/earlier/blocked"
+mv "$tmp/earlier" "$earlier"
+send_peer peer-f "DIRECTION: peer-f."
+eventually [ -f "$lead_pending/message" ]
+listen
+check "a peer message an earlier holder's staged notice carried is told to this holder, in a notice of its own" eval '
+  [ "$status" -eq 0 ] && contains "DIRECTION: peer-f." && [ "$notice" != 00000000-0000-4000-8000-00000000000f ] &&
+  ! contains "an example block the earlier holder heard"'
+ack "$notice"
+check "then committed" eval '! queued peer-f'
+check "and the earlier holder's block is not taken as heard here" eval '! grep -qF "an example block the earlier holder heard" "$CLAUDE_CONFIG_DIR/anderton/"*.reported'
+drain
+check "the watch never sent the holder's pane a prompt, keys or text" eval '[ ! -s "$FAKE/typed" ] && ! grep -q "^w9:p77 " "$FAKE/prompts" && [ ! -s "$FAKE/keys" ]'
+# A reclaim during an upgrade ends the earlier watch, which typed, and every process it started, before it returns.
+mkdir -p "$tmp/earlier-watch"
+printf '#!/usr/bin/env bash\nsleep 600 &\nwait\n' > "$tmp/earlier-watch/watch.sh"
+chmod +x "$tmp/earlier-watch/watch.sh"
+python3 -c 'import subprocess, sys; print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$tmp/earlier-watch/watch.sh" --agy "$record" > "$tmp/earlier-watch/pid"
+earlier_watch=$(cat "$tmp/earlier-watch/pid")
+eventually eval 'pgrep -P "$earlier_watch" > /dev/null'
+earlier_child=$(pgrep -P "$earlier_watch" | head -n 1)
+printf '%s %s 0 %s\n' "$earlier_watch" "$(agy_id "$record")" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$earlier_watch")" \
+  > "${record%.json}.watch"
+rm -f "${record%.json}.watch.agy-inbox"
+in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh"
+check "a reclaim ends the watch from before the listener, and what it started, before it returns" eval '[ "$status" -eq 0 ] &&
+  ! kill -0 -- "-$earlier_watch" 2>/dev/null && ! kill -0 "$earlier_child" 2>/dev/null'
+check "and a watch of this version serves the role" eventually eval 'replacement=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
+  [ -n "$replacement" ] && [ "$replacement" != "$earlier_watch" ] && [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$replacement" ]'
+rm -f "$FAKE/screen.w9:p77"
+# The input box is read as empty only when it plainly is; worker.sh message types an Anderton's direction into an agy
+# worker's pane only then.
+box_empty() { # box_empty <screen lines...>: whether agy_box_empty reads that screen as an empty input box
+  printf '%s\n' "$@" > "$FAKE/screen.w9:p70"
+  bash -c '. "$1/session-lib.sh" && agy_box_empty "$2" w9:p70' box "$scripts" "$tmp/herdr.sock"
+}
+rule="────────────────────"
+check "an empty input box, with agy's task panel below it, reads as empty" box_empty "  Example reply." "$rule" ">" "$rule" "  ● task" "$rule" "? for shortcuts"
+check "a draft over several lines does not, though an empty-looking box shows above it" eval '! box_empty "$rule" ">" "$rule" "  Example reply." "$rule" "> first line" "  second line" "$rule"'
+check "nor a draft whose first line is blank" eval '! box_empty "$rule" ">" "  second line" "$rule"'
+check "nor a box whose lower edge is not its upper edge" eval '! box_empty "$rule" ">" "──── example ────" "? for shortcuts"'
+check "nor a dialog in place of the box" eval '! box_empty "  Allow this command?" "  1. Yes" "  2. No"'
+check "nor a box holding only spaces, which reads as \">\" alone but hides agy's shortcuts hint" \
+  eval '! box_empty "$rule" ">" "$rule" "                        auto · example model"'
+rm -f "$FAKE/screen.w9:p70"
+mkdir -p "$tmp/failbin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/failbin/herdr"
+chmod +x "$tmp/failbin/herdr"
+check "nor a screen herdr cannot read" eval '! PATH="$tmp/failbin:$PATH" bash -c ". \"\$1/session-lib.sh\" && agy_box_empty x w9:p70" box "$scripts"'
 : > "$FAKE/prompts"
 
 # The workers it starts report to it the way they report to a Codex Anderton.
@@ -264,9 +436,22 @@ mv "$tmp/lead-agy.json" "$CLAUDE_CONFIG_DIR/anderton/workers/lead-agy.json"
 jq -c '.result.agent.agent_session.value = "conv-w9"' "$FAKE/agent-get.w9:p5" > "$FAKE/agent-get.tmp"
 mv "$FAKE/agent-get.tmp" "$FAKE/agent-get.w9:p5"
 printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"RESULT: done"}' > "$worker_log/transcript_full.jsonl"
-check "whose ended turn its watch types into its pane" eventually grep -qF "agy worker lead-agy ended a turn; read it with worker.sh output lead-agy." "$FAKE/prompts"
+check "whose ended turn its watch stages for the Anderton's inbox listener" \
+  eventually grep -qF "agy worker lead-agy ended a turn; read it with worker.sh output lead-agy." "$lead_pending/message"
+listen
+check "which prints it" contains "agy worker lead-agy ended a turn"
+ack "$notice"
 sleep 2
-check "once" [ "$(grep -c "lead-agy ended a turn" "$FAKE/prompts")" -eq 1 ]
+check "once" eval '! grep -qF "lead-agy ended a turn" "$lead_pending/message" 2>/dev/null'
+drain
+# A direction is not typed over text a person left in the worker's input box.
+box_screen w9:p5 "> example text a person is typing"
+: > "$FAKE/prompts"
+: > "$FAKE/keys"
+in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/worker.sh" message lead-agy "Rebase on main."
+check "the Anderton's direction is not typed while the worker's input box holds text" eval '[ "$status" -eq 1 ] && contains "input box in pane w9:p5 is not empty" &&
+  [ ! -s "$FAKE/prompts" ] && [ ! -s "$FAKE/keys" ]'
+rm -f "$FAKE/screen.w9:p5"
 in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/retire.sh" lead-agy
 check "and retires once it has read the pane" eval '[ "$status" -eq 4 ] && contains "agy keeps no transcript"'
 in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/retire.sh" lead-agy --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"

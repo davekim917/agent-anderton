@@ -6,17 +6,21 @@
 #        agy-hooks.sh check [--workspace <dir>]...
 #        agy-hooks.sh skill [--remove]
 #
-# register keeps herdr's antigravity-cli entry as it is, refuses any other hook unless --replace drops it, and leaves
-# the file read-only (0444): it writes a new file and renames it over the old one, so a read-only file is no obstacle.
-# check passes only for exactly the guard's entry, plus herdr's when it is there, in a read-only regular file, with the
-# guard and bun in place. With --workspace (repeatable) it also refuses a workspace hooks.json in <dir> that names either entry,
-# since agy would let it override the global one.
+# register also registers the Anderton inbox's Stop hook (watch.sh --agy-stop) from this checkout, keeps herdr's
+# antigravity-cli entry as it is, refuses any other hook unless --replace drops it, and leaves the file read-only (0444):
+# it writes a new file and renames it over the old one, so a read-only file is no obstacle.
+# check passes only for exactly the guard's entry, plus herdr's and the inbox's when they are there, in a read-only
+# regular file, with the guard and bun in place. With --workspace (repeatable) it also refuses a workspace hooks.json in
+# <dir> that names any of those entries, since agy would let it override the global one.
 # skill registers this checkout's Anderton skill as /anderton: a short skill in ~/.gemini/config/skills/anderton that
 # points agy at this checkout, whose scripts run in place, since the guard refuses any command under ~/.gemini.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
 
 key=agent-anderton-agy-guard
+# The Anderton inbox's Stop hook (watch.sh --agy-stop), from this checkout's scripts, run in place.
+inbox_key=agent-anderton-agy-inbox
+scripts_dir=$(cd "$(dirname "$0")" && pwd -P)
 # agy ends a hook at this timeout with no decision; agy-supervisor.ts's deadline must fall after the guard's one-hour
 # approval wait and early enough before it to print its own deny.
 hook_timeout=3660
@@ -38,6 +42,10 @@ guard_entry() { # guard_entry <checkout>
   jq -nc --arg command "$(guard_command "$1")" --argjson timeout "$hook_timeout" \
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $command, timeout: $timeout}]}]}'
 }
+inbox_entry() { # inbox_entry <scripts directory>
+  jq -nc --arg command "/bin/bash $1/watch.sh --agy-stop" '{Stop: [{type: "command", command: $command, timeout: 10}]}'
+}
+
 # What herdr integration install antigravity-cli writes for this home.
 herdr_entry() {
   jq -nc --arg command "bash '$herdr_script' session" '{PreInvocation: [{command: $command, timeout: 10, type: "command"}]}'
@@ -89,20 +97,22 @@ register() {
   [ -d "$config" ] && [ -f "$config/.migrated" ] ||
     die "agy has not set up $config yet (no .migrated there), and its first start would replace a registration written now: run agy once and sign in, then rerun."
   hooks=$(current_hooks)
-  others=$(printf '%s' "$hooks" | jq -r --arg key "$key" '[keys[] | select(. != $key and . != "herdr")] | join(", ")')
+  case $scripts_dir in *[!A-Za-z0-9._/-]*) die "this checkout's scripts ($scripts_dir) may hold only letters, digits, '.', '_', '-' and '/', since agy may split the hook command on spaces." ;; esac
+  others=$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" '[keys[] | select(. != $key and . != $inbox and . != "herdr")] | join(", ")')
   if [ -n "$others" ] && [ -z "$replace" ]; then
     die "$file holds other hooks ($others); check refuses them. Review them, then rerun with --replace, which drops them."
   fi
   updated=$(printf '%s' "$hooks" | jq -c --arg key "$key" --argjson guard "$(guard_entry "$guard")" \
-    '(if has("herdr") then {herdr: .herdr} else {} end) + {($key): $guard}')
+    --arg inbox_key "$inbox_key" --argjson inbox "$(inbox_entry "$scripts_dir")" \
+    '(if has("herdr") then {herdr: .herdr} else {} end) + {($key): $guard, ($inbox_key): $inbox}')
   if [ -f "$file" ] && [ ! -w "$file" ] && [ "$(cat "$file")" = "$updated" ]; then
-    echo "The agy guard is already registered in $file, read-only."
+    echo "The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
   else
     tmp=$(mktemp "$config/.hooks.json.XXXXXX") || die "could not write in $config."
     printf '%s' "$updated" > "$tmp"
     chmod 0444 "$tmp"
     mv -f "$tmp" "$file"
-    echo "Registered the agy guard ($guard/plugins/workflow-agents/hooks/agy-guard.sh) in $file, read-only."
+    echo "Registered the agy guard ($guard/plugins/workflow-agents/hooks/agy-guard.sh) and the Anderton inbox's Stop hook ($scripts_dir/watch.sh) in $file, read-only. agy sessions started from now on load them."
   fi
   if [ -f "$herdr_script" ] && ! printf '%s' "$updated" | jq -e 'has("herdr")' >/dev/null; then
     echo "herdr's antigravity-cli hook script is installed, but its entry is not in $file: herdr cannot write a read-only file. Run chmod u+w $file, then herdr integration install antigravity-cli, then this again."
@@ -121,7 +131,7 @@ check() {
   hooks=$(current_hooks)
   # Only the owner's read-only bit set means nothing running as this user rewrites it by accident.
   [ "$(id -u)" = 0 ] || [ ! -w "$file" ] || die "$file is writable; rerun agy-hooks.sh register to make it read-only."
-  [ "$(printf '%s' "$hooks" | jq -r --arg key "$key" '[keys[] | select(. != $key and . != "herdr")] | join(", ")')" = "" ] ||
+  [ "$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" '[keys[] | select(. != $key and . != $inbox and . != "herdr")] | join(", ")')" = "" ] ||
     die "$file holds hooks other than the guard's and herdr's; review them, then rerun agy-hooks.sh register --replace."
   command=$(printf '%s' "$hooks" | jq -r --arg key "$key" '.[$key].PreToolUse[0].hooks[0].command // empty')
   guard=$(printf '%s' "$command" | sed -n 's|^/usr/bin/env BOOTSTRAP_MERGE_SCOPE_FILE=\([^ ]*\)/merge-scope\.local\.json .*|\1|p')
@@ -134,6 +144,18 @@ check() {
     printf '%s' "$hooks" | jq -e --argjson herdr "$(herdr_entry)" '.herdr == $herdr' >/dev/null ||
       die "$file has a herdr entry other than herdr's antigravity-cli integration writes; reinstall it, then rerun agy-hooks.sh register."
     [ -f "$herdr_script" ] || die "$file runs $herdr_script, which is missing."
+  fi
+  # The inbox's Stop hook, when registered, is the one register writes, from a checkout whose watch.sh is there.
+  if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" 'has($inbox)' >/dev/null; then
+    path=$(printf '%s' "$hooks" | jq -r --arg inbox "$inbox_key" '.[$inbox].Stop[0].command // empty' | sed -n 's|^/bin/bash \(/[A-Za-z0-9._/-]*\)/watch\.sh --agy-stop$|\1|p')
+    if [ -z "$path" ] ||
+      ! printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" --argjson entry "$(inbox_entry "$path")" '.[$inbox] == $entry' >/dev/null; then
+      die "$file has an $inbox_key entry other than agy-hooks.sh register writes; rerun that."
+    fi
+    [ -f "$path/watch.sh" ] || die "$file runs $path/watch.sh, which is missing."
+    # Run as agy would, with no payload: one that handles --agy-stop answers {}, an older watch.sh nothing.
+    [ "$(/bin/bash "$path/watch.sh" --agy-stop < /dev/null 2>/dev/null)" = "{}" ] ||
+      die "$file runs $path/watch.sh --agy-stop, which does not answer as agy's Stop hook (an older checkout?); rerun agy-hooks.sh register from a current one."
   fi
   # agy-guard.sh runs bun from the hook's environment, which is agy's own.
   command -v bun >/dev/null 2>&1 || die "bun is not on PATH, so the guard would deny every agy tool call."
@@ -153,8 +175,8 @@ check() {
       fi
       path="$workspace/$root/hooks.json"
       [ -e "$path" ] || [ -L "$path" ] || continue
-      if [ -L "$path" ] || ! jq -e --arg key "$key" 'type == "object" and (has($key) or has("herdr")) | not' "$path" >/dev/null 2>&1; then
-        die "$path could override the guard's registration (a link, unreadable, or naming $key or herdr)."
+      if [ -L "$path" ] || ! jq -e --arg key "$key" --arg inbox "$inbox_key" 'type == "object" and (has($key) or has($inbox) or has("herdr")) | not' "$path" >/dev/null 2>&1; then
+        die "$path could override the guard's registration (a link, unreadable, or naming $key, $inbox_key or herdr)."
       fi
     done
   done

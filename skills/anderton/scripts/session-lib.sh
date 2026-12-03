@@ -1266,6 +1266,51 @@ new_claim_id() {
   printf '%s\n' "$id" | tr '[:upper:]' '[:lower:]'
 }
 
+# True only when the screen herdr reads from an agy pane shows agy's input box holding nothing. The box is the last line
+# that opens with ">" right below a rule, and it counts as empty only when that line is ">" alone, the same rule closes
+# it, and the screen's last line is agy's "? for shortcuts" hint, which agy hides once the box holds anything: a screen
+# read drops trailing spaces, so a box holding only spaces otherwise reads as empty. A draft of any length, agy's grey
+# placeholder (plain text reads it as typed), a dialog in place of the box, or a screen herdr cannot read is false.
+agy_box_empty() { # agy_box_empty <socket> <pane>
+  local screen
+  screen=$(HERDR_SOCKET_PATH="$1" herdr pane read "$2" --source visible 2>/dev/null) || return 1
+  printf '%s\n' "$screen" | LC_ALL=C awk -v bar='─' '
+    function rule(s) { gsub(/[ \t\r]/, "", s); if (s == "") return 0; gsub(bar, "", s); return s == "" }
+    function trim(s) { sub(/[ \t\r]+$/, "", s); return s }
+    { line[NR] = $0 }
+    END {
+      box = 0
+      for (i = 2; i <= NR; i++) if (substr(line[i], 1, 1) == ">" && rule(line[i - 1])) box = i
+      if (!box || box == NR) exit 1
+      last = NR
+      while (last > box && trim(line[last]) == "") last--
+      exit (trim(line[box]) != ">" || trim(line[box - 1]) != trim(line[box + 1]) || index(line[last], "? for shortcuts") != 1)
+    }'
+}
+
+# agy_type <socket> <pane> <text>: submits <text> to the agy in <pane>, read just before as holding nothing in its input
+# box, so no one's unsent text is sent, cleared or added to. 3 when the box is not seen empty.
+agy_type() {
+  agy_box_empty "$1" "$2" || return 3
+  HERDR_SOCKET_PATH="$1" herdr agent prompt "$2" "$3" >/dev/null 2>&1
+}
+
+# Where a role's inbox listeners register, each in this name plus its pid: its pid, start time and conversation, one
+# per line, since a start time can hold spaces.
+agy_listener_file() { # agy_listener_file <claim>
+  printf '%s/%s.listener\n' "$holders" "$(basename "$1" .json)"
+}
+agy_listener_live() { # agy_listener_live <registration>
+  local lpid="" lstart=""
+  { read -r lpid; read -r lstart; } 2>/dev/null < "$1" || return 1
+  [ -n "$lpid" ] && [ -n "$lstart" ] && process_start_matches "$lpid" "$lstart"
+}
+# How an agy Anderton starts its role's inbox listener (watch.sh --agy-listen), as words it is told.
+agy_listener_start() { # agy_listener_start <claim> [<id of the notice just read>]
+  printf 'run %q --agy-listen %q%s as a background task, with IsDaemon true and WaitMsBeforeAsync 500, and do not wait for it' \
+    "$anderton_scripts/watch.sh" "$1" "${2:+ --ack $2}"
+}
+
 # A tool shell of an agy session (agy sets ANTIGRAVITY_CONVERSATION_ID for them; agy-anderton.sh adds the role's name)
 # gets its identity from the agy process it runs under: that process is the session, so a relaunch is another one and
 # /clear keeps it, and its checkout is the top of agy's working directory. In agy's terminal sandbox

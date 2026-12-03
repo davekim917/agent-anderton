@@ -23,6 +23,115 @@ fi
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
+# --agy-listen <claim> [--ack <id>]: an agy Anderton's inbox listener, which that agy runs as one of its own background
+# tasks. It waits for the role's watch to stage a notice, offers it by printing it and ends; agy then hands what it
+# printed to the conversation, waking it if idle, and leaves the input box alone. Its output ends with the command that
+# starts the next listener, carrying --ack and the notice's id, which only an agy that read the output can give: the
+# watch commits a notice only when a listener started with its id (a receipt in the pending notice, received-<id>).
+# Until then it stays staged, and a listener finding it offered by one that has ended offers it again: delivery is at
+# least once. Each listener registers in a file of its own (agy_listener_file plus its pid), with its pid, start time
+# and conversation, one per line, and takes no lock.
+agy_listen() {
+  local record=$1 ack=${2:-} key sid claim_id conv pending role id text offer by other n=0
+  [ -f "$record" ] && [ "$(record_provider "$record")" = agy ] || { echo "Not an agy Anderton's claim: $record."; return 2; }
+  case $ack in *[!A-Za-z0-9-]*) echo "Not a notice id: $ack."; return 2 ;; esac
+  role=$(claim_name "$record")
+  claim_id=$(jq -r '.claimId // empty' "$record")
+  sid=$(jq -r '.sessionId // empty' "$record")
+  if [ -z "$claim_id" ] || ! caller_matches_claim "$record" || [ "$(jq -r '.claimId // empty' "$record")" != "$claim_id" ]; then
+    echo "This agy session does not hold $role, so it has no inbox to listen to. Do not start this listener again."
+    return 1
+  fi
+  conv=${ANTIGRAVITY_CONVERSATION_ID:-}
+  key=$(basename "$record" .json)
+  pending="$holders/$key.$sid.pending"
+  if [ -n "$ack" ] && [ -d "$pending" ]; then : > "$pending/received-$ack"; fi
+  # One listener per conversation is enough. Two started at once both run, and each offer still goes to one of them.
+  for other in "$(agy_listener_file "$record")".*; do
+    if [ -f "$other" ] && agy_listener_live "$other" && [ "$(sed -n 3p "$other" 2>/dev/null)" = "$conv" ]; then
+      echo "The inbox listener for $role already runs. Nothing to do."
+      return 0
+    fi
+  done
+  agy_listen_file="$(agy_listener_file "$record").$$"
+  if ! printf '%s\n%s\n%s\n' "$$" "$(proc_start $$)" "$conv" 2>/dev/null > "$agy_listen_file"; then
+    echo "Could not register the inbox listener for $role: $holders is not writable, so messages for this role cannot reach you. Tell the user; do not start the listener again until it is fixed."
+    return 1
+  fi
+  trap 'rm -f "$agy_listen_file"' EXIT
+  while :; do
+    id=$(cat "$pending/id" 2>/dev/null) || id=""
+    offer="$pending/offer-$id"
+    # An offer whose listener has ended, with no receipt, may never have reached agy (a cancelled background task wakes
+    # no one): it is offered again.
+    if [ -n "$id" ] && [ "$id" != "$ack" ] && [ ! -e "$pending/received-$id" ] && [ -d "$offer" ]; then
+      by=$(cat "$offer/by" 2>/dev/null)
+      # One that names no listener a minute on was left by a listener killed as it offered.
+      if { [ -n "$by" ] && ! agy_listener_live "$by"; } || { [ -z "$by" ] && [ -n "$(find "$offer" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
+        if [ "$(cat "$pending/id" 2>/dev/null)" = "$id" ]; then rm -rf "$offer"; fi
+      fi
+    fi
+    if [ -n "$id" ] && [ "$id" != "$ack" ] && [ ! -e "$pending/received-$id" ] && [ ! -e "$offer" ]; then
+      # Only for the claim and conversation it started in: after a take-over or a /clear, agy would hand the notice to
+      # a holder or a conversation no one reads.
+      if [ "$(jq -r '.claimId // empty' "$record" 2>/dev/null)" != "$claim_id" ] || ! caller_matches_claim "$record"; then
+        echo "The inbox listener ended: this agy session no longer holds $role. Do not start it again."
+        return 0
+      fi
+      if [ -n "$conv" ] && [ -n "${agy_session:-}" ] && [ "$agy_session" != "$conv" ]; then
+        echo "This inbox listener was started in an earlier conversation and has ended. In this conversation, $(agy_listener_start "$record")."
+        return 0
+      fi
+      if text=$(cat "$pending/message" 2>/dev/null) && [ "$(cat "$pending/id" 2>/dev/null)" = "$id" ] && mkdir "$offer" 2>/dev/null; then
+        printf '%s\n' "$agy_listen_file" > "$offer/by"
+        printf '%s\n\nThen start the inbox listener again: %s.\n' "$text" "$(agy_listener_start "$record" "$id")"
+        return 0
+      fi
+    fi
+    n=$((n + 1))
+    if [ $((n % 30)) -eq 0 ] &&
+      { [ "$(claim_state "$record")" = gone ] || [ "$(jq -r '.claimId // empty' "$record" 2>/dev/null)" != "$claim_id" ]; }; then
+      echo "The inbox listener ended: this agy session no longer holds $role. Do not start it again."
+      return 0
+    fi
+    sleep 1
+  done
+}
+if [ "${1:-}" = --agy-listen ]; then
+  [ -n "${2:-}" ] || { echo "usage: watch.sh --agy-listen <claim> [--ack <id>]" >&2; exit 2; }
+  if [ "${3:-}" = --ack ]; then agy_listen "$2" "${4:-}"; else agy_listen "$2"; fi
+  exit $?
+fi
+
+# --agy-stop: agy's Stop hook, run at the end of every turn of every agy session (agy-hooks.sh registers it). For an
+# agy that holds an Anderton role with no inbox listener running in this conversation, it keeps the turn going with the
+# command that starts one, only at the turn's first stop (executionNum 0): once per turn, whatever the agent does with
+# it. Where the role's state cannot be written, a listener could not register, so it does not ask. It always prints one
+# JSON object, as agy requires.
+agy_stop() {
+  local payload=$1 conv r f
+  conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
+  [ -n "$conv" ] && [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
+  [ "$(jq -r '.executionNum // 0' <<< "$payload" 2>/dev/null)" = 0 ] || return 0
+  [ -w "$holders" ] || return 0
+  for r in "$holders"/*.json; do
+    [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] && [ "$(jq -r '.agyPid // empty' "$r")" = "$ANDERTON_AGY_PID" ] || continue
+    caller_matches_claim "$r" || continue
+    for f in "$(agy_listener_file "$r")".*; do
+      if [ -f "$f" ] && agy_listener_live "$f" && [ "$(sed -n 3p "$f" 2>/dev/null)" = "$conv" ]; then return 0; fi
+    done
+    jq -nc --arg reason "Anderton inbox: no inbox listener runs for $(claim_name "$r") in this conversation, so messages for it wait. Start it now: $(agy_listener_start "$r"). Then end your turn." \
+      '{decision: "continue", reason: $reason}'
+    return 0
+  done
+}
+if [ "${1:-}" = --agy-stop ]; then
+  out=$(agy_stop "$(cat)" 2>/dev/null) || out=""
+  [ -n "$out" ] || out='{}'
+  printf '%s\n' "$out"
+  exit 0
+fi
+
 # A startup hook can arrive before Claude writes its registry. Its native session id, PID and
 # ancestry pin the launched process so a later /clear can keep custody after the ID changes.
 register_claude_launch() {
@@ -235,12 +344,13 @@ still_holds_role() {
     *) is_holder "$reg" "$record" ;;
   esac
 }
-# agy_deliver <text>: prompts the agy holder's pane with <text>, only while herdr shows that agy there, idle.
-agy_deliver() {
-  agy_check "$record"
-  [ "$agy_state" = running ] || return 1
-  case $agy_status in idle | done) ;; *) return 1 ;; esac
-  herdr agent prompt "$HERDR_PANE_ID" "$1" >/dev/null 2>&1
+# The staged notice, by its id, has reached the agy holder once a listener started with its id (agy_listen): nothing
+# here types into agy's pane. Until then the notice stays staged, and its sources, the mailbox and the block and probe
+# bookmarks, stay where they were.
+agy_hand_over() {
+  local id
+  id=$(cat "$pending/id" 2>/dev/null) || return 1
+  [ -e "$pending/received-$id" ]
 }
 
 key=$(basename "$record" .json)
@@ -291,7 +401,9 @@ until take_watch; do
         rm -f "$watcher"
       # An agy watch an earlier version of this script started records no start time, so what it runs cannot read as
       # its claim: it is replaced too.
-      elif ! same_script "$command" || { [ "$runtime" = agy ] && [ -z "$other_start" ]; }; then
+      # And an agy watch that types: one whose inbox file does not name it predates the listener.
+      elif ! same_script "$command" || { [ "$runtime" = agy ] &&
+        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; }; then
         # A watch from another install of the plugin, one an update or a reload left running, would keep the job
         # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
         kill -TERM "$other" 2>/dev/null
@@ -311,6 +423,7 @@ until take_watch; do
     *) rm -f "$watcher" ;;
   esac
 done
+[ "$runtime" != agy ] || echo "$$" > "$watcher.agy-inbox"
 probe_pid=""
 # A probe runs in its own process group, so a watch that ends must end it too.
 trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
@@ -586,9 +699,15 @@ commit_blocked() {
 }
 
 stage_delivery() {
-  local staged
+  local staged id
   staged=$(mktemp -d "$holders/.notice.XXXXXX") || return 1
-  message > "$staged/message"
+  if [ "$runtime" = agy ]; then
+    id=$(new_claim_id) || return 1
+    printf '%s\n' "$id" > "$staged/id"
+    { printf 'Anderton notice %s.\n\n' "$id"; message; } > "$staged/message"
+  else
+    message > "$staged/message"
+  fi
   printf '%s' "$peer" > "$staged/peer"
   printf '%s' "$new" > "$staged/blocked"
   if [ -n "$probe_run" ]; then
@@ -605,7 +724,8 @@ stage_delivery() {
 deliver_pending() {
   (
     take_repository_lock "$(project_root "$cwd")"
-    still_holds_role && "$scripts/codex-worker.py" notice "$record" "$pending" || exit 1
+    still_holds_role || exit 1
+    if [ "$runtime" = agy ]; then agy_hand_over || exit 1; else "$scripts/codex-worker.py" notice "$record" "$pending" || exit 1; fi
     if [ -s "$pending/peer" ]; then finish_peer "$(cat "$pending/peer")" locked; fi
   ) || return 1
   new=$(cat "$pending/blocked")
@@ -668,7 +788,7 @@ while still_holds_role; do
   # Only the lock's owner watches: a watch that lost it leaves, and one whose lock vanished takes it back.
   if [ "$(watch_owner)" != "$$" ] && ! take_watch; then exit 0; fi
   emit_statuses
-  if [ "$runtime" = codex ] && [ -d "$pending" ]; then
+  if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
     now=$(cd "$cwd" 2>/dev/null &&
       ANDERTON_PENDING_PROBE_STAGE="$pending/probe/stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
         "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
@@ -734,23 +854,12 @@ EOF
     fi
   done
   if [ -n "$new$peer$probe_news$probe_alert" ]; then
-    if [ "$runtime" = codex ]; then
+    if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
+      # Staged once, then committed under the repository lock for the claim this watch serves once it has the notice;
+      # the block and probe bookmarks advance only then, and until then it stays staged for the next pass.
       if stage_delivery; then
         rm -f "$blocked_backlog"
         deliver_pending
-      fi
-    elif [ "$runtime" = agy ]; then
-      # Delivered only to the claim this watch serves, into the pane it read with that claim, checked and prompted under
-      # the repository lock; the block and probe bookmarks advance under the same lock, once the prompt has gone.
-      if (take_repository_lock "$(project_root "$cwd")" 75 && still_holds_role && agy_deliver "$(message)" &&
-        { [ -z "$peer" ] || finish_peer "$peer" locked || true; } && rm -f "$blocked_backlog" && commit_blocked && commit_probe); then
-        probe_run=""
-      else
-        # A busy or unreadable pane takes nothing: the blocks wait in the backlog, and the probe runs again later.
-        { cat "$blocked_backlog" 2>/dev/null; printf '%s\n' "$new"; } | grep . | sort -u > "$blocked_backlog.tmp" &&
-          mv -f "$blocked_backlog.tmp" "$blocked_backlog"
-        rm -rf "$probe_run"
-        probe_run=""
       fi
     else
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
