@@ -1304,6 +1304,7 @@ repo_record=$(holder_path "$(project_root "$alpha")")
 if [ -e "$repo_record" ]; then mv "$repo_record" "$work/ev-repo-record.bak"; fi
 set +e
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" >/dev/null 2>&1)
+# shellcheck disable=SC2034 # read by the check below
 repo_status=$?
 set -e
 check "the repository's role, which has no scope, or a scope with anything but plain ids, emits nothing" eval '
