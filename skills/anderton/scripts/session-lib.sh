@@ -1182,14 +1182,15 @@ take_repository_lock() {
 # in the background with the event as JSON on stdin. It never delays a hook: it is detached, killed after
 # ANDERTON_EVENT_TIMEOUT seconds (default 3), and its output and exit status are ignored. Unset, nothing runs.
 # emit_event <claim id> <scope> <kind> [field=value ...], fields being status, milestoneKind and worker, plus
-# link=<url> repeated. Nothing is sent without a claim id or for a scope other than workgroup:<id>[/<project>].
-event_scope_re='^workgroup:[a-z][a-z0-9-]{0,62}(/[a-z0-9][a-z0-9.-]{0,63})?$'
+# link=<url> repeated. Nothing is sent without a claim id, for the repository's role, which has no scope, or for a
+# scope that is not <id>[/<id>].
+event_scope_re='^[a-z0-9][a-z0-9.:-]{0,127}(/[a-z0-9][a-z0-9.-]{0,63})?$'
 event_link_re='^https://github\.com/[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/(pull|issues)/[0-9]{1,9}$'
 emit_event() {
   local claim=$1 scope=$2 kind=$3 json field cmd=${ANDERTON_EVENT_COMMAND:-} timeout=${ANDERTON_EVENT_TIMEOUT:-3}
   shift 3
   [ -n "$cmd" ] && [ -n "$claim" ] || return 0
-  # Only a role claimed for a workgroup has anywhere on the host to show, and only a scope of plain ids is passed on.
+  # Only a scope of plain ids is passed on: the host gets no text a session wrote.
   [[ $scope =~ $event_scope_re ]] || return 0
   case $timeout in '' | *[!0-9]*) timeout=3 ;; esac
   # Base 10: a leading zero would make bash read 08 as a bad octal number and the watchdog would never fire.

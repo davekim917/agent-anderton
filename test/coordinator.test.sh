@@ -277,15 +277,15 @@ git -C "$tmp/ops-repo" init -q
 git -C "$tmp/site-repo" init -q
 ops_root=$(cd "$tmp/ops-repo" && pwd -P)
 site_root=$(cd "$tmp/site-repo" && pwd -P)
-ops_claim="$claims/$(printf '%s\nscope=%s' "$ops_root" workgroup:fixture-ops | git hash-object --stdin).json"
+ops_claim="$claims/$(printf '%s\nscope=%s' "$ops_root" team:fixture-ops | git hash-object --stdin).json"
 ops_box=$(mailbox_of "$ops_claim")
-jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"workgroup:fixture-ops", provider:"codex",
+jq -nc --arg root "$ops_root" --arg home "$CODEX_HOME" '{root:$root, scope:"team:fixture-ops", provider:"codex",
   sessionId:"019a0000-eeee-7222-8333-444455556666", codexHome:$home, name:"ops-anderton", claimId:"fixture-ops-claim", inbox:"mailbox-1"}' > "$ops_claim"
 codex_role "$script/role-message.sh" --to ops-anderton "RESULT: the catalog export moved to Thursday; drop the Wednesday queue run."
 jq -e '.text == "RESULT: the catalog export moved to Thursday; drop the Wednesday queue run."
   and .from == "fixture-codex" and .fromScope == "tools"' "$ops_box"/[0-9]*.json >/dev/null
 jq -e 'has("peerMessage") | not' "$ops_claim" >/dev/null
-codex_role "$script/role-message.sh" --project workgroup:fixture-ops "QUESTION: keep the Friday run? I recommend yes."
+codex_role "$script/role-message.sh" --project team:fixture-ops "QUESTION: keep the Friday run? I recommend yes."
 [ "$(mail_count "$ops_box")" = 2 ]
 # A claim that names no inbox is held by an earlier version: a message goes to its single peerMessage, which its watch
 # reads, and while that is taken the send fails and says why.

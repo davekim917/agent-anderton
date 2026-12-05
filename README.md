@@ -265,8 +265,7 @@ that send held and read from its transcript, as a Codex Anderton reads one. Know
 that milestone in other words can be reported twice after a take-over, by a Codex Anderton too; only a reply with the
 same text is dropped.
 
-A "workgroup" Anderton is the same thing in a workgroup's own
-repository: the role is per repository, and per named project with `--project`.
+Like any Anderton, an agy Anderton holds its repository's role, or a named project's with `--project`.
 
 ### Prepare agy workers
 
@@ -514,9 +513,8 @@ the Anderton when an owned session blocks on a person.
 
 **Can I have more than one?**
 
-Yes, one per project or workgroup. Open an Anderton for each thing you're working on in the same repo
-(`claim.sh --project <name>`, or invoke the skill and name the project; a workgroup's is
-`--project workgroup:<id>`). One session holds one role. Each Anderton answers to you in its own tab:
+Yes, one per project. Open an Anderton for each thing you're working on in the same repo
+(`claim.sh --project <name>`, or invoke the skill and name the project). One session holds one role. Each Anderton answers to you in its own tab:
 
 - **The repository's Anderton** owns the host: deploys and restarts, the review and merge of host-level
   changes, and work that spans repositories.
@@ -524,13 +522,12 @@ Yes, one per project or workgroup. Open an Anderton for each thing you're workin
   same merge policy as the repository's Anderton unless you give it another. It sends its deploy requests
   to the repository's Anderton, as `DEPLOY:`, since two sessions that both ship is the problem this exists
   to stop.
-- **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
-Andertons message each other only about something they both touch. A project's or workgroup's Anderton
+Andertons message each other only about something they both touch. A project's Anderton
 writes to the repository's only when its work involves something that one owns or is also touching: a
 change it needs deployed, host code they are both changing, a host problem it hit, or a fix that affects
 host-level work ("DEPLOY: the export fix, merged in <PR link>; it restarts the shared scheduler"). The
-repository's writes to a project's or workgroup's only when its own change affects that scope ("The
+repository's writes to a project's only when its own change affects that project ("The
 shared scheduler moved to a new config path in <PR link>; your nightly export reads the old one"). Any
 of them may hand off work another owns, or ask a question only another can answer. None monitors
 another's tab or workers, relays a worker's progress, reports routine status upward, or expects another
@@ -538,7 +535,7 @@ to approve anything: your approvals come from you. This is the skill's instructi
 script checks whether a message is warranted.
 
 `role-message.sh --to <name or scope> '<message>'` reaches any live Anderton on the machine, in any
-repository, project or workgroup, whatever runtime either end runs (`--root <path>` narrows it to one
+repository or project, whatever runtime either end runs (`--root <path>` narrows it to one
 repository; with no `--to` it goes to the repository's Anderton). A name or scope is looked up in your own
 repository first, and on the whole machine when no live Anderton there matches. Each message is its own file
 in the role's mailbox, `~/.claude/anderton/mailbox/<role key>/`, keyed by repository and scope as the claim file is,
@@ -763,7 +760,7 @@ ending that turn starts a new watch. Without it, a quiet role would stop being w
 A machine can also be told what its Anderton roles are doing, with no text from them. Set
 **`ANDERTON_EVENT_COMMAND`** in the sessions' environment to a command, and each event runs it once in the
 background with one JSON object on stdin: `{claimId, scope, kind, status?, milestoneKind?, links?, worker?}`.
-Only a role claimed with `--project workgroup:<id>[/<project>]` emits, and its events are:
+Only a project's role (`claim.sh --project <name>`) emits, never the repository's, and its events are:
 - `start`, from the claim (not a rebind) and from each `spawn.sh`, with `worker`;
 - `status`: `working` when a Claude holder's or worker's turn starts (a `UserPromptSubmit` hook, which prints
   nothing) and `idle` when it ends (the `Stop` hook), so a long turn shows working throughout; the holder's watch adds
@@ -780,7 +777,7 @@ its claim as `spawnerClaimId`. The command never holds a script up or fails it: 
 the caller's descriptors, is ended after `ANDERTON_EVENT_TIMEOUT` seconds (3), and its output and exit status are
 ignored, and it runs in its own process group, which the timeout ends with `TERM` and then `KILL`. Unset, the prompt
 hook returns before reading anything; set, it hands the lookup to a detached job. A scope is passed on only when it
-is `workgroup:` and plain ids, and a link only as a PR or issue URL rebuilt from its parts. A Codex holder or worker
+is a plain id: lowercase letters, digits, `.`, `-` and `:`, with at most one `/` followed by a second plain id, and a link only as a PR or issue URL rebuilt from its parts. A Codex holder or worker
 reports no status, since it has no registry entry. Known limit: a take-over while `spawn.sh` waits for its brief can
 record the new holder's claim on a worker the old holder started, so that worker's events show under the new claim.
 

@@ -188,8 +188,8 @@ to_role_holder() {
 }
 
 # After /reload-plugins a running session can load this hook without claim.sh's preflight. With no python3 the parser
-# cannot run: the send passes, Claude is told in the call's context (it never sees a passing hook's stderr), and a
-# workgroup worker's host hears it once per session.
+# cannot run: the send passes, Claude is told in the call's context (it never sees a passing hook's stderr), and, for
+# a project role's worker, the host's event command hears it once per session.
 warn_no_parser() {
   command -v python3 >/dev/null 2>&1 && return 0
   local line="anderton: python3 is missing, so this report was not recorded as a milestone. Install python3."
