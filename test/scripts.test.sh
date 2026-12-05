@@ -1326,6 +1326,16 @@ check "a project name ending in a newline is refused, so no later turn emits und
   [ "$nl_status" -eq 2 ] && printf "%s" "$nl_out" | grep -q "control character" && [ ! -e "$nl_record" ] && sleep 0.5 &&
   [ "$(grep -c . "$events")" -eq "$count" ]'
 rm -f "$nl_record"
+# Under a UTF-8 locale [[:cntrl:]] also matches U+2029; only ASCII control characters are refused.
+ps_name="team:ops$(printf '\342\200\251')api"
+ps_record=$(holder_path "$(project_root "$alpha")" "$ps_name")
+set +e
+(cd "$alpha" && env LC_ALL=C.UTF-8 CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project "$ps_name" >/dev/null 2>&1)
+# shellcheck disable=SC2034 # read by the check below
+ps_status=$?
+set -e
+check "under a UTF-8 locale, a name with a Unicode paragraph separator still claims" eval '[ "$ps_status" -eq 0 ] && [ -e "$ps_record" ]'
+rm -f "$ps_record"
 repo_record=$(holder_path "$(project_root "$alpha")")
 if [ -e "$repo_record" ]; then mv "$repo_record" "$work/ev-repo-record.bak"; fi
 set +e

@@ -47,9 +47,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 # Every reader takes a name back through command substitution, which drops a trailing newline: such a name would be
-# one name when claimed and another when read.
+# one name when claimed and another when read. The bytes are listed, since [[:cntrl:]] follows the locale.
+ascii_controls=$(printf '\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037\177')
 case $scope in
-  *[[:cntrl:]]*) echo "A project name cannot contain a newline or other control character." >&2; exit 2 ;;
+  *["$ascii_controls"]*) echo "A project name cannot contain a newline or other ASCII control character." >&2; exit 2 ;;
 esac
 if [ -n "$every" ]; then
   case $every in
