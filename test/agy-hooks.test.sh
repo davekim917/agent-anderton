@@ -166,7 +166,8 @@ BLOCK
 }
 tr_set() { # tr_set <jq filter on the block> [home]: the saved registration plus that termrover entry, read-only
   chmod u+w "$file"
-  printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "${2:-$home}")" ".termrover = (\$t | $1)" > "$file.tmp" && mv -f "$file.tmp" "$file"
+  printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "${2:-$home}")" ".termrover = (\$t | $1)" > "$file.tmp"
+  mv -f "$file.tmp" "$file"
   chmod 0444 "$file"
 }
 tr_set .
@@ -210,6 +211,21 @@ out=$(env HOME="$qhome" PATH="$work/bin:/usr/bin:/bin" "$scripts/agy-hooks.sh" c
 status=$?
 set -e
 check "check refuses TermRover's entry for a home whose path holds a quote" eval '[ "$status" -eq 1 ] && contains "termrover entry other than"'
+# jq reads a path that is not valid UTF-8 as another path. macOS cannot make one, so this runs where the file system can.
+bhome="$work/b$(printf '\377')home"
+if mkdir -p "$bhome/.gemini/config" 2>/dev/null; then
+  printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$bhome")" 'del(.herdr) + {termrover: $t}' > "$bhome/.gemini/config/hooks.json"
+  chmod 0444 "$bhome/.gemini/config/hooks.json"
+  set +e
+  out=$(env HOME="$bhome" PATH="$work/bin:/usr/bin:/bin" "$scripts/agy-hooks.sh" check 2>&1)
+  status=$?
+  set -e
+  check "check refuses TermRover's entry for a home whose path is not valid UTF-8" eval '[ "$status" -eq 1 ] && contains "termrover entry other than"'
+fi
+# agy skips a hooks.json holding two JSON values, guard and all.
+chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0444 "$file"
+refused "check refuses a registration agy would skip, holding two JSON values" "is not one JSON object"
+restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
 rm "$file" && mv "$work/hooks.real" "$file"
