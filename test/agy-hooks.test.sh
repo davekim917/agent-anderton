@@ -256,6 +256,36 @@ chmod 0644 "$file"
 hooks register --guard "$guard"
 check "and register names it among the other hooks" eval '[ "$status" -eq 1 ] && contains "holds other hooks (\"\")"'
 restore
+# agy drops one leading byte-order mark before it parses, and refuses a second.
+chmod u+w "$file"; { printf '\357\273\277'; printf '%s' "$saved"; } > "$file"; chmod 0444 "$file"
+hooks check
+check "check accepts a registration behind one byte-order mark, as agy does" [ "$status" -eq 0 ]
+chmod u+w "$file"; { printf '\357\273\277\357\273\277'; printf '%s' "$saved"; } > "$file"; chmod 0444 "$file"
+refused "and refuses one behind two" "is not JSON agy would load"
+restore
+tr_raw 's/agy stop;/agy stop\\udc00;/'
+refused "check refuses TermRover's entry holding an unpaired surrogate escape" "unpaired surrogate"
+restore
+# The file is read once: a registration replaced between reads is either what was checked or not used. Here python3
+# swaps a file of two JSON values, which agy would skip, for the saved registration as it starts.
+real_python=$(command -v python3)
+mkdir -p "$work/shim"
+cat > "$work/shim/python3" <<'SHIM'
+#!/bin/sh
+[ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"
+exec "$REAL_PYTHON" "$@"
+SHIM
+chmod +x "$work/shim/python3"
+chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0644 "$file"
+printf '%s' "$saved" > "$work/swap.json"
+set +e
+out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_FROM="$work/swap.json" SWAP_TO="$file" \
+  "$scripts/agy-hooks.sh" register --guard "$guard" 2>&1)
+status=$?
+set -e
+check "register writes back only what it checked, though the file changed while it read" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -s length "$file")" = 1 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
 rm "$file" && mv "$work/hooks.real" "$file"

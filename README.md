@@ -314,7 +314,8 @@ Before it starts agy, `spawn.sh` runs `agy-hooks.sh check`. The check refuses un
   TermRover's must be the block it writes for this home: `PreToolUse` and `PostToolUse` (matcher `*`), `PreInvocation`
   and `Stop`, each running `$HOME/.termrover/termrover-hook agy <event>` inside `/bin/sh -c '…; exit 0'` with a
   10-second timeout;
-- the file is read-only, and one JSON object agy's parser reads: valid UTF-8, no key twice in one object, integer
+- the file is read-only, and one JSON object agy's parser reads (after one leading byte-order mark, which agy drops):
+  valid UTF-8, no unpaired surrogate escape, no key twice in one object, integer
   timeouts written as integers (agy refuses `10.0` or `1e1` and then skips the whole file, guard included);
 - the guard and `bun` are in place;
 - neither of agy's other global hook files defines hooks;

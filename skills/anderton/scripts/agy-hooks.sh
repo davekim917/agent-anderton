@@ -28,8 +28,9 @@ hook_timeout=3660
 config="$HOME/.gemini/config"
 file="$config/hooks.json"
 herdr_script="$config/hooks/herdr-agent-state.sh"
-# Reads <file> as agy's parser does, which refuses what jq accepts: anything but one object in valid UTF-8, a key twice
-# in one object, a number that is not an integer literal or is beyond the int32 agy decodes a timeout into, NaN.
+# Reads <file> once, as agy's parser does, and prints it compact. agy drops one leading byte-order mark, then refuses what
+# jq would accept and normalize: anything but one object in valid UTF-8, a key twice in one object, a number that is not
+# an integer literal or is beyond the int32 agy decodes a timeout into, NaN. An unpaired surrogate escape is refused too.
 strict_json='
 import json, sys
 def pairs(items):
@@ -44,13 +45,36 @@ def integer(literal):
     return value
 def refuse(literal):
     raise ValueError("the number %s is not an integer literal" % literal)
+def whole(text):
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        raise ValueError("a string holds an unpaired surrogate escape")
+def walk(value):
+    if isinstance(value, dict):
+        for name, item in value.items():
+            whole(name)
+            walk(item)
+    elif isinstance(value, list):
+        for item in value:
+            walk(item)
+    elif isinstance(value, str):
+        whole(value)
 try:
-    value = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"), object_pairs_hook=pairs,
-                       parse_int=integer, parse_float=refuse, parse_constant=refuse)
+    with open(sys.argv[1], "rb") as source:
+        data = source.read()
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    text = data.decode("utf-8")
+    if text.strip(" \t\n\r") == "":
+        value = {}
+    else:
+        value = json.loads(text, object_pairs_hook=pairs, parse_int=integer, parse_float=refuse, parse_constant=refuse)
     if not isinstance(value, dict):
         raise ValueError("not an object")
-except (ValueError, UnicodeDecodeError) as error:
-    sys.exit(str(error).splitlines()[0])
+    walk(value)
+except (ValueError, UnicodeDecodeError, OSError) as error:
+    print(str(error).splitlines()[0])
+    sys.exit(1)
+print(json.dumps(value, separators=(",", ":")))
 '
 
 die() {
@@ -113,19 +137,18 @@ guard_ready() { # guard_ready <checkout>
 }
 
 # Dies unless $file is a regular file of its own, whose content is one JSON object agy can read, which it prints compact.
+# The file is read once, so what is checked is what is used.
 current_hooks() {
-  local text reason
+  local out
   [ ! -L "$config" ] || die "$config is a symbolic link; agy-hooks will not write through it."
   [ ! -L "$file" ] || die "$file is a symbolic link, whose target could stay writable."
   [ -e "$file" ] || { echo '{}'; return 0; }
   [ -f "$file" ] || die "$file is not a regular file."
   [ -z "$(find "$file" -links +1 2>/dev/null)" ] || die "$file has another hard link, which would keep it writable elsewhere."
-  text=$(cat "$file") || die "could not read $file."
-  [ -n "$(printf '%s' "$text" | tr -d '[:space:]')" ] || { echo '{}'; return 0; }
   # agy skips the whole file, guard included, on anything its parser refuses, where jq would accept and normalize it.
   command -v python3 >/dev/null 2>&1 || die "python3 is not on PATH, so $file cannot be read as strictly as agy reads it."
-  reason=$(python3 -I -c "$strict_json" "$file" 2>&1) || die "$file is not JSON agy would load ($reason)."
-  printf '%s' "$text" | jq -c . 2>/dev/null || die "$file is not a JSON object."
+  out=$(python3 -I -c "$strict_json" "$file") || die "$file is not JSON agy would load (${out:-could not read it})."
+  printf '%s' "$out" | jq -c . 2>/dev/null || die "$file is not a JSON object."
 }
 
 register() {
