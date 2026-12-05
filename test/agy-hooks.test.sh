@@ -154,6 +154,62 @@ restore
 chmod u+w "$file"; jq -c '.herdr.PreInvocation[0].command = "bash /example/other.sh session"' "$file" > "$file.tmp" && mv -f "$file.tmp" "$file"; chmod 0444 "$file"
 refused "check refuses a herdr entry herdr does not write" "herdr entry other than"
 restore
+# TermRover's agy notifications, as TermRover writes them for a home: check accepts exactly that block, and register keeps
+# it; any other termrover entry is refused, in hooks.json or in a workspace.
+termrover_block() { # termrover_block <home>
+  jq -c --arg h "$1" 'walk(if type == "string" then gsub("@HOME@"; $h) else . end)' <<'BLOCK'
+{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy tool; exit 0'","timeout":10}]}],
+ "PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy cancel; exit 0'","timeout":10}]}],
+ "PreInvocation":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy cancel; exit 0'","timeout":10}],
+ "Stop":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy stop; exit 0'","timeout":10}]}
+BLOCK
+}
+tr_set() { # tr_set <jq filter on the block> [home]: the saved registration plus that termrover entry, read-only
+  chmod u+w "$file"
+  printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "${2:-$home}")" ".termrover = (\$t | $1)" > "$file.tmp" && mv -f "$file.tmp" "$file"
+  chmod 0444 "$file"
+}
+tr_set .
+hooks check
+check "check accepts TermRover's agy notifications as TermRover writes them" [ "$status" -eq 0 ]
+tr_block=$(termrover_block "$home")
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "register keeps TermRover's entry as it is, and locks the file again" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -c .termrover "$file")" = "$tr_block" ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\",\"termrover\"]" ] &&
+  [ "$(perms)" = "-r--r--r--" ]'
+hooks check
+check "and check accepts what register wrote" [ "$status" -eq 0 ]
+tr_refused() { # tr_refused <what> <jq filter on the block> [home]
+  tr_set "$2" "${3:-}"
+  refused "check refuses TermRover's entry with $1" "termrover entry other than"
+}
+tr_refused "another command" '.PreToolUse[0].hooks[0].command |= sub("; exit 0"; "; id; exit 0")'
+tr_refused "a wrapper that passes on the hook's exit status" '.Stop[0].command |= sub("; exit 0"; "")'
+tr_refused "a wrapper that exits 1" '.PreInvocation[0].command |= sub("exit 0"; "exit 1")'
+tr_refused "an extra event" '. + {SessionStart: .PreInvocation}'
+tr_refused "an extra field" '.PreToolUse[0].hooks[0].async = true'
+tr_refused "an extra handler" '.PostToolUse[0].hooks += .PostToolUse[0].hooks'
+tr_refused "a missing event" 'del(.PostToolUse)'
+tr_refused "a longer timeout" '.Stop[0].timeout = 3600'
+tr_refused "another home's hook" . /elsewhere
+tr_set '. + {enabled: true}'
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "register refuses any other termrover entry" eval '[ "$status" -eq 1 ] && contains "holds other hooks (termrover)"'
+hooks register --guard "$guard" --replace
+check "and drops it with --replace" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+restore
+# A home whose path holds a quote would make the sh -c string another program, though it matched.
+qhome="$work/q\"home"
+mkdir -p "$qhome/.gemini/config"
+printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$qhome")" 'del(.herdr) + {termrover: $t}' > "$qhome/.gemini/config/hooks.json"
+chmod 0444 "$qhome/.gemini/config/hooks.json"
+set +e
+out=$(env HOME="$qhome" PATH="$work/bin:/usr/bin:/bin" "$scripts/agy-hooks.sh" check 2>&1)
+status=$?
+set -e
+check "check refuses TermRover's entry for a home whose path holds a quote" eval '[ "$status" -eq 1 ] && contains "termrover entry other than"'
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
 rm "$file" && mv "$work/hooks.real" "$file"
@@ -169,6 +225,8 @@ printf '{}' > "$home/.gemini/hooks.json"
 mkdir -p "$work/wt/.agent"
 jq -nc --arg k "$key" '{($k): {enabled: false}}' > "$work/wt/.agent/hooks.json"
 refused "check refuses a workspace hooks.json that would override the guard" "could override" --workspace "$work/wt"
+printf '{"termrover":{"enabled":false}}' > "$work/wt/.agent/hooks.json"
+refused "and one that would replace TermRover's entry" "could override" --workspace "$work/wt"
 rm "$work/wt/.agent/hooks.json"
 hooks check --workspace "$work/wt"
 check "and accepts that workspace once it names neither entry" [ "$status" -eq 0 ]
