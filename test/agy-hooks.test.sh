@@ -303,6 +303,17 @@ set -e
 check "register leaves a newer read-only registration that landed after it read the file" eval '[ "$status" -eq 0 ] &&
   contains "already registered" && [ "$(cat "$file")" = "$newer" ]'
 restore
+# But one without the guard that lands after the read is no registration: register says so, and never that it is done.
+printf '%s' "$saved" | jq -c --arg k "$key" 'del(.[$k])' > "$work/swap.json"
+chmod 0444 "$work/swap.json"
+set +e
+out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_FROM="$work/swap.json" SWAP_TO="$file" \
+  SWAP_AFTER=1 "$scripts/agy-hooks.sh" register --guard "$guard" 2>&1)
+status=$?
+set -e
+check "register fails loudly when a read-only file without the guard replaced the registration after it read it" eval '[ "$status" -eq 1 ] &&
+  contains "changed while register ran" && ! contains "already registered" && ! contains "Registered the agy guard"'
+restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
 rm "$file" && mv "$work/hooks.real" "$file"

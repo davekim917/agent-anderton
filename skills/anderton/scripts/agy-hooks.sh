@@ -152,7 +152,7 @@ current_hooks() {
 }
 
 register() {
-  local guard="" replace="" hooks others updated tmp termrover
+  local guard="" replace="" hooks others updated tmp termrover outcome
   while [ $# -gt 0 ]; do
     case $1 in
       --guard) [ $# -ge 2 ] || die "--guard needs a bootstrap checkout."; guard=$2; shift 2 ;;
@@ -186,14 +186,20 @@ register() {
     '(if has("herdr") then {herdr: .herdr} else {} end) + (if $termrover != "" then {termrover: .termrover} else {} end) +
       {($key): $guard, ($inbox_key): $inbox}')
   if [ -f "$file" ] && [ ! -w "$file" ] && [ "$hooks" = "$updated" ]; then
-    echo "The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
+    outcome="The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
   else
     tmp=$(mktemp "$config/.hooks.json.XXXXXX") || die "could not write in $config."
     printf '%s' "$updated" > "$tmp"
     chmod 0444 "$tmp"
     mv -f "$tmp" "$file"
-    echo "Registered the agy guard ($guard/plugins/workflow-agents/hooks/agy-guard.sh) and the Anderton inbox's Stop hook ($scripts_dir/watch.sh) in $file, read-only. agy sessions started from now on load them."
+    outcome="Registered the agy guard ($guard/plugins/workflow-agents/hooks/agy-guard.sh) and the Anderton inbox's Stop hook ($scripts_dir/watch.sh) in $file, read-only. agy sessions started from now on load them."
   fi
+  # Success is what is on disk now, read once more: another writer may have replaced the file since it was read.
+  if [ -w "$file" ] || ! current_hooks | jq -e --arg key "$key" --argjson guard "$(guard_entry "$guard")" \
+    --arg inbox_key "$inbox_key" --argjson inbox "$(inbox_entry "$scripts_dir")" '.[$key] == $guard and .[$inbox_key] == $inbox' >/dev/null; then
+    die "$file changed while register ran and no longer holds the guard's and the inbox's entries, read-only, as register writes them; rerun agy-hooks.sh register."
+  fi
+  echo "$outcome"
   if [ -f "$herdr_script" ] && ! printf '%s' "$updated" | jq -e 'has("herdr")' >/dev/null; then
     echo "herdr's antigravity-cli hook script is installed, but its entry is not in $file: herdr cannot write a read-only file. Run chmod u+w $file, then herdr integration install antigravity-cli, then this again."
   fi
