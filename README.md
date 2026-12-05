@@ -296,7 +296,8 @@ normal `gh` login. agy's guard hook, from your bootstrap checkout, gates every t
    `plugins/workflow-agents/hooks/agy-guard.sh` in place, as Claude Code runs the checkout's guard hooks, with a
    3660-second timeout, above the guard supervisor's own deadline. The entry points the guard at the checkout's
    `merge-scope.local.json` and `response-secrets.local.json`, and leaves the dev and lab scopes empty. It keeps
-   herdr's entry and refuses any other hook unless you pass `--replace`, which drops them. It refuses links, and
+   herdr's entry, and TermRover's `termrover` entry when it is exactly what TermRover writes for your home, and refuses
+   any other hook unless you pass `--replace`, which drops them. It refuses links, and
    leaves the file read-only (0444); rerunning it rewrites the file the same way. It also writes the Anderton inbox's
    `Stop` hook, `watch.sh --agy-stop` from the checkout you run it from, which restarts an agy Anderton's inbox
    listener at a turn's end and lets every other agy's turn end as before. agy sessions started afterwards load it.
@@ -309,7 +310,10 @@ skills/anderton/scripts/spawn.sh --provider agy --effort high <name> brief.md
 
 Before it starts agy, `spawn.sh` runs `agy-hooks.sh check`. The check refuses unless all of these hold:
 
-- the registration holds exactly the guard's entry, plus herdr's and the inbox's `Stop` hook when present;
+- the registration holds exactly the guard's entry, plus herdr's, TermRover's and the inbox's `Stop` hook when present;
+  TermRover's must be the block it writes for this home: `PreToolUse` and `PostToolUse` (matcher `*`), `PreInvocation`
+  and `Stop`, each running `$HOME/.termrover/termrover-hook agy <event>` inside `/bin/sh -c '…; exit 0'` with a
+  10-second timeout;
 - the file is read-only;
 - the guard and `bun` are in place;
 - neither of agy's other global hook files defines hooks;
