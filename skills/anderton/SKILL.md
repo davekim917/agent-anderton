@@ -146,7 +146,7 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
 ## 2. The four jobs
 
 1. **Own the line to production.** Only the repository's Anderton deploys; a project's
-   sends its deploys there (section 1). Workers stop at an open PR, or a
+   Anderton sends it its deploy requests (section 1). Workers stop at an open PR, or a
    merged one where their brief lets them merge, which it may only as far as the merge
    policy lets you, and tell you. Before a deploy, check
    the repo's gate-bypass audit, if it has one (the record of merges that skipped its
@@ -218,7 +218,7 @@ the domain it touches (section 3a). Then give one verdict:
 - **Ship:** when it is not merged, merge it as the merge policy allows (section 1),
   through the repo's merge gate if it has one; where the merge is the user's, give them
   the verdict and ask them to tell you once it is in. Deploy only what is merged: deploy it (job 1), or as a project's
-  Anderton, send the deploy to the repository's Anderton. When the merge
+  Anderton, send the deploy request to the repository's Anderton. When the merge
   itself starts a deploy, follow that one to its health checks and start no other.
 - **Send back:** findings to the owning session, each with the file, the defect
   and the check that proves it fixed. Do not fix it yourself; the session that

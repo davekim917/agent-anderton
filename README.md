@@ -524,10 +524,10 @@ Yes, one per project. Open an Anderton for each thing you're working on in the s
   to stop.
 
 Andertons message each other only about something they both touch. A project's Anderton
-writes to the repository's only when its work involves something that one owns or is also touching: a
+writes to the repository's Anderton only when its work involves something that one owns or is also touching: a
 change it needs deployed, host code they are both changing, a host problem it hit, or a fix that affects
 host-level work ("DEPLOY: the export fix, merged in <PR link>; it restarts the shared scheduler"). The
-repository's writes to a project's only when its own change affects that project ("The
+repository's Anderton writes to a project's only when its own change affects that project ("The
 shared scheduler moved to a new config path in <PR link>; your nightly export reads the old one"). Any
 of them may hand off work another owns, or ask a question only another can answer. None monitors
 another's tab or workers, relays a worker's progress, reports routine status upward, or expects another
@@ -777,7 +777,9 @@ its claim as `spawnerClaimId`. The command never holds a script up or fails it: 
 the caller's descriptors, is ended after `ANDERTON_EVENT_TIMEOUT` seconds (3), and its output and exit status are
 ignored, and it runs in its own process group, which the timeout ends with `TERM` and then `KILL`. Unset, the prompt
 hook returns before reading anything; set, it hands the lookup to a detached job. A scope is passed on only when it
-is a plain id: lowercase letters, digits, `.`, `-` and `:`, with at most one `/` followed by a second plain id, and a link only as a PR or issue URL rebuilt from its parts. A Codex holder or worker
+is a plain id: a lowercase letter or digit, then up to 127 more of those, `.`, `-` or `:`, optionally followed by `/`
+and a second id of up to 64 characters with no `:`. A project name outside that shape claims its role as usual and
+emits nothing. A link is passed on only as a PR or issue URL rebuilt from its parts. A Codex holder or worker
 reports no status, since it has no registry entry. Known limit: a take-over while `spawn.sh` waits for its brief can
 record the new holder's claim on a worker the old holder started, so that worker's events show under the new claim.
 
