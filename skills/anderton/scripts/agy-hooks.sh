@@ -65,11 +65,13 @@ termrover_entry() {
       PreInvocation: [handler($cancel)], Stop: [handler($stop)]}'
 }
 # Whether <hooks> holds TermRover's entry exactly as termrover_entry gives it, for a home whose path cannot change what
-# the sh -c string runs: no quote, backslash, dollar sign, backquote or newline.
+# the sh -c string runs: no quote, backslash, dollar sign, backquote or newline, and valid UTF-8, which jq would otherwise
+# change into another path.
 termrover_exact() { # termrover_exact <hooks>
   case $HOME in /*) ;; *) return 1 ;; esac
   case $HOME in *[\"\'\\\$\`]* | *"
 "*) return 1 ;; esac
+  [ "$(jq -rn --arg home "$HOME" '$home')" = "$HOME" ] || return 1
   printf '%s' "$1" | jq -e --argjson entry "$(termrover_entry)" '.termrover == $entry' >/dev/null
 }
 
@@ -96,8 +98,9 @@ current_hooks() {
   [ -z "$(find "$file" -links +1 2>/dev/null)" ] || die "$file has another hard link, which would keep it writable elsewhere."
   text=$(cat "$file") || die "could not read $file."
   [ -n "$(printf '%s' "$text" | tr -d '[:space:]')" ] || { echo '{}'; return 0; }
-  printf '%s' "$text" | jq -ce 'if type == "object" then . else error("not an object") end' 2>/dev/null ||
-    die "$file is not a JSON object."
+  # agy skips a file holding more than one JSON value, and with it every hook there.
+  printf '%s' "$text" | jq -sce 'if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end' 2>/dev/null ||
+    die "$file is not one JSON object."
 }
 
 register() {
