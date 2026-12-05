@@ -1146,7 +1146,7 @@ printf '%s\n' "$agents_before" > "$FAKE_AGENTS"
 mv "$work/lead-reg.bak" "$lead_reg"
 rm -f "$(holder_path "$(project_root "$alpha")" tabs)"
 
-# ANDERTON_EVENT_COMMAND: a workgroup role's claim, its workers' starts, statuses, sent reports and retirement reach
+# ANDERTON_EVENT_COMMAND: a project role's claim, its workers' starts, statuses, sent reports and retirement reach
 # the host's command as JSON on stdin. The command can never hold up or fail a script, and unset nothing runs.
 events="$work/events"
 : > "$events"
@@ -1157,13 +1157,13 @@ wait_events() { # wait_events <count>: up to five seconds for that many events
   [ "$(grep -c . "$events")" -ge "$1" ]
 }
 event() { sed -n "${1}p" "$events"; } # event <n>: the nth event
-(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null)
-ev_record=$(holder_path "$(project_root "$alpha")" workgroup:acme/ci)
+(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project team:acme/ci >/dev/null)
+ev_record=$(holder_path "$(project_root "$alpha")" team:acme/ci)
 ev_claim=$(jq -r '.claimId // empty' "$ev_record")
 check "a claim records a claim id" eval 'printf "%s" "$ev_claim" | grep -qE "^[a-f0-9-]{36}$"'
-check "and a workgroup role's claim emits its start, and nothing else" eval 'wait_events 1 &&
-  [ "$(event 1)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"workgroup:acme/ci\",\"kind\":\"start\"}" ]'
-(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project workgroup:acme/ci --rebind >/dev/null)
+check "and a project role's claim emits its start, and nothing else" eval 'wait_events 1 &&
+  [ "$(event 1)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"start\"}" ]'
+(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project team:acme/ci --rebind >/dev/null)
 check "the same session keeps its claim id, and a rebind emits nothing" eval 'sleep 0.5;
   [ "$(jq -r .claimId "$ev_record")" = "$ev_claim" ] && [ "$(grep -c . "$events")" -eq 1 ]'
 
@@ -1173,13 +1173,13 @@ BRIEF
 ev_worker="$CLAUDE_CONFIG_DIR/anderton/workers/ev-worker.json"
 check "a worker's record names the claim that started it" [ "$(jq -r .spawnerClaimId "$ev_worker")" = "$ev_claim" ]
 check "and its start is emitted under that claim" eval 'wait_events 2 &&
-  [ "$(event 2)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"workgroup:acme/ci\",\"kind\":\"start\",\"worker\":\"ev-worker\"}" ]'
+  [ "$(event 2)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"start\",\"worker\":\"ev-worker\"}" ]'
 
 ev_sid=$(jq -r .claudeLaunchId "$ev_worker")
 spawn; p_ev=$pid; session "$p_ev" "$ev_sid" "$work/wt-ev-worker" ev-worker
 send "$ev_sid" "$work/wt-ev-worker" lead-session '"RESULT: secret-client fix https://github.com/acme-org/web/pull/12/files, https://github.com/acme-org/web/tree/secret-branch and https://example.com/x, verified."'
 check "a worker's sent RESULT is a milestone: its kind and PR or issue links rebuilt from their parts, never its text" eval 'wait_events 3 &&
-  [ "$(event 3 | jq -c .)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"workgroup:acme/ci\",\"kind\":\"milestone\",\"milestoneKind\":\"RESULT\",\"worker\":\"ev-worker\",\"links\":[\"https://github.com/acme-org/web/pull/12\"]}" ] &&
+  [ "$(event 3 | jq -c .)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"milestone\",\"milestoneKind\":\"RESULT\",\"worker\":\"ev-worker\",\"links\":[\"https://github.com/acme-org/web/pull/12\"]}" ] &&
   ! grep -qE "secret-client|secret-branch|/files" "$events"'
 unset ANDERTON_EVENT_COMMAND
 gate "$ev_sid" "$work/wt-ev-worker" lead-session '"RESULT: https://github.com/acme-org/web/pull/13"'
@@ -1193,7 +1193,7 @@ check "a held message, or a send that failed, emits nothing" eval 'sleep 0.5; [ 
 PATH="$work/nopy-gate" gate "$ev_sid" "$work/wt-ev-worker" lead-session '"RESULT: https://github.com/acme-org/web/pull/14"'
 PATH="$work/nopy-gate" gate "$ev_sid" "$work/wt-ev-worker" lead-session '"RESULT: https://github.com/acme-org/web/pull/15"'
 check "with no python3, the host hears it once" eval 'wait_events 4 && sleep 0.5 && [ "$(grep -c . "$events")" -eq 4 ] &&
-  [ "$(event 4 | jq -c .)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"workgroup:acme/ci\",\"kind\":\"warning\",\"status\":\"python3-missing\",\"worker\":\"ev-worker\"}" ]'
+  [ "$(event 4 | jq -c .)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"warning\",\"status\":\"python3-missing\",\"worker\":\"ev-worker\"}" ]'
 head -n 3 "$events" > "$events.tmp" && mv "$events.tmp" "$events"
 # The once-per-session marker outlives the repeat check's cleanup of old report state.
 find "$CLAUDE_CONFIG_DIR/anderton" -name "no-python3.$ev_sid" -exec touch -t 202001010000 {} +
@@ -1209,9 +1209,9 @@ turn() { # turn <session id> <cwd>: what UserPromptSubmit runs; sets $out
 }
 ev_status() { # ev_status <status> [worker]: the status event's JSON
   if [ -n "${2:-}" ]; then
-    printf '{"claimId":"%s","scope":"workgroup:acme/ci","kind":"status","status":"%s","worker":"%s"}' "$ev_claim" "$1" "$2"
+    printf '{"claimId":"%s","scope":"team:acme/ci","kind":"status","status":"%s","worker":"%s"}' "$ev_claim" "$1" "$2"
   else
-    printf '{"claimId":"%s","scope":"workgroup:acme/ci","kind":"status","status":"%s"}' "$ev_claim" "$1"
+    printf '{"claimId":"%s","scope":"team:acme/ci","kind":"status","status":"%s"}' "$ev_claim" "$1"
   fi
 }
 mkfifo "$work/turn.fifo"
@@ -1252,16 +1252,16 @@ agents_before=$(cat "$FAKE_AGENTS")
 echo '[]' > "$FAKE_AGENTS"
 run "$scripts/retire.sh" ev-worker
 check "retiring the worker emits its done" eval 'wait_events 9 &&
-  [ "$(event 9)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"workgroup:acme/ci\",\"kind\":\"done\",\"worker\":\"ev-worker\"}" ]'
+  [ "$(event 9)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"done\",\"worker\":\"ev-worker\"}" ]'
 printf '%s\n' "$agents_before" > "$FAKE_AGENTS"
 
 started_at=$(date +%s)
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 ANDERTON_EVENT_TIMEOUT=1 \
-  ANDERTON_EVENT_COMMAND="echo \$\$ > '$work/ev-hang.pid'; exec sleep 30" "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null)
+  ANDERTON_EVENT_COMMAND="echo \$\$ > '$work/ev-hang.pid'; exec sleep 30" "$scripts/claim.sh" --project team:acme/ci >/dev/null)
 check "a command that hangs never holds up the script" [ $(($(date +%s) - started_at)) -le 2 ]
 check "and is ended after ANDERTON_EVENT_TIMEOUT" eval 'sleep 2; [ -s "$work/ev-hang.pid" ] && ! kill -0 "$(cat "$work/ev-hang.pid")" 2>/dev/null'
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 ANDERTON_EVENT_TIMEOUT=08 \
-  ANDERTON_EVENT_COMMAND="echo \$\$ > '$work/ev-hang08.pid'; exec sleep 30" "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null)
+  ANDERTON_EVENT_COMMAND="echo \$\$ > '$work/ev-hang08.pid'; exec sleep 30" "$scripts/claim.sh" --project team:acme/ci >/dev/null)
 ended() { # ended <pid file> <seconds>: true once that process is gone, within that many seconds
   local i=0
   while [ "$i" -lt "$(($2 * 10))" ]; do
@@ -1274,32 +1274,85 @@ ended() { # ended <pid file> <seconds>: true once that process is gone, within t
 check "a timeout with a leading zero is read in base 10 and still ends the command" ended "$work/ev-hang08.pid" 20
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 ANDERTON_EVENT_TIMEOUT=1 \
   ANDERTON_EVENT_COMMAND="trap '' TERM; sleep 30 & echo \$! > '$work/ev-child.pid'; echo \$\$ > '$work/ev-parent.pid'; wait" \
-  "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null)
+  "$scripts/claim.sh" --project team:acme/ci >/dev/null)
 check "the timeout ends the command's whole process group, past a TERM it ignores" eval 'sleep 4;
   [ -s "$work/ev-child.pid" ] && [ -s "$work/ev-parent.pid" ] &&
   ! kill -0 "$(cat "$work/ev-child.pid")" 2>/dev/null && ! kill -0 "$(cat "$work/ev-parent.pid")" 2>/dev/null'
 set +e
-(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 ANDERTON_EVENT_COMMAND="exit 7" "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null 2>&1)
+(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 ANDERTON_EVENT_COMMAND="exit 7" "$scripts/claim.sh" --project team:acme/ci >/dev/null 2>&1)
 status=$?
 set -e
 check "a command that fails never fails the script" [ "$status" -eq 0 ]
 # shellcheck disable=SC2034 # read by the check below
 count=$(grep -c . "$events")
-(cd "$alpha" && env -u ANDERTON_EVENT_COMMAND CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null)
+# A spy on PATH records each shell started with -c, as the event command is, and each jq call that builds an event.
+spy="$work/event-spy"
+mkdir -p "$spy"
+printf '#!/bin/sh\nif [ "$1" = -c ]; then echo shell >> "%s"; fi\nexec "%s" "$@"\n' "$spy/log" "$(command -v bash)" > "$spy/bash"
+printf '#!/bin/sh\nfor a in "$@"; do case $a in *"claimId: \\$claim,"*) echo json >> "%s" ;; esac; done\nexec "%s" "$@"\n' \
+  "$spy/log" "$(command -v jq)" > "$spy/jq"
+chmod +x "$spy/bash" "$spy/jq"
+(cd "$alpha" && env PATH="$spy:$PATH" ANDERTON_EVENT_COMMAND=: CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 \
+  "$scripts/claim.sh" --project team:acme/ci >/dev/null)
+check "the spy sees the event a set command is given, and the shell it runs in" eval 'sleep 0.5;
+  grep -qx json "$spy/log" && grep -qx shell "$spy/log"'
+rm -f "$spy/log"
+(cd "$alpha" && env -u ANDERTON_EVENT_COMMAND PATH="$spy:$PATH" CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 \
+  "$scripts/claim.sh" --project team:acme/ci >/dev/null)
+check "unset, no event is built and no command runs" eval 'sleep 0.5; [ ! -e "$spy/log" ] && [ "$(grep -c . "$events")" -eq "$count" ]'
 rm -f "$ev_record"
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project tabs >/dev/null)
-rm -f "$(holder_path "$(project_root "$alpha")" tabs)"
-for odd in "workgroup:acme/has space" "workgroup:Acme" "workgroup:acme/ci;echo"; do
+tabs_record=$(holder_path "$(project_root "$alpha")" tabs)
+# shellcheck disable=SC2034 # read by the check below
+tabs_claim=$(jq -r '.claimId // empty' "$tabs_record")
+check "any project's role emits, a plain name with no colon or slash included" eval 'wait_events $((count + 1)) &&
+  [ "$(event $((count + 1)))" = "{\"claimId\":\"$tabs_claim\",\"scope\":\"tabs\",\"kind\":\"start\"}" ]'
+rm -f "$tabs_record"
+count=$(grep -c . "$events")
+for odd in "team:acme/has space" "team:Acme" "team:acme/ci;echo"; do
   (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project "$odd" >/dev/null)
   rm -f "$(holder_path "$(project_root "$alpha")" "$odd")"
 done
-check "unset, for a scope that is not a workgroup's, or one with anything but plain ids, nothing is emitted" eval 'sleep 0.5;
+nl_name=$'team:ops/api\n'
+nl_record=$(holder_path "$(project_root "$alpha")" "$nl_name")
+set +e
+# shellcheck disable=SC2034 # read by the check below
+nl_out=$(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project "$nl_name" 2>&1)
+# shellcheck disable=SC2034 # read by the check below
+nl_status=$?
+set -e
+turn lead-1 "$alpha"
+check "a project name ending in a newline is refused, so no later turn emits under the name it reads back as" eval '
+  [ "$nl_status" -eq 2 ] && printf "%s" "$nl_out" | grep -q "control character" && [ ! -e "$nl_record" ] && sleep 0.5 &&
   [ "$(grep -c . "$events")" -eq "$count" ]'
+rm -f "$nl_record"
+# Under a UTF-8 locale [[:cntrl:]] also matches U+2029; only ASCII control characters are refused.
+ps_name="team:ops$(printf '\342\200\251')api"
+ps_record=$(holder_path "$(project_root "$alpha")" "$ps_name")
+set +e
+(cd "$alpha" && env LC_ALL=C.UTF-8 CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project "$ps_name" >/dev/null 2>&1)
+# shellcheck disable=SC2034 # read by the check below
+ps_status=$?
+set -e
+check "under a UTF-8 locale, a name with a Unicode paragraph separator still claims" eval '[ "$ps_status" -eq 0 ] && [ -e "$ps_record" ]'
+rm -f "$ps_record"
+repo_record=$(holder_path "$(project_root "$alpha")")
+if [ -e "$repo_record" ]; then mv "$repo_record" "$work/ev-repo-record.bak"; fi
+set +e
+(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" >/dev/null 2>&1)
+# shellcheck disable=SC2034 # read by the check below
+repo_status=$?
+set -e
+check "the repository's role, which has no scope, or a scope with anything but plain ids, emits nothing" eval '
+  [ "$repo_status" -eq 0 ] && [ -n "$(jq -r ".claimId // empty" "$repo_record")" ] && sleep 0.5 &&
+  [ "$(grep -c . "$events")" -eq "$count" ]'
+rm -f "$repo_record"
+if [ -e "$work/ev-repo-record.bak" ]; then mv "$work/ev-repo-record.bak" "$repo_record"; fi
 spawn; p_other_lead=$pid; session "$p_other_lead" other-lead-1 "$alpha" other-lead
-(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project workgroup:acme/ci >/dev/null)
+(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project team:acme/ci >/dev/null)
 # shellcheck disable=SC2034 # read by the check below
 first_claim=$(jq -r .claimId "$ev_record")
-(cd "$alpha" && env CLAUDE_PID="$p_other_lead" CLAUDE_CODE_SESSION_ID=other-lead-1 "$scripts/claim.sh" --project workgroup:acme/ci --take-over >/dev/null)
+(cd "$alpha" && env CLAUDE_PID="$p_other_lead" CLAUDE_CODE_SESSION_ID=other-lead-1 "$scripts/claim.sh" --project team:acme/ci --take-over >/dev/null)
 check "another session claiming the same scope gets a new claim id" eval '[ -n "$first_claim" ] &&
   [ "$(jq -r .claimId "$ev_record")" != "$first_claim" ]'
 rm -f "$ev_record"
@@ -1815,18 +1868,18 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-host.json" "$CLAUDE_CONFIG_DI
 # An Anderton in another repository is reached the same way, though the sender is recorded as its worker.
 mkdir "$work/eta"
 eta="$work/eta"
-spawn; p_wg=$pid; wg_at="$(date +%s)000"; session "$p_wg" ewg-1 "$eta" eta-workgroup "$wg_at"
-claim_status ewg-1 "$p_wg" --project workgroup:fixture-ops
-check "a workgroup's Anderton claims its role in another repository" [ "$status" -eq 0 ]
-jq -nc --arg d "$epsilon" '{name: "epsilon-fleet-a", dir: $d, spawner: "eta-workgroup", spawnerSession: "ewg-1"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
-send eea-1 "$epsilon" eta-workgroup '"The export schedule moved to Thursday; your queue job can drop its Wednesday run."'
-check "a project's Anderton writes to a workgroup's Anderton in another repository with no kind" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
-send eea-1 "$epsilon" eta-workgroup '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
+spawn; p_wg=$pid; wg_at="$(date +%s)000"; session "$p_wg" ewg-1 "$eta" eta-ops "$wg_at"
+claim_status ewg-1 "$p_wg" --project team:fixture-ops
+check "a project's Anderton claims its role in another repository" [ "$status" -eq 0 ]
+jq -nc --arg d "$epsilon" '{name: "epsilon-fleet-a", dir: $d, spawner: "eta-ops", spawnerSession: "ewg-1"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
+send eea-1 "$epsilon" eta-ops '"The export schedule moved to Thursday; your queue job can drop its Wednesday run."'
+check "a project's Anderton writes to another project's Anderton in another repository with no kind" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+send eea-1 "$epsilon" eta-ops '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
 check "or with a RESULT:" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 send eea-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_wg.sock" '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
 check "but the same message again, by socket, is held as a repeat" eval '[ "$status" -eq 2 ] && contains "repeats, word for word"'
-session "$p_wg" ewg-2 "$eta" eta-workgroup "$wg_at"
-send eea-1 "$epsilon" eta-workgroup '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
+session "$p_wg" ewg-2 "$eta" eta-ops "$wg_at"
+send eea-1 "$epsilon" eta-ops '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
 check "though not to the same process once it runs a new session, after /clear" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
 
