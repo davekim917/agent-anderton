@@ -224,7 +224,37 @@ if mkdir -p "$bhome/.gemini/config" 2>/dev/null; then
 fi
 # agy skips a hooks.json holding two JSON values, guard and all.
 chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0444 "$file"
-refused "check refuses a registration agy would skip, holding two JSON values" "is not one JSON object"
+refused "check refuses a registration agy would skip, holding two JSON values" "is not JSON agy would load"
+restore
+# agy's parser refuses what jq accepts and normalizes, and then skips the whole file, guard included: a timeout that is
+# not an integer literal, or a key written twice, even when its last value is TermRover's exact block.
+tr_raw() { # tr_raw <sed expression>: the saved registration plus TermRover's exact block, rewritten as text, read-only
+  tr_set .
+  chmod u+w "$file"
+  sed "$1" "$file" > "$file.tmp"
+  mv -f "$file.tmp" "$file"
+  chmod 0444 "$file"
+}
+tr_raw 's/"timeout":10}]}}$/"timeout":10.0}]}}/'
+refused "check refuses TermRover's Stop timeout written 10.0, which agy will not decode as an integer" "is not JSON agy would load"
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "and register will not keep it" eval '[ "$status" -eq 1 ] && contains "is not JSON agy would load"'
+tr_raw 's/"timeout":10}]}}$/"timeout":1e1}]}}/'
+refused "check refuses TermRover's Stop timeout written 1e1" "is not JSON agy would load"
+tr_raw 's/^{/{"termrover":"x",/'
+refused "check refuses a termrover key written twice, its last value TermRover's exact block" "a key appears twice"
+restore
+# A key named "" sorts before the guard, so agy runs its hook even on a call the guard denies.
+tr_set '.'
+chmod u+w "$file"
+jq -c '. + {"": {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: "/example/hook", timeout: 10}]}]}}' "$file" > "$file.tmp"
+mv -f "$file.tmp" "$file"
+chmod 0444 "$file"
+refused "check refuses a hook named \"\" beside the guard and TermRover's block" "other than the guard's and herdr's"
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "and register names it among the other hooks" eval '[ "$status" -eq 1 ] && contains "holds other hooks (\"\")"'
 restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
