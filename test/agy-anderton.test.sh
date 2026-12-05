@@ -461,12 +461,12 @@ check "then retires" eval '[ "$status" -eq 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR/and
 plain_agy w9:p78 ANDERTON_AGY_NAME=agy-proj -- "$scripts/claim.sh" --project example
 check "an agy session claims a named project's role" eval '[ "$status" -eq 0 ] && contains "project example claimed by agy session agy-"'
 
-# A workgroup's role on agy is a workgroup-scoped claim, which tells the host it started as any holder's does.
+# A project's role on agy, under a name with a colon and a slash, tells the host it started as any holder's does.
 printf '#!/bin/sh\ncat >> "%s"\n' "$FAKE/events" > "$tmp/bin/event-log"
 chmod +x "$tmp/bin/event-log"
-plain_agy w9:p80 ANDERTON_AGY_NAME=agy-wg "ANDERTON_EVENT_COMMAND=$tmp/bin/event-log" -- "$scripts/claim.sh" --project workgroup:example/demo
-check "an agy session claims a workgroup project's role" eval '[ "$status" -eq 0 ] && contains "project workgroup:example/demo claimed by agy session agy-"'
-check "and the host hears it started" eventually grep -q '"scope":"workgroup:example/demo","kind":"start"' "$FAKE/events"
+plain_agy w9:p80 ANDERTON_AGY_NAME=agy-wg "ANDERTON_EVENT_COMMAND=$tmp/bin/event-log" -- "$scripts/claim.sh" --project team:example/demo
+check "an agy session claims a namespaced project's role" eval '[ "$status" -eq 0 ] && contains "project team:example/demo claimed by agy session agy-"'
+check "and the host hears it started" eventually grep -q '"scope":"team:example/demo","kind":"start"' "$FAKE/events"
 
 # /clear starts a new conversation in the same agy process: the holder keeps the role, and its watch.
 agent_in w9:p77 agy idle conv-cleared

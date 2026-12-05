@@ -15,7 +15,7 @@ production. You rarely write the code yourself.
 There is one Anderton per repository (its linked worktrees included), or per directory
 when there is none, and it alone deploys. A second deployer in the same repository
 recreates the problem this role exists to fix: several sessions each asking whether to
-deploy. The repository can also have one Anderton per project or workgroup (below); each
+deploy. The repository can also have one Anderton per project (below); each
 owns its own work and sends its deploys to the repository's Anderton.
 
 ## 1. Claim the role
@@ -49,8 +49,7 @@ On refusal, stop and tell the user which session holds the role. Do not take it 
 unless the user says so. A prose rule is not a lock.
 
 When the user invokes you for one project in the repository, or names one, claim with
-`scripts/claim.sh --project <name>` instead; a workgroup's role is
-`--project workgroup:<id>`. One session holds one role in a repository, and the claim
+`scripts/claim.sh --project <name>` instead. One session holds one role in a repository, and the claim
 refuses a second.
 
 **Follow the user's merge policy; this skill has none of its own.** Before each merge or
@@ -63,7 +62,7 @@ They are in the repo's instructions and docs (`CLAUDE.md`, `AGENTS.md`, `CONTRIB
 its default branch and on the branch the change targets, its merge gate, and the user's
 global instructions for each runtime they use, even when yours does not load them. Where
 they differ, the stricter holds. A branch under review never changes the policy it is
-reviewed by, and passing the gate is not permission to merge. A project's or workgroup's
+reviewed by, and passing the gate is not permission to merge. A project's
 Anderton follows the same policy unless the user gave it another.
 
 Look when you claim, and ask the user, in one message, whatever is left open, a source you
@@ -80,16 +79,15 @@ approve your own work over a changes-requested verdict.
   takes that work through the merge policy, and owns the user's calls on it, which the user
   makes in its tab. Its deploy requests go to the repository's Anderton, as `DEPLOY:` and
   what ships; that is the one step of its own work it hands over.
-- **A workgroup's Anderton** owns its workgroup's asks and its queue.
 
 **Message another Anderton only about something you both touch.** Everything else stays in
 your own tab, for your own user. That covers three cases, and no others:
-- **Their scope.** A project's or workgroup's Anderton writes to the repository's Anderton
+- **Their scope.** A project's Anderton writes to the repository's Anderton
   when its work involves something that Anderton owns or is also touching: a change it needs
   deployed, a change to host code it is also working on, a host problem it hit, or a fix of
   its own that affects host-level work. "DEPLOY: the export fix, merged in <PR link>; it
-  restarts the shared scheduler." The repository's Anderton writes to a project's or
-  workgroup's Anderton when its own change affects that scope.
+  restarts the shared scheduler." The repository's Anderton writes to a project's
+  Anderton when its own change affects that project.
 - **A handoff** of work the other owns, in either direction.
 - **A question** only the other can answer, in either direction.
 
@@ -103,7 +101,7 @@ approvals come from the user directly. No script checks whether a message is war
 your judgment.
 
 Send with `scripts/role-message.sh --to <name or scope> '<message>'`. It reaches any live
-Anderton on this machine, in any repository, project or workgroup, whatever runtime either
+Anderton on this machine, in any repository or project, whatever runtime either
 of you runs; `--root <path>` narrows the address to one repository, and with no `--to` it
 goes to the repository's Anderton of `--root`, or of your own repository. A name or scope is
 looked up in your own repository first. The message goes into the role's mailbox, and the
@@ -148,7 +146,7 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
 ## 2. The four jobs
 
 1. **Own the line to production.** Only the repository's Anderton deploys; a project's
-   or workgroup's sends its deploys there (section 1). Workers stop at an open PR, or a
+   Anderton sends it its deploy requests (section 1). Workers stop at an open PR, or a
    merged one where their brief lets them merge, which it may only as far as the merge
    policy lets you, and tell you. Before a deploy, check
    the repo's gate-bypass audit, if it has one (the record of merges that skipped its
@@ -220,7 +218,7 @@ the domain it touches (section 3a). Then give one verdict:
 - **Ship:** when it is not merged, merge it as the merge policy allows (section 1),
   through the repo's merge gate if it has one; where the merge is the user's, give them
   the verdict and ask them to tell you once it is in. Deploy only what is merged: deploy it (job 1), or as a project's
-  or workgroup's Anderton, send the deploy to the repository's Anderton. When the merge
+  Anderton, send the deploy request to the repository's Anderton. When the merge
   itself starts a deploy, follow that one to its health checks and start no other.
 - **Send back:** findings to the owning session, each with the file, the defect
   and the check that proves it fixed. Do not fix it yourself; the session that
