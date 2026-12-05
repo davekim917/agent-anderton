@@ -154,8 +154,227 @@ restore
 chmod u+w "$file"; jq -c '.herdr.PreInvocation[0].command = "bash /example/other.sh session"' "$file" > "$file.tmp" && mv -f "$file.tmp" "$file"; chmod 0444 "$file"
 refused "check refuses a herdr entry herdr does not write" "herdr entry other than"
 restore
+# TermRover's agy notifications, as TermRover writes them for a home: check accepts exactly that block, and register keeps
+# it; any other termrover entry is refused, in hooks.json or in a workspace.
+termrover_block() { # termrover_block <home>
+  jq -c --arg h "$1" 'walk(if type == "string" then gsub("@HOME@"; $h) else . end)' <<'BLOCK'
+{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy tool; exit 0'","timeout":10}]}],
+ "PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy cancel; exit 0'","timeout":10}]}],
+ "PreInvocation":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy cancel; exit 0'","timeout":10}],
+ "Stop":[{"type":"command","command":"/bin/sh -c '[ -x \"@HOME@/.termrover/termrover-hook\" ] && \"@HOME@/.termrover/termrover-hook\" agy stop; exit 0'","timeout":10}]}
+BLOCK
+}
+tr_set() { # tr_set <jq filter on the block> [home]: the saved registration plus that termrover entry, read-only
+  chmod u+w "$file"
+  printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "${2:-$home}")" ".termrover = (\$t | $1)" > "$file.tmp"
+  mv -f "$file.tmp" "$file"
+  chmod 0444 "$file"
+}
+tr_set .
+hooks check
+check "check accepts TermRover's agy notifications as TermRover writes them" [ "$status" -eq 0 ]
+tr_block=$(termrover_block "$home")
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "register keeps TermRover's entry as it is, and locks the file again" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -c .termrover "$file")" = "$tr_block" ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\",\"termrover\"]" ] &&
+  [ "$(perms)" = "-r--r--r--" ]'
+hooks check
+check "and check accepts what register wrote" [ "$status" -eq 0 ]
+tr_refused() { # tr_refused <what> <jq filter on the block> [home]
+  tr_set "$2" "${3:-}"
+  refused "check refuses TermRover's entry with $1" "termrover entry other than"
+}
+tr_refused "another command" '.PreToolUse[0].hooks[0].command |= sub("; exit 0"; "; id; exit 0")'
+tr_refused "a wrapper that passes on the hook's exit status" '.Stop[0].command |= sub("; exit 0"; "")'
+tr_refused "a wrapper that exits 1" '.PreInvocation[0].command |= sub("exit 0"; "exit 1")'
+tr_refused "an extra event" '. + {SessionStart: .PreInvocation}'
+tr_refused "an extra field" '.PreToolUse[0].hooks[0].async = true'
+tr_refused "an extra handler" '.PostToolUse[0].hooks += .PostToolUse[0].hooks'
+tr_refused "a missing event" 'del(.PostToolUse)'
+tr_refused "a longer timeout" '.Stop[0].timeout = 3600'
+tr_refused "another home's hook" . /elsewhere
+tr_set '. + {enabled: true}'
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "register refuses any other termrover entry" eval '[ "$status" -eq 1 ] && contains "holds other hooks (termrover)"'
+hooks register --guard "$guard" --replace
+check "and drops it with --replace" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+restore
+# A home whose path holds a quote would make the sh -c string another program, though it matched.
+qhome="$work/q\"home"
+mkdir -p "$qhome/.gemini/config"
+printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$qhome")" 'del(.herdr) + {termrover: $t}' > "$qhome/.gemini/config/hooks.json"
+chmod 0444 "$qhome/.gemini/config/hooks.json"
+set +e
+out=$(env HOME="$qhome" PATH="$work/bin:/usr/bin:/bin" "$scripts/agy-hooks.sh" check 2>&1)
+status=$?
+set -e
+check "check refuses TermRover's entry for a home whose path holds a quote" eval '[ "$status" -eq 1 ] && contains "termrover entry other than"'
+# jq reads a path that is not valid UTF-8 as another path. macOS cannot make one, so this runs where the file system can.
+bhome="$work/b$(printf '\377')home"
+if mkdir -p "$bhome/.gemini/config" 2>/dev/null; then
+  printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$bhome")" 'del(.herdr) + {termrover: $t}' > "$bhome/.gemini/config/hooks.json"
+  chmod 0444 "$bhome/.gemini/config/hooks.json"
+  set +e
+  out=$(env HOME="$bhome" PATH="$work/bin:/usr/bin:/bin" "$scripts/agy-hooks.sh" check 2>&1)
+  status=$?
+  set -e
+  check "check refuses TermRover's entry for a home whose path is not valid UTF-8" eval '[ "$status" -eq 1 ] && contains "termrover entry other than"'
+fi
+# agy skips a hooks.json holding two JSON values, guard and all.
+chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0444 "$file"
+refused "check refuses a registration agy would skip, holding two JSON values" "is not JSON agy would load"
+restore
+# agy's parser refuses what jq accepts and normalizes, and then skips the whole file, guard included: a timeout that is
+# not an integer literal, or a key written twice, even when its last value is TermRover's exact block.
+tr_raw() { # tr_raw <sed expression>: the saved registration plus TermRover's exact block, rewritten as text, read-only
+  tr_set .
+  chmod u+w "$file"
+  sed "$1" "$file" > "$file.tmp"
+  mv -f "$file.tmp" "$file"
+  chmod 0444 "$file"
+}
+tr_raw 's/"timeout":10}]}}$/"timeout":10.0}]}}/'
+refused "check refuses TermRover's Stop timeout written 10.0, which agy will not decode as an integer" "is not JSON agy would load"
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "and register will not keep it" eval '[ "$status" -eq 1 ] && contains "is not JSON agy would load"'
+tr_raw 's/"timeout":10}]}}$/"timeout":1e1}]}}/'
+refused "check refuses TermRover's Stop timeout written 1e1" "is not JSON agy would load"
+tr_raw 's/^{/{"termrover":"x",/'
+refused "check refuses a termrover key written twice, its last value TermRover's exact block" "a key appears twice"
+restore
+# A key named "" sorts before the guard, so agy runs its hook even on a call the guard denies.
+tr_set '.'
+chmod u+w "$file"
+jq -c '. + {"": {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: "/example/hook", timeout: 10}]}]}}' "$file" > "$file.tmp"
+mv -f "$file.tmp" "$file"
+chmod 0444 "$file"
+refused "check refuses a hook named \"\" beside the guard and TermRover's block" "other than the guard's and herdr's"
+chmod 0644 "$file"
+hooks register --guard "$guard"
+check "and register names it among the other hooks" eval '[ "$status" -eq 1 ] && contains "holds other hooks (\"\")"'
+restore
+# agy drops one leading byte-order mark before it parses, and refuses a second.
+chmod u+w "$file"; { printf '\357\273\277'; printf '%s' "$saved"; } > "$file"; chmod 0444 "$file"
+hooks check
+check "check accepts a registration behind one byte-order mark, as agy does" [ "$status" -eq 0 ]
+chmod u+w "$file"; { printf '\357\273\277\357\273\277'; printf '%s' "$saved"; } > "$file"; chmod 0444 "$file"
+refused "and refuses one behind two" "is not JSON agy would load"
+restore
+tr_raw 's/agy stop;/agy stop\\udc00;/'
+refused "check refuses TermRover's entry holding an unpaired surrogate escape" "unpaired surrogate"
+restore
+# The file is read once: a registration replaced between reads is either what was checked or not used. Here python3
+# swaps a file of two JSON values, which agy would skip, for the saved registration as it starts.
+real_python=$(command -v python3)
+mkdir -p "$work/shim"
+cat > "$work/shim/python3" <<'SHIM'
+#!/bin/sh
+# The python3 agy-hooks.sh runs: at its SWAP_AT-th run, before it reads or SWAP_AFTER it, SWAP_FROM replaces SWAP_TO, or
+# SWAP_CHMOD's python code runs first.
+n=$(( $(cat "$SWAP_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$SWAP_COUNT"
+swap() { [ "$n" != "${SWAP_AT:-1}" ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"; }
+[ "${SWAP_AFTER:-}" = 1 ] || swap
+if [ -n "${SWAP_CHMOD:-}" ] && [ "$n" = "${SWAP_AT:-1}" ]; then
+  # agy-hooks.sh runs python3 -I -c <script> <file>: the script runs after SWAP_CHMOD's code.
+  out=$("$REAL_PYTHON" "$1" "$2" "$(cat "$SWAP_CHMOD")
+$3" "$4")
+else
+  out=$("$REAL_PYTHON" "$@")
+fi
+status=$?
+[ "${SWAP_AFTER:-}" != 1 ] || swap
+printf '%s\n' "$out"
+exit "$status"
+SHIM
+chmod +x "$work/shim/python3"
+raced() { # raced <run> <before|after> <agy-hooks.sh args...>: $work/swap.json replaces hooks.json at python3's <run>-th run
+  local at=$1 when=$2
+  shift 2
+  rm -f "$work/shim.count"
+  set +e
+  out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_COUNT="$work/shim.count" \
+    SWAP_FROM="${swap_from:-$work/swap.json}" SWAP_TO="${swap_to:-$file}" SWAP_AT="$at" SWAP_AFTER="$([ "$when" = after ] && echo 1)" \
+    SWAP_CHMOD="${swap_chmod:-}" "$scripts/agy-hooks.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0644 "$file"
+printf '%s' "$saved" > "$work/swap.json"
+raced 1 before register --guard "$guard"
+check "register writes back only what it checked, though the file changed while it read" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -s length "$file")" = 1 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+restore
+# A registration already in place is left alone: a newer, read-only one that lands after the read is not overwritten
+# from the older one.
+printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$home")" '. + {termrover: $t}' > "$work/swap.json"
+chmod 0444 "$work/swap.json"
+newer=$(cat "$work/swap.json")
+raced 1 after register --guard "$guard"
+check "register leaves a newer read-only registration that landed after it read the file" eval '[ "$status" -eq 0 ] &&
+  contains "already registered" && [ "$(cat "$file")" = "$newer" ]'
+restore
+# But one without the guard that lands after the read is no registration: register says so, and never that it is done.
+printf '%s' "$saved" | jq -c --arg k "$key" 'del(.[$k])' > "$work/swap.json"
+chmod 0444 "$work/swap.json"
+raced 1 after register --guard "$guard"
+check "register fails loudly when a read-only file without the guard replaced the registration after it read it" eval '[ "$status" -eq 1 ] &&
+  contains "changed while register ran" && ! contains "already registered" && ! contains "Registered the agy guard"'
+restore
+# Whether the file is read-only comes from the same open as its content: a writable copy of the registration that lands
+# just before register's last read fails, and so does check's reading of a writable file that a read-only one replaces.
+printf '%s' "$saved" > "$work/swap.json"
+chmod 0644 "$work/swap.json"
+raced 2 before register --guard "$guard"
+check "register fails when a writable copy of the registration lands just before its last read" eval '[ "$status" -eq 1 ] &&
+  contains "changed while register ran" && ! contains "already registered"'
+restore
+chmod u+w "$file"
+printf '%s' "$saved" | jq -c --arg k "$key" 'del(.[$k])' > "$work/swap.json"
+chmod 0444 "$work/swap.json"
+raced 1 after check
+check "check refuses a writable registration read just before a read-only file without the guard replaced it" eval '[ "$status" -eq 1 ] &&
+  contains "is writable"'
+restore
+# A file made writable between the first look at its mode and the read of its content is refused, not read as read-only.
+cat > "$work/chmod-prelude.py" <<'PRELUDE'
+import os, sys
+first_fstat = os.fstat
+seen = []
+def chmod_after_first(descriptor):
+    result = first_fstat(descriptor)
+    if not seen:
+        seen.append(descriptor)
+        os.chmod(sys.argv[1], 0o644)
+    return result
+os.fstat = chmod_after_first
+PRELUDE
+swap_chmod="$work/chmod-prelude.py"
+raced 1 before check
+swap_chmod=""
+check "check refuses a registration made writable while it was read" eval '[ "$status" -eq 1 ] && contains "changed while it was read"'
+restore
+# A registration that vanishes just before it is read is missing, not writable.
+swap_from=$file swap_to="$work/gone.json"
+raced 1 before check
+check "check calls a registration that vanished just before its read missing" eval '[ "$status" -eq 1 ] && contains "is missing" && ! contains "is writable"'
+restore
+raced 2 before register --guard "$guard"
+swap_from="" swap_to=""
+check "and register one that vanished before its last read" eval '[ "$status" -eq 1 ] && contains "vanished while register ran"'
+rm -f "$work/gone.json"
+restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
+rm "$file" && mv "$work/hooks.real" "$file"
+ln "$file" "$work/hooks.hardlink"
+refused "check refuses a registration with another hard link" "has another hard link"
+rm "$work/hooks.hardlink"
+mv "$file" "$work/hooks.real" && mkfifo "$file"
+refused "check refuses a registration that is not a regular file, without waiting on it" "is not a regular file"
 rm "$file" && mv "$work/hooks.real" "$file"
 mv "$guard/plugins/workflow-agents/hooks/agy-guard.sh" "$work/agy-guard.sh"
 refused "check refuses a guard that is not there" "agy-guard.sh is missing"
@@ -169,6 +388,8 @@ printf '{}' > "$home/.gemini/hooks.json"
 mkdir -p "$work/wt/.agent"
 jq -nc --arg k "$key" '{($k): {enabled: false}}' > "$work/wt/.agent/hooks.json"
 refused "check refuses a workspace hooks.json that would override the guard" "could override" --workspace "$work/wt"
+printf '{"termrover":{"enabled":false}}' > "$work/wt/.agent/hooks.json"
+refused "and one that would replace TermRover's entry" "could override" --workspace "$work/wt"
 rm "$work/wt/.agent/hooks.json"
 hooks check --workspace "$work/wt"
 check "and accepts that workspace once it names neither entry" [ "$status" -eq 0 ]

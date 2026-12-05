@@ -7,11 +7,12 @@
 #        agy-hooks.sh skill [--remove]
 #
 # register also registers the Anderton inbox's Stop hook (watch.sh --agy-stop) from this checkout, keeps herdr's
-# antigravity-cli entry as it is, refuses any other hook unless --replace drops it, and leaves the file read-only (0444):
-# it writes a new file and renames it over the old one, so a read-only file is no obstacle.
-# check passes only for exactly the guard's entry, plus herdr's and the inbox's when they are there, in a read-only
-# regular file, with the guard and bun in place. With --workspace (repeatable) it also refuses a workspace hooks.json in
-# <dir> that names any of those entries, since agy would let it override the global one.
+# antigravity-cli entry as it is, and TermRover's agy notifications when they are exactly what TermRover writes, refuses
+# any other hook unless --replace drops it, and leaves the file read-only (0444): it writes a new file and renames it
+# over the old one, so a read-only file is no obstacle.
+# check passes only for exactly the guard's entry, plus herdr's, TermRover's and the inbox's when they are there, in a
+# read-only regular file, with the guard and bun in place. With --workspace (repeatable) it also refuses a workspace
+# hooks.json in <dir> that names any of those entries, since agy would let it override the global one.
 # skill registers this checkout's Anderton skill as /anderton: a short skill in ~/.gemini/config/skills/anderton that
 # points agy at this checkout, whose scripts run in place, since the guard refuses any command under ~/.gemini.
 # Portable to macOS's bash 3.2 and BSD userland.
@@ -27,6 +28,86 @@ hook_timeout=3660
 config="$HOME/.gemini/config"
 file="$config/hooks.json"
 herdr_script="$config/hooks/herdr-agent-state.sh"
+nl='
+'
+# Reads <file> through one descriptor, as agy's parser does, and prints "absent", or whether that open file is writable by
+# this user, then the file compact. Type, links and mode come from the descriptor, sampled before and after the read: any
+# change between them is a refusal. agy drops one leading byte-order mark, then refuses what jq would accept and
+# normalize: anything but one object in valid UTF-8, a key twice in one object, a number that is not an integer literal or
+# is beyond the int32 agy decodes a timeout into, NaN. An unpaired surrogate escape is refused too.
+strict_json='
+import errno, json, os, stat, sys
+def pairs(items):
+    names = [name for name, _ in items]
+    if len(set(names)) != len(names):
+        raise ValueError("a key appears twice in one object")
+    return dict(items)
+def integer(literal):
+    value = int(literal)
+    if not -2**31 <= value < 2**31:
+        raise ValueError("the number %s is out of range" % literal)
+    return value
+def refuse(literal):
+    raise ValueError("the number %s is not an integer literal" % literal)
+def whole(text):
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        raise ValueError("a string holds an unpaired surrogate escape")
+def walk(value):
+    if isinstance(value, dict):
+        for name, item in value.items():
+            whole(name)
+            walk(item)
+    elif isinstance(value, list):
+        for item in value:
+            walk(item)
+    elif isinstance(value, str):
+        whole(value)
+def fail(reason):
+    print(reason)
+    sys.exit(1)
+try:
+    descriptor = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+except FileNotFoundError:
+    print("absent")
+    print("{}")
+    sys.exit(0)
+except OSError as error:
+    if error.errno == errno.ELOOP:
+        fail("is a symbolic link, whose target could stay writable.")
+    fail("could not be read (%s)." % error.strerror)
+with os.fdopen(descriptor, "rb") as source:
+    before = os.fstat(descriptor)
+    if not stat.S_ISREG(before.st_mode):
+        fail("is not a regular file.")
+    if before.st_nlink > 1:
+        fail("has another hard link, which would keep it writable elsewhere.")
+    data = source.read()
+    after = os.fstat(descriptor)
+fields = ("st_mode", "st_ino", "st_dev", "st_size", "st_nlink", "st_uid", "st_gid", "st_mtime_ns", "st_ctime_ns")
+if any(getattr(before, name) != getattr(after, name) for name in fields):
+    fail("changed while it was read; rerun.")
+if after.st_uid == os.geteuid():
+    writable = after.st_mode & stat.S_IWUSR
+elif after.st_gid == os.getegid() or after.st_gid in os.getgroups():
+    writable = after.st_mode & stat.S_IWGRP
+else:
+    writable = after.st_mode & stat.S_IWOTH
+try:
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    text = data.decode("utf-8")
+    if text.strip(" \t\n\r") == "":
+        value = {}
+    else:
+        value = json.loads(text, object_pairs_hook=pairs, parse_int=integer, parse_float=refuse, parse_constant=refuse)
+    if not isinstance(value, dict):
+        raise ValueError("not an object")
+    walk(value)
+except (ValueError, UnicodeDecodeError) as error:
+    fail("is not JSON agy would load (%s)." % str(error).splitlines()[0])
+print("writable" if writable else "read-only")
+print(json.dumps(value, separators=(",", ":")))
+'
 
 die() {
   echo "agy-hooks: $*" >&2
@@ -51,6 +132,29 @@ herdr_entry() {
   jq -nc --arg command "bash '$herdr_script' session" '{PreInvocation: [{command: $command, timeout: 10, type: "command"}]}'
 }
 
+# What TermRover writes for this home when it installs its agy notifications. Its hook script prints nothing, and the
+# wrapper exits 0 whether the script is there or not, so the entry can neither decide nor fail a tool call. TermRover
+# rewrites the script on update, so the entry is matched, not the script.
+termrover_command() { # termrover_command <event>
+  printf '/bin/sh -c '"'"'[ -x "%s" ] && "%s" agy %s; exit 0'"'" "$HOME/.termrover/termrover-hook" "$HOME/.termrover/termrover-hook" "$1"
+}
+termrover_entry() {
+  jq -nc --arg tool "$(termrover_command tool)" --arg cancel "$(termrover_command cancel)" --arg stop "$(termrover_command stop)" '
+    def handler($command): {type: "command", command: $command, timeout: 10};
+    {PreToolUse: [{matcher: "*", hooks: [handler($tool)]}], PostToolUse: [{matcher: "*", hooks: [handler($cancel)]}],
+      PreInvocation: [handler($cancel)], Stop: [handler($stop)]}'
+}
+# Whether <hooks> holds TermRover's entry exactly as termrover_entry gives it, for a home whose path cannot change what
+# the sh -c string runs: no quote, backslash, dollar sign, backquote or newline, and valid UTF-8, which jq would otherwise
+# change into another path.
+termrover_exact() { # termrover_exact <hooks>
+  case $HOME in /*) ;; *) return 1 ;; esac
+  case $HOME in *[\"\'\\\$\`]* | *"
+"*) return 1 ;; esac
+  [ "$(jq -rn --arg home "$HOME" '$home')" = "$HOME" ] || return 1
+  printf '%s' "$1" | jq -e --argjson entry "$(termrover_entry)" '.termrover == $entry' >/dev/null
+}
+
 # Dies unless <checkout> is a bootstrap checkout whose agy guard can decide within the hook's timeout.
 guard_ready() { # guard_ready <checkout>
   local hooks="$1/plugins/workflow-agents/hooks" deadline
@@ -64,22 +168,20 @@ guard_ready() { # guard_ready <checkout>
     die "the guard supervisor's deadline (${deadline:-none} seconds) is not above the 3600-second approval wait and 10 seconds under the hook timeout ($hook_timeout)."
 }
 
-# Dies unless $file is a regular file of its own, whose content is one JSON object, which it prints compact.
+# Dies unless $file, if there, is a regular file of its own, whose content is one JSON object agy can read. Prints "absent",
+# "writable" or "read-only", then that object compact, all from one open of the file, so what is checked is what is used.
 current_hooks() {
-  local text
+  local out
   [ ! -L "$config" ] || die "$config is a symbolic link; agy-hooks will not write through it."
-  [ ! -L "$file" ] || die "$file is a symbolic link, whose target could stay writable."
-  [ -e "$file" ] || { echo '{}'; return 0; }
-  [ -f "$file" ] || die "$file is not a regular file."
-  [ -z "$(find "$file" -links +1 2>/dev/null)" ] || die "$file has another hard link, which would keep it writable elsewhere."
-  text=$(cat "$file") || die "could not read $file."
-  [ -n "$(printf '%s' "$text" | tr -d '[:space:]')" ] || { echo '{}'; return 0; }
-  printf '%s' "$text" | jq -ce 'if type == "object" then . else error("not an object") end' 2>/dev/null ||
-    die "$file is not a JSON object."
+  # agy skips the whole file, guard included, on anything its parser refuses, where jq would accept and normalize it.
+  command -v python3 >/dev/null 2>&1 || die "python3 is not on PATH, so $file cannot be read as strictly as agy reads it."
+  out=$(python3 -I -c "$strict_json" "$file") || die "$file ${out:-could not be read.}"
+  printf '%s\n' "${out%%"$nl"*}"
+  printf '%s' "${out#*"$nl"}" | jq -c . 2>/dev/null || die "$file is not a JSON object."
 }
 
 register() {
-  local guard="" replace="" hooks others updated tmp
+  local guard="" replace="" snapshot hooks others updated tmp termrover outcome
   while [ $# -gt 0 ]; do
     case $1 in
       --guard) [ $# -ge 2 ] || die "--guard needs a bootstrap checkout."; guard=$2; shift 2 ;;
@@ -96,43 +198,64 @@ register() {
   # registration written before it.
   [ -d "$config" ] && [ -f "$config/.migrated" ] ||
     die "agy has not set up $config yet (no .migrated there), and its first start would replace a registration written now: run agy once and sign in, then rerun."
-  hooks=$(current_hooks)
+  snapshot=$(current_hooks)
+  hooks=${snapshot#*"$nl"}
   case $scripts_dir in *[!A-Za-z0-9._/-]*) die "this checkout's scripts ($scripts_dir) may hold only letters, digits, '.', '_', '-' and '/', since agy may split the hook command on spaces." ;; esac
-  others=$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" '[keys[] | select(. != $key and . != $inbox and . != "herdr")] | join(", ")')
+  termrover=""
+  ! termrover_exact "$hooks" || termrover=1
+  # Counted, not joined: a key named "" joins to nothing.
+  others=$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" --arg termrover "$termrover" \
+    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and (. != "termrover" or $termrover == ""))] |
+      if length == 0 then "" else map(if test("^[A-Za-z0-9._-]+$") then . else tojson end) | join(", ") end')
   if [ -n "$others" ] && [ -z "$replace" ]; then
     die "$file holds other hooks ($others); check refuses them. Review them, then rerun with --replace, which drops them."
   fi
   updated=$(printf '%s' "$hooks" | jq -c --arg key "$key" --argjson guard "$(guard_entry "$guard")" \
     --arg inbox_key "$inbox_key" --argjson inbox "$(inbox_entry "$scripts_dir")" \
-    '(if has("herdr") then {herdr: .herdr} else {} end) + {($key): $guard, ($inbox_key): $inbox}')
-  if [ -f "$file" ] && [ ! -w "$file" ] && [ "$(cat "$file")" = "$updated" ]; then
-    echo "The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
+    --arg termrover "$termrover" \
+    '(if has("herdr") then {herdr: .herdr} else {} end) + (if $termrover != "" then {termrover: .termrover} else {} end) +
+      {($key): $guard, ($inbox_key): $inbox}')
+  if [ "${snapshot%%"$nl"*}" = read-only ] && [ "$hooks" = "$updated" ]; then
+    outcome="The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
   else
     tmp=$(mktemp "$config/.hooks.json.XXXXXX") || die "could not write in $config."
     printf '%s' "$updated" > "$tmp"
     chmod 0444 "$tmp"
     mv -f "$tmp" "$file"
-    echo "Registered the agy guard ($guard/plugins/workflow-agents/hooks/agy-guard.sh) and the Anderton inbox's Stop hook ($scripts_dir/watch.sh) in $file, read-only. agy sessions started from now on load them."
+    outcome="Registered the agy guard ($guard/plugins/workflow-agents/hooks/agy-guard.sh) and the Anderton inbox's Stop hook ($scripts_dir/watch.sh) in $file, read-only. agy sessions started from now on load them."
   fi
+  # Success is what is on disk now, read once more: another writer may have replaced the file since it was read.
+  snapshot=$(current_hooks)
+  [ "${snapshot%%"$nl"*}" != absent ] || die "$file vanished while register ran; rerun agy-hooks.sh register."
+  if [ "${snapshot%%"$nl"*}" != read-only ] || ! printf '%s' "${snapshot#*"$nl"}" | jq -e --arg key "$key" --argjson guard "$(guard_entry "$guard")" \
+    --arg inbox_key "$inbox_key" --argjson inbox "$(inbox_entry "$scripts_dir")" '.[$key] == $guard and .[$inbox_key] == $inbox' >/dev/null; then
+    die "$file changed while register ran and no longer holds the guard's and the inbox's entries, read-only, as register writes them; rerun agy-hooks.sh register."
+  fi
+  echo "$outcome"
   if [ -f "$herdr_script" ] && ! printf '%s' "$updated" | jq -e 'has("herdr")' >/dev/null; then
     echo "herdr's antigravity-cli hook script is installed, but its entry is not in $file: herdr cannot write a read-only file. Run chmod u+w $file, then herdr integration install antigravity-cli, then this again."
   fi
 }
 
 check() {
-  local workspaces=() workspace hooks command guard root path content
+  local workspaces=() workspace snapshot hooks command guard root path content
   while [ $# -gt 0 ]; do
     case $1 in
       --workspace) [ $# -ge 2 ] || die "--workspace needs a directory."; workspaces+=("$2"); shift 2 ;;
       *) die "usage: agy-hooks.sh check [--workspace <dir>]..." ;;
     esac
   done
-  [ -f "$file" ] || die "$file is missing: register the guard with agy-hooks.sh register --guard <bootstrap checkout>."
-  hooks=$(current_hooks)
+  snapshot=$(current_hooks)
+  [ "${snapshot%%"$nl"*}" != absent ] || die "$file is missing: register the guard with agy-hooks.sh register --guard <bootstrap checkout>."
+  hooks=${snapshot#*"$nl"}
   # Only the owner's read-only bit set means nothing running as this user rewrites it by accident.
-  [ "$(id -u)" = 0 ] || [ ! -w "$file" ] || die "$file is writable; rerun agy-hooks.sh register to make it read-only."
-  [ "$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" '[keys[] | select(. != $key and . != $inbox and . != "herdr")] | join(", ")')" = "" ] ||
-    die "$file holds hooks other than the guard's and herdr's; review them, then rerun agy-hooks.sh register --replace."
+  [ "$(id -u)" = 0 ] || [ "${snapshot%%"$nl"*}" = read-only ] || die "$file is writable; rerun agy-hooks.sh register to make it read-only."
+  printf '%s' "$hooks" | jq -e --arg key "$key" --arg inbox "$inbox_key" \
+    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and . != "termrover")] | length == 0' >/dev/null ||
+    die "$file holds hooks other than the guard's and herdr's (and TermRover's); review them, then rerun agy-hooks.sh register --replace."
+  if printf '%s' "$hooks" | jq -e 'has("termrover")' >/dev/null && ! termrover_exact "$hooks"; then
+    die "$file has a termrover entry other than TermRover writes for $HOME (its agy notifications, each event's command exiting 0); reinstall TermRover's agy notifications, or drop the entry with agy-hooks.sh register --replace."
+  fi
   command=$(printf '%s' "$hooks" | jq -r --arg key "$key" '.[$key].PreToolUse[0].hooks[0].command // empty')
   guard=$(printf '%s' "$command" | sed -n 's|^/usr/bin/env BOOTSTRAP_MERGE_SCOPE_FILE=\([^ ]*\)/merge-scope\.local\.json .*|\1|p')
   if [ -z "$guard" ] ||
@@ -175,8 +298,8 @@ check() {
       fi
       path="$workspace/$root/hooks.json"
       [ -e "$path" ] || [ -L "$path" ] || continue
-      if [ -L "$path" ] || ! jq -e --arg key "$key" --arg inbox "$inbox_key" 'type == "object" and (has($key) or has($inbox) or has("herdr")) | not' "$path" >/dev/null 2>&1; then
-        die "$path could override the guard's registration (a link, unreadable, or naming $key, $inbox_key or herdr)."
+      if [ -L "$path" ] || ! jq -e --arg key "$key" --arg inbox "$inbox_key" 'type == "object" and (has($key) or has($inbox) or has("herdr") or has("termrover")) | not' "$path" >/dev/null 2>&1; then
+        die "$path could override the guard's registration (a link, unreadable, or naming $key, $inbox_key, herdr or termrover)."
       fi
     done
   done
