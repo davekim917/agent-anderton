@@ -30,12 +30,13 @@ file="$config/hooks.json"
 herdr_script="$config/hooks/herdr-agent-state.sh"
 nl='
 '
-# Reads <file> once, as agy's parser does, and prints whether that open file is writable by this user, then the file
-# compact. agy drops one leading byte-order mark, then refuses what
-# jq would accept and normalize: anything but one object in valid UTF-8, a key twice in one object, a number that is not
-# an integer literal or is beyond the int32 agy decodes a timeout into, NaN. An unpaired surrogate escape is refused too.
+# Reads <file> through one descriptor, as agy's parser does, and prints "absent", or whether that open file is writable by
+# this user, then the file compact. Type, links and mode come from the descriptor, sampled before and after the read: any
+# change between them is a refusal. agy drops one leading byte-order mark, then refuses what jq would accept and
+# normalize: anything but one object in valid UTF-8, a key twice in one object, a number that is not an integer literal or
+# is beyond the int32 agy decodes a timeout into, NaN. An unpaired surrogate escape is refused too.
 strict_json='
-import json, os, stat, sys
+import errno, json, os, stat, sys
 def pairs(items):
     names = [name for name, _ in items]
     if len(set(names)) != len(names):
@@ -65,20 +66,33 @@ def fail(reason):
     print(reason)
     sys.exit(1)
 try:
-    descriptor = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
-    status = os.fstat(descriptor)
-    if not stat.S_ISREG(status.st_mode):
-        fail("not a regular file")
-    if status.st_nlink > 1:
-        fail("another hard link would keep it writable elsewhere")
-    with os.fdopen(descriptor, "rb") as source:
-        data = source.read()
-    if status.st_uid == os.geteuid():
-        writable = status.st_mode & stat.S_IWUSR
-    elif status.st_gid == os.getegid() or status.st_gid in os.getgroups():
-        writable = status.st_mode & stat.S_IWGRP
-    else:
-        writable = status.st_mode & stat.S_IWOTH
+    descriptor = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+except FileNotFoundError:
+    print("absent")
+    print("{}")
+    sys.exit(0)
+except OSError as error:
+    if error.errno == errno.ELOOP:
+        fail("is a symbolic link, whose target could stay writable.")
+    fail("could not be read (%s)." % error.strerror)
+with os.fdopen(descriptor, "rb") as source:
+    before = os.fstat(descriptor)
+    if not stat.S_ISREG(before.st_mode):
+        fail("is not a regular file.")
+    if before.st_nlink > 1:
+        fail("has another hard link, which would keep it writable elsewhere.")
+    data = source.read()
+    after = os.fstat(descriptor)
+fields = ("st_mode", "st_ino", "st_dev", "st_size", "st_nlink", "st_uid", "st_gid", "st_mtime_ns", "st_ctime_ns")
+if any(getattr(before, name) != getattr(after, name) for name in fields):
+    fail("changed while it was read; rerun.")
+if after.st_uid == os.geteuid():
+    writable = after.st_mode & stat.S_IWUSR
+elif after.st_gid == os.getegid() or after.st_gid in os.getgroups():
+    writable = after.st_mode & stat.S_IWGRP
+else:
+    writable = after.st_mode & stat.S_IWOTH
+try:
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     text = data.decode("utf-8")
@@ -89,8 +103,8 @@ try:
     if not isinstance(value, dict):
         raise ValueError("not an object")
     walk(value)
-except (ValueError, UnicodeDecodeError, OSError) as error:
-    fail(str(error).splitlines()[0])
+except (ValueError, UnicodeDecodeError) as error:
+    fail("is not JSON agy would load (%s)." % str(error).splitlines()[0])
 print("writable" if writable else "read-only")
 print(json.dumps(value, separators=(",", ":")))
 '
@@ -154,18 +168,14 @@ guard_ready() { # guard_ready <checkout>
     die "the guard supervisor's deadline (${deadline:-none} seconds) is not above the 3600-second approval wait and 10 seconds under the hook timeout ($hook_timeout)."
 }
 
-# Dies unless $file is a regular file of its own, whose content is one JSON object agy can read. Prints "absent",
-# "writable" or "read-only", then that object compact, both from one open of the file, so what is checked is what is used.
+# Dies unless $file, if there, is a regular file of its own, whose content is one JSON object agy can read. Prints "absent",
+# "writable" or "read-only", then that object compact, all from one open of the file, so what is checked is what is used.
 current_hooks() {
   local out
   [ ! -L "$config" ] || die "$config is a symbolic link; agy-hooks will not write through it."
-  [ ! -L "$file" ] || die "$file is a symbolic link, whose target could stay writable."
-  [ -e "$file" ] || { printf 'absent\n{}\n'; return 0; }
-  [ -f "$file" ] || die "$file is not a regular file."
-  [ -z "$(find "$file" -links +1 2>/dev/null)" ] || die "$file has another hard link, which would keep it writable elsewhere."
   # agy skips the whole file, guard included, on anything its parser refuses, where jq would accept and normalize it.
   command -v python3 >/dev/null 2>&1 || die "python3 is not on PATH, so $file cannot be read as strictly as agy reads it."
-  out=$(python3 -I -c "$strict_json" "$file") || die "$file is not JSON agy would load (${out:-could not read it})."
+  out=$(python3 -I -c "$strict_json" "$file") || die "$file ${out:-could not be read.}"
   printf '%s\n' "${out%%"$nl"*}"
   printf '%s' "${out#*"$nl"}" | jq -c . 2>/dev/null || die "$file is not a JSON object."
 }
@@ -234,7 +244,7 @@ check() {
       *) die "usage: agy-hooks.sh check [--workspace <dir>]..." ;;
     esac
   done
-  [ -f "$file" ] || die "$file is missing: register the guard with agy-hooks.sh register --guard <bootstrap checkout>."
+  [ -e "$file" ] || [ -L "$file" ] || die "$file is missing: register the guard with agy-hooks.sh register --guard <bootstrap checkout>."
   snapshot=$(current_hooks)
   hooks=${snapshot#*"$nl"}
   # Only the owner's read-only bit set means nothing running as this user rewrites it by accident.

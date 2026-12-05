@@ -272,12 +272,19 @@ real_python=$(command -v python3)
 mkdir -p "$work/shim"
 cat > "$work/shim/python3" <<'SHIM'
 #!/bin/sh
-# The python3 agy-hooks.sh runs: at its SWAP_AT-th run, before it reads or SWAP_AFTER it, SWAP_FROM replaces SWAP_TO.
+# The python3 agy-hooks.sh runs: at its SWAP_AT-th run, before it reads or SWAP_AFTER it, SWAP_FROM replaces SWAP_TO, or
+# SWAP_CHMOD's python code runs first.
 n=$(( $(cat "$SWAP_COUNT" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$SWAP_COUNT"
 swap() { [ "$n" != "${SWAP_AT:-1}" ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"; }
 [ "${SWAP_AFTER:-}" = 1 ] || swap
-out=$("$REAL_PYTHON" "$@")
+if [ -n "${SWAP_CHMOD:-}" ] && [ "$n" = "${SWAP_AT:-1}" ]; then
+  # agy-hooks.sh runs python3 -I -c <script> <file>: the script runs after SWAP_CHMOD's code.
+  out=$("$REAL_PYTHON" "$1" "$2" "$(cat "$SWAP_CHMOD")
+$3" "$4")
+else
+  out=$("$REAL_PYTHON" "$@")
+fi
 status=$?
 [ "${SWAP_AFTER:-}" != 1 ] || swap
 printf '%s\n' "$out"
@@ -290,7 +297,8 @@ raced() { # raced <run> <before|after> <agy-hooks.sh args...>: $work/swap.json r
   rm -f "$work/shim.count"
   set +e
   out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_COUNT="$work/shim.count" \
-    SWAP_FROM="$work/swap.json" SWAP_TO="$file" SWAP_AT="$at" SWAP_AFTER="$([ "$when" = after ] && echo 1)" "$scripts/agy-hooks.sh" "$@" 2>&1)
+    SWAP_FROM="$work/swap.json" SWAP_TO="$file" SWAP_AT="$at" SWAP_AFTER="$([ "$when" = after ] && echo 1)" \
+    SWAP_CHMOD="${swap_chmod:-}" "$scripts/agy-hooks.sh" "$@" 2>&1)
   status=$?
   set -e
 }
@@ -331,8 +339,32 @@ raced 1 after check
 check "check refuses a writable registration read just before a read-only file without the guard replaced it" eval '[ "$status" -eq 1 ] &&
   contains "is writable"'
 restore
+# A file made writable between the first look at its mode and the read of its content is refused, not read as read-only.
+cat > "$work/chmod-prelude.py" <<'PRELUDE'
+import os, sys
+first_fstat = os.fstat
+seen = []
+def chmod_after_first(descriptor):
+    result = first_fstat(descriptor)
+    if not seen:
+        seen.append(descriptor)
+        os.chmod(sys.argv[1], 0o644)
+    return result
+os.fstat = chmod_after_first
+PRELUDE
+swap_chmod="$work/chmod-prelude.py"
+raced 1 before check
+swap_chmod=""
+check "check refuses a registration made writable while it was read" eval '[ "$status" -eq 1 ] && contains "changed while it was read"'
+restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
+rm "$file" && mv "$work/hooks.real" "$file"
+ln "$file" "$work/hooks.hardlink"
+refused "check refuses a registration with another hard link" "has another hard link"
+rm "$work/hooks.hardlink"
+mv "$file" "$work/hooks.real" && mkfifo "$file"
+refused "check refuses a registration that is not a regular file, without waiting on it" "is not a regular file"
 rm "$file" && mv "$work/hooks.real" "$file"
 mv "$guard/plugins/workflow-agents/hooks/agy-guard.sh" "$work/agy-guard.sh"
 refused "check refuses a guard that is not there" "agy-guard.sh is missing"
