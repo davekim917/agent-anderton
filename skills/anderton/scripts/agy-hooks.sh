@@ -28,6 +28,30 @@ hook_timeout=3660
 config="$HOME/.gemini/config"
 file="$config/hooks.json"
 herdr_script="$config/hooks/herdr-agent-state.sh"
+# Reads <file> as agy's parser does, which refuses what jq accepts: anything but one object in valid UTF-8, a key twice
+# in one object, a number that is not an integer literal or is beyond the int32 agy decodes a timeout into, NaN.
+strict_json='
+import json, sys
+def pairs(items):
+    names = [name for name, _ in items]
+    if len(set(names)) != len(names):
+        raise ValueError("a key appears twice in one object")
+    return dict(items)
+def integer(literal):
+    value = int(literal)
+    if not -2**31 <= value < 2**31:
+        raise ValueError("the number %s is out of range" % literal)
+    return value
+def refuse(literal):
+    raise ValueError("the number %s is not an integer literal" % literal)
+try:
+    value = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"), object_pairs_hook=pairs,
+                       parse_int=integer, parse_float=refuse, parse_constant=refuse)
+    if not isinstance(value, dict):
+        raise ValueError("not an object")
+except (ValueError, UnicodeDecodeError) as error:
+    sys.exit(str(error).splitlines()[0])
+'
 
 die() {
   echo "agy-hooks: $*" >&2
@@ -88,9 +112,9 @@ guard_ready() { # guard_ready <checkout>
     die "the guard supervisor's deadline (${deadline:-none} seconds) is not above the 3600-second approval wait and 10 seconds under the hook timeout ($hook_timeout)."
 }
 
-# Dies unless $file is a regular file of its own, whose content is one JSON object, which it prints compact.
+# Dies unless $file is a regular file of its own, whose content is one JSON object agy can read, which it prints compact.
 current_hooks() {
-  local text
+  local text reason
   [ ! -L "$config" ] || die "$config is a symbolic link; agy-hooks will not write through it."
   [ ! -L "$file" ] || die "$file is a symbolic link, whose target could stay writable."
   [ -e "$file" ] || { echo '{}'; return 0; }
@@ -98,9 +122,10 @@ current_hooks() {
   [ -z "$(find "$file" -links +1 2>/dev/null)" ] || die "$file has another hard link, which would keep it writable elsewhere."
   text=$(cat "$file") || die "could not read $file."
   [ -n "$(printf '%s' "$text" | tr -d '[:space:]')" ] || { echo '{}'; return 0; }
-  # agy skips a file holding more than one JSON value, and with it every hook there.
-  printf '%s' "$text" | jq -sce 'if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end' 2>/dev/null ||
-    die "$file is not one JSON object."
+  # agy skips the whole file, guard included, on anything its parser refuses, where jq would accept and normalize it.
+  command -v python3 >/dev/null 2>&1 || die "python3 is not on PATH, so $file cannot be read as strictly as agy reads it."
+  reason=$(python3 -I -c "$strict_json" "$file" 2>&1) || die "$file is not JSON agy would load ($reason)."
+  printf '%s' "$text" | jq -c . 2>/dev/null || die "$file is not a JSON object."
 }
 
 register() {
@@ -125,8 +150,10 @@ register() {
   case $scripts_dir in *[!A-Za-z0-9._/-]*) die "this checkout's scripts ($scripts_dir) may hold only letters, digits, '.', '_', '-' and '/', since agy may split the hook command on spaces." ;; esac
   termrover=""
   ! termrover_exact "$hooks" || termrover=1
+  # Counted, not joined: a key named "" joins to nothing.
   others=$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" --arg termrover "$termrover" \
-    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and (. != "termrover" or $termrover == ""))] | join(", ")')
+    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and (. != "termrover" or $termrover == ""))] |
+      if length == 0 then "" else map(if test("^[A-Za-z0-9._-]+$") then . else tojson end) | join(", ") end')
   if [ -n "$others" ] && [ -z "$replace" ]; then
     die "$file holds other hooks ($others); check refuses them. Review them, then rerun with --replace, which drops them."
   fi
@@ -161,7 +188,8 @@ check() {
   hooks=$(current_hooks)
   # Only the owner's read-only bit set means nothing running as this user rewrites it by accident.
   [ "$(id -u)" = 0 ] || [ ! -w "$file" ] || die "$file is writable; rerun agy-hooks.sh register to make it read-only."
-  [ "$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" '[keys[] | select(. != $key and . != $inbox and . != "herdr" and . != "termrover")] | join(", ")')" = "" ] ||
+  printf '%s' "$hooks" | jq -e --arg key "$key" --arg inbox "$inbox_key" \
+    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and . != "termrover")] | length == 0' >/dev/null ||
     die "$file holds hooks other than the guard's and herdr's (and TermRover's); review them, then rerun agy-hooks.sh register --replace."
   if printf '%s' "$hooks" | jq -e 'has("termrover")' >/dev/null && ! termrover_exact "$hooks"; then
     die "$file has a termrover entry other than TermRover writes for $HOME (its agy notifications, each event's command exiting 0); reinstall TermRover's agy notifications, or drop the entry with agy-hooks.sh register --replace."
