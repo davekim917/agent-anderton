@@ -297,7 +297,7 @@ raced() { # raced <run> <before|after> <agy-hooks.sh args...>: $work/swap.json r
   rm -f "$work/shim.count"
   set +e
   out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_COUNT="$work/shim.count" \
-    SWAP_FROM="$work/swap.json" SWAP_TO="$file" SWAP_AT="$at" SWAP_AFTER="$([ "$when" = after ] && echo 1)" \
+    SWAP_FROM="${swap_from:-$work/swap.json}" SWAP_TO="${swap_to:-$file}" SWAP_AT="$at" SWAP_AFTER="$([ "$when" = after ] && echo 1)" \
     SWAP_CHMOD="${swap_chmod:-}" "$scripts/agy-hooks.sh" "$@" 2>&1)
   status=$?
   set -e
@@ -356,6 +356,16 @@ swap_chmod="$work/chmod-prelude.py"
 raced 1 before check
 swap_chmod=""
 check "check refuses a registration made writable while it was read" eval '[ "$status" -eq 1 ] && contains "changed while it was read"'
+restore
+# A registration that vanishes just before it is read is missing, not writable.
+swap_from=$file swap_to="$work/gone.json"
+raced 1 before check
+check "check calls a registration that vanished just before its read missing" eval '[ "$status" -eq 1 ] && contains "is missing" && ! contains "is writable"'
+restore
+raced 2 before register --guard "$guard"
+swap_from="" swap_to=""
+check "and register one that vanished before its last read" eval '[ "$status" -eq 1 ] && contains "vanished while register ran"'
+rm -f "$work/gone.json"
 restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"

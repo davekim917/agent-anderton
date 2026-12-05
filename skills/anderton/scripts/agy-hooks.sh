@@ -226,6 +226,7 @@ register() {
   fi
   # Success is what is on disk now, read once more: another writer may have replaced the file since it was read.
   snapshot=$(current_hooks)
+  [ "${snapshot%%"$nl"*}" != absent ] || die "$file vanished while register ran; rerun agy-hooks.sh register."
   if [ "${snapshot%%"$nl"*}" != read-only ] || ! printf '%s' "${snapshot#*"$nl"}" | jq -e --arg key "$key" --argjson guard "$(guard_entry "$guard")" \
     --arg inbox_key "$inbox_key" --argjson inbox "$(inbox_entry "$scripts_dir")" '.[$key] == $guard and .[$inbox_key] == $inbox' >/dev/null; then
     die "$file changed while register ran and no longer holds the guard's and the inbox's entries, read-only, as register writes them; rerun agy-hooks.sh register."
@@ -244,8 +245,8 @@ check() {
       *) die "usage: agy-hooks.sh check [--workspace <dir>]..." ;;
     esac
   done
-  [ -e "$file" ] || [ -L "$file" ] || die "$file is missing: register the guard with agy-hooks.sh register --guard <bootstrap checkout>."
   snapshot=$(current_hooks)
+  [ "${snapshot%%"$nl"*}" != absent ] || die "$file is missing: register the guard with agy-hooks.sh register --guard <bootstrap checkout>."
   hooks=${snapshot#*"$nl"}
   # Only the owner's read-only bit set means nothing running as this user rewrites it by accident.
   [ "$(id -u)" = 0 ] || [ "${snapshot%%"$nl"*}" = read-only ] || die "$file is writable; rerun agy-hooks.sh register to make it read-only."
