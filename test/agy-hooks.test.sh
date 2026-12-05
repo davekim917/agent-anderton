@@ -272,21 +272,31 @@ real_python=$(command -v python3)
 mkdir -p "$work/shim"
 cat > "$work/shim/python3" <<'SHIM'
 #!/bin/sh
-[ "${SWAP_AFTER:-}" = 1 ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"
+# The python3 agy-hooks.sh runs: at its SWAP_AT-th run, before it reads or SWAP_AFTER it, SWAP_FROM replaces SWAP_TO.
+n=$(( $(cat "$SWAP_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$SWAP_COUNT"
+swap() { [ "$n" != "${SWAP_AT:-1}" ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"; }
+[ "${SWAP_AFTER:-}" = 1 ] || swap
 out=$("$REAL_PYTHON" "$@")
 status=$?
-[ "${SWAP_AFTER:-}" != 1 ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"
+[ "${SWAP_AFTER:-}" != 1 ] || swap
 printf '%s\n' "$out"
 exit "$status"
 SHIM
 chmod +x "$work/shim/python3"
+raced() { # raced <run> <before|after> <agy-hooks.sh args...>: $work/swap.json replaces hooks.json at python3's <run>-th run
+  local at=$1 when=$2
+  shift 2
+  rm -f "$work/shim.count"
+  set +e
+  out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_COUNT="$work/shim.count" \
+    SWAP_FROM="$work/swap.json" SWAP_TO="$file" SWAP_AT="$at" SWAP_AFTER="$([ "$when" = after ] && echo 1)" "$scripts/agy-hooks.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
 chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0644 "$file"
 printf '%s' "$saved" > "$work/swap.json"
-set +e
-out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_FROM="$work/swap.json" SWAP_TO="$file" \
-  "$scripts/agy-hooks.sh" register --guard "$guard" 2>&1)
-status=$?
-set -e
+raced 1 before register --guard "$guard"
 check "register writes back only what it checked, though the file changed while it read" eval '[ "$status" -eq 0 ] &&
   [ "$(jq -s length "$file")" = 1 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
 restore
@@ -295,24 +305,31 @@ restore
 printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$home")" '. + {termrover: $t}' > "$work/swap.json"
 chmod 0444 "$work/swap.json"
 newer=$(cat "$work/swap.json")
-set +e
-out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_FROM="$work/swap.json" SWAP_TO="$file" \
-  SWAP_AFTER=1 "$scripts/agy-hooks.sh" register --guard "$guard" 2>&1)
-status=$?
-set -e
+raced 1 after register --guard "$guard"
 check "register leaves a newer read-only registration that landed after it read the file" eval '[ "$status" -eq 0 ] &&
   contains "already registered" && [ "$(cat "$file")" = "$newer" ]'
 restore
 # But one without the guard that lands after the read is no registration: register says so, and never that it is done.
 printf '%s' "$saved" | jq -c --arg k "$key" 'del(.[$k])' > "$work/swap.json"
 chmod 0444 "$work/swap.json"
-set +e
-out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_FROM="$work/swap.json" SWAP_TO="$file" \
-  SWAP_AFTER=1 "$scripts/agy-hooks.sh" register --guard "$guard" 2>&1)
-status=$?
-set -e
+raced 1 after register --guard "$guard"
 check "register fails loudly when a read-only file without the guard replaced the registration after it read it" eval '[ "$status" -eq 1 ] &&
   contains "changed while register ran" && ! contains "already registered" && ! contains "Registered the agy guard"'
+restore
+# Whether the file is read-only comes from the same open as its content: a writable copy of the registration that lands
+# just before register's last read fails, and so does check's reading of a writable file that a read-only one replaces.
+printf '%s' "$saved" > "$work/swap.json"
+chmod 0644 "$work/swap.json"
+raced 2 before register --guard "$guard"
+check "register fails when a writable copy of the registration lands just before its last read" eval '[ "$status" -eq 1 ] &&
+  contains "changed while register ran" && ! contains "already registered"'
+restore
+chmod u+w "$file"
+printf '%s' "$saved" | jq -c --arg k "$key" 'del(.[$k])' > "$work/swap.json"
+chmod 0444 "$work/swap.json"
+raced 1 after check
+check "check refuses a writable registration read just before a read-only file without the guard replaced it" eval '[ "$status" -eq 1 ] &&
+  contains "is writable"'
 restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"
