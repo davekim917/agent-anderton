@@ -272,8 +272,12 @@ real_python=$(command -v python3)
 mkdir -p "$work/shim"
 cat > "$work/shim/python3" <<'SHIM'
 #!/bin/sh
-[ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"
-exec "$REAL_PYTHON" "$@"
+[ "${SWAP_AFTER:-}" = 1 ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"
+out=$("$REAL_PYTHON" "$@")
+status=$?
+[ "${SWAP_AFTER:-}" != 1 ] || [ ! -e "$SWAP_FROM" ] || mv -f "$SWAP_FROM" "$SWAP_TO"
+printf '%s\n' "$out"
+exit "$status"
 SHIM
 chmod +x "$work/shim/python3"
 chmod u+w "$file"; printf '%s%s' "$saved" "$saved" > "$file"; chmod 0644 "$file"
@@ -285,6 +289,19 @@ status=$?
 set -e
 check "register writes back only what it checked, though the file changed while it read" eval '[ "$status" -eq 0 ] &&
   [ "$(jq -s length "$file")" = 1 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+restore
+# A registration already in place is left alone: a newer, read-only one that lands after the read is not overwritten
+# from the older one.
+printf '%s' "$saved" | jq -c --argjson t "$(termrover_block "$home")" '. + {termrover: $t}' > "$work/swap.json"
+chmod 0444 "$work/swap.json"
+newer=$(cat "$work/swap.json")
+set +e
+out=$(env HOME="$home" PATH="$work/shim:$work/bin:/usr/bin:/bin" REAL_PYTHON="$real_python" SWAP_FROM="$work/swap.json" SWAP_TO="$file" \
+  SWAP_AFTER=1 "$scripts/agy-hooks.sh" register --guard "$guard" 2>&1)
+status=$?
+set -e
+check "register leaves a newer read-only registration that landed after it read the file" eval '[ "$status" -eq 0 ] &&
+  contains "already registered" && [ "$(cat "$file")" = "$newer" ]'
 restore
 mv "$file" "$work/hooks.real" && ln -s "$work/hooks.real" "$file"
 refused "check refuses a linked registration" "symbolic link"

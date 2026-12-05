@@ -185,7 +185,7 @@ register() {
     --arg termrover "$termrover" \
     '(if has("herdr") then {herdr: .herdr} else {} end) + (if $termrover != "" then {termrover: .termrover} else {} end) +
       {($key): $guard, ($inbox_key): $inbox}')
-  if [ -f "$file" ] && [ ! -w "$file" ] && [ "$(cat "$file")" = "$updated" ]; then
+  if [ -f "$file" ] && [ ! -w "$file" ] && [ "$hooks" = "$updated" ]; then
     echo "The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
   else
     tmp=$(mktemp "$config/.hooks.json.XXXXXX") || die "could not write in $config."
