@@ -777,9 +777,11 @@ its claim as `spawnerClaimId`. The command never holds a script up or fails it: 
 the caller's descriptors, is ended after `ANDERTON_EVENT_TIMEOUT` seconds (3), and its output and exit status are
 ignored, and it runs in its own process group, which the timeout ends with `TERM` and then `KILL`. Unset, the prompt
 hook returns before reading anything; set, it hands the lookup to a detached job. A scope is passed on only when it
-is a plain id: a lowercase letter or digit, then up to 127 more of those, `.`, `-` or `:`, optionally followed by `/`
-and a second id of up to 64 characters with no `:`. A project name outside that shape claims its role as usual and
-emits nothing. A link is passed on only as a PR or issue URL rebuilt from its parts. A Codex holder or worker
+matches `^[a-z0-9][a-z0-9.:-]{0,127}(/[a-z0-9][a-z0-9.-]{0,63})?$`: a lowercase letter or digit, then up to 127
+more lowercase letters, digits, `.`, `-` or `:`, then optionally one `/` and a lowercase letter or digit followed by up
+to 63 more lowercase letters, digits, `.` or `-`. A project name outside that shape, such as one with a second `/` or
+a `:` after the `/`, claims its role and receives messages as usual, and emits nothing. A project name with a newline or
+other control character is refused at claim. A link is passed on only as a PR or issue URL rebuilt from its parts. A Codex holder or worker
 reports no status, since it has no registry entry. Known limit: a take-over while `spawn.sh` waits for its brief can
 record the new holder's claim on a worker the old holder started, so that worker's events show under the new claim.
 

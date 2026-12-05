@@ -1285,8 +1285,21 @@ set -e
 check "a command that fails never fails the script" [ "$status" -eq 0 ]
 # shellcheck disable=SC2034 # read by the check below
 count=$(grep -c . "$events")
-(cd "$alpha" && env -u ANDERTON_EVENT_COMMAND CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project team:acme/ci >/dev/null)
-check "unset, nothing is emitted" eval 'sleep 0.5; [ "$(grep -c . "$events")" -eq "$count" ]'
+# A spy on PATH records each shell started with -c, as the event command is, and each jq call that builds an event.
+spy="$work/event-spy"
+mkdir -p "$spy"
+printf '#!/bin/sh\nif [ "$1" = -c ]; then echo shell >> "%s"; fi\nexec "%s" "$@"\n' "$spy/log" "$(command -v bash)" > "$spy/bash"
+printf '#!/bin/sh\nfor a in "$@"; do case $a in *"claimId: \\$claim"*) echo json >> "%s" ;; esac; done\nexec "%s" "$@"\n' \
+  "$spy/log" "$(command -v jq)" > "$spy/jq"
+chmod +x "$spy/bash" "$spy/jq"
+(cd "$alpha" && env PATH="$spy:$PATH" ANDERTON_EVENT_COMMAND=: CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 \
+  "$scripts/claim.sh" --project team:acme/ci >/dev/null)
+check "the spy sees the event a set command is given, and the shell it runs in" eval 'sleep 0.5;
+  grep -qx json "$spy/log" && grep -qx shell "$spy/log"'
+rm -f "$spy/log"
+(cd "$alpha" && env -u ANDERTON_EVENT_COMMAND PATH="$spy:$PATH" CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 \
+  "$scripts/claim.sh" --project team:acme/ci >/dev/null)
+check "unset, no event is built and no command runs" eval 'sleep 0.5; [ ! -e "$spy/log" ] && [ "$(grep -c . "$events")" -eq "$count" ]'
 rm -f "$ev_record"
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project tabs >/dev/null)
 tabs_record=$(holder_path "$(project_root "$alpha")" tabs)
@@ -1300,6 +1313,19 @@ for odd in "team:acme/has space" "team:Acme" "team:acme/ci;echo"; do
   (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project "$odd" >/dev/null)
   rm -f "$(holder_path "$(project_root "$alpha")" "$odd")"
 done
+nl_name=$'team:ops/api\n'
+nl_record=$(holder_path "$(project_root "$alpha")" "$nl_name")
+set +e
+# shellcheck disable=SC2034 # read by the check below
+nl_out=$(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project "$nl_name" 2>&1)
+# shellcheck disable=SC2034 # read by the check below
+nl_status=$?
+set -e
+turn lead-1 "$alpha"
+check "a project name ending in a newline is refused, so no later turn emits under the name it reads back as" eval '
+  [ "$nl_status" -eq 2 ] && printf "%s" "$nl_out" | grep -q "control character" && [ ! -e "$nl_record" ] && sleep 0.5 &&
+  [ "$(grep -c . "$events")" -eq "$count" ]'
+rm -f "$nl_record"
 repo_record=$(holder_path "$(project_root "$alpha")")
 if [ -e "$repo_record" ]; then mv "$repo_record" "$work/ev-repo-record.bak"; fi
 set +e

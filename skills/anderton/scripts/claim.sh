@@ -46,6 +46,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Every reader takes a name back through command substitution, which drops a trailing newline: such a name would be
+# one name when claimed and another when read.
+case $scope in
+  *[[:cntrl:]]*) echo "A project name cannot contain a newline or other control character." >&2; exit 2 ;;
+esac
 if [ -n "$every" ]; then
   case $every in
     *[!0-9]*) every=0 ;;
