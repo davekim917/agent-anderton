@@ -1289,7 +1289,7 @@ count=$(grep -c . "$events")
 spy="$work/event-spy"
 mkdir -p "$spy"
 printf '#!/bin/sh\nif [ "$1" = -c ]; then echo shell >> "%s"; fi\nexec "%s" "$@"\n' "$spy/log" "$(command -v bash)" > "$spy/bash"
-printf '#!/bin/sh\nfor a in "$@"; do case $a in *"claimId: \\$claim"*) echo json >> "%s" ;; esac; done\nexec "%s" "$@"\n' \
+printf '#!/bin/sh\nfor a in "$@"; do case $a in *"claimId: \\$claim,"*) echo json >> "%s" ;; esac; done\nexec "%s" "$@"\n' \
   "$spy/log" "$(command -v jq)" > "$spy/jq"
 chmod +x "$spy/bash" "$spy/jq"
 (cd "$alpha" && env PATH="$spy:$PATH" ANDERTON_EVENT_COMMAND=: CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 \
