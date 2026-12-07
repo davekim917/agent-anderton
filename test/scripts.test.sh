@@ -2839,7 +2839,7 @@ prompt blocked-one
 fp=$(fingerprint_of)
 
 prompt blocked-one yes "$fp"
-check "a prompt still open after the press exits 4" eval '[ "$status" -eq 4 ] && contains "does not show" && [ "$(pressed)" = "w9:p7 enter" ]'
+check "a prompt still open after the press exits 4" eval '[ "$status" -eq 4 ] && contains "prompt closing" && [ "$(pressed)" = "w9:p7 enter" ]'
 rm -f "$FAKE_LOG.keys"
 FAKE_KEY_BREAKS_READ=1 prompt blocked-one yes "$fp"
 check "a screen unreadable after the press exits 4" [ "$status" -eq 4 ]
