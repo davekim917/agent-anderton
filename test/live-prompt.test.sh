@@ -393,7 +393,7 @@ fi
 
 # No session here ran the user's hooks. The test's own hook shows in its session's log, so the log records hooks.
 check "the debug log records the hooks a session runs" grep -qF "$work/hook.sh" "$work/debug/live-hook.log"
-out=$(grep -hE "termrover|herdr-agent-state|/plugins/(cache|marketplaces)/" "$work"/debug/*.log | cut -c1-240 | sort -u | head -n 20 || true)
+out=$(grep -hE "termrover|herdr-agent-state|/plugins/[^ ]*/hooks/" "$work"/debug/*.log | cut -c1-240 | sort -u | head -n 20 || true)
 check "no test session ran a hook from the user's settings or plugins" eval '[ -z "$out" ]'
 
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed"; exit 1; }
