@@ -20,10 +20,13 @@ sid=$(jq -r '.session_id // empty' <<< "$payload" 2>/dev/null) || exit 0
 pid=$(registered_ancestor) || exit 0
 reg="$sessions/$pid.json"
 [ "$(jq -r '.sessionId // empty' "$reg" 2>/dev/null)" = "$sid" ] || exit 0
-owner=$(request_owner "$reg")
-[ -n "$owner" ] || exit 0
 cwd=$(jq -r '.cwd // empty' "$reg")
 name=$(jq -r '.name // empty' "$reg")
+# prompt.sh finds a session by name, and only a live owner can answer: otherwise the prompt is the tab's alone.
+[ -n "$name" ] || exit 0
+owner=$(request_owner "$reg")
+[ -n "$owner" ] && [ "$(claim_state "$owner")" = live ] || exit 0
+root=$(project_root "$cwd")
 
 dir="$holders/requests"
 mkdir -p "$dir"
@@ -34,7 +37,7 @@ request="$dir/$id.json"
 trap 'rm -f "$request" "$request.tmp"' EXIT
 # The payload goes in on stdin: a large tool input passed as an argument would overflow the argument list.
 jq --arg id "$id" --arg sid "$sid" --argjson pid "$pid" --arg start "$(proc_start "$pid")" --arg name "$name" \
-  --arg cwd "$cwd" --arg root "$(project_root "$cwd")" --argjson hook "$$" --arg hookStart "$(proc_start "$$")" \
+  --arg cwd "$cwd" --arg root "$root" --argjson hook "$$" --arg hookStart "$(proc_start "$$")" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
   {id: $id, sessionId: $sid, pid: $pid, procStart: $start, name: $name, cwd: $cwd, root: $root,
    agentId: (.agent_id // null), agentType: (.agent_type // null),
@@ -63,30 +66,50 @@ receipt() {
   printf '%s\n' "$2" > "$dir/$id.receipt.$1.tmp" && mv "$dir/$id.receipt.$1.tmp" "$dir/$id.receipt.$1"
 }
 
+# take <decision file>: hands one offered decision to this hook and acts on it. Returns when the hook goes on waiting.
+take() {
+  local answer="" fingerprint="" nonce="" claim_id="" claim="" now_owner
+  mv "$1" "$dir/$id.taken.$$" 2>/dev/null || return 0
+  read -r answer fingerprint nonce claim_id claim < "$dir/$id.taken.$$" || true
+  rm -f "$dir/$id.taken.$$"
+  case $nonce in '' | *[!0-9a-f]*) return 0 ;; esac
+  if [ "$fingerprint" != "$print" ] || { [ "$answer" != allow ] && [ "$answer" != deny ]; }; then
+    receipt "$nonce" refused
+    return 0
+  fi
+  if answered_elsewhere; then
+    receipt "$nonce" late
+    exit 0
+  fi
+  # Who answers for the session is decided again now, under the lock adopt.sh and claim.sh take, so an adoption or a
+  # take-over since the answer was offered wins.
+  take_repository_lock "$root"
+  trap 'release_repository_lock; rm -f "$request" "$request.tmp"' EXIT
+  now_owner=$(request_owner "$reg")
+  if [ "$now_owner" != "$claim" ] || [ "$(jq -r '.claimId // "-"' "$claim" 2>/dev/null)" != "$claim_id" ]; then
+    release_repository_lock
+    trap 'rm -f "$request" "$request.tmp"' EXIT
+    receipt "$nonce" notyours
+    return 0
+  fi
+  if [ "$answer" = allow ]; then
+    echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+  else
+    echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The user declined this through their Anderton."}}}'
+  fi
+  receipt "$nonce" applied
+  exit 0
+}
+
 end=$(( $(date +%s) + ${ANDERTON_REQUEST_WAIT:-590} ))
 while [ "$(date +%s)" -lt "$end" ]; do
   [ -n "$(proc_age "$pid")" ] || exit 0
-  # The rename is the one atomic step that hands a decision to this hook: prompt.sh withdraws it the same way.
-  if mv "$dir/$id.decision" "$dir/$id.taken.$$" 2>/dev/null; then
-    answer="" fingerprint="" nonce=""
-    read -r answer fingerprint nonce < "$dir/$id.taken.$$" || true
-    rm -f "$dir/$id.taken.$$"
-    case $nonce in '' | *[!0-9a-f]*) continue ;; esac
-    if [ "$fingerprint" != "$print" ] || { [ "$answer" != allow ] && [ "$answer" != deny ]; }; then
-      receipt "$nonce" refused
-    elif answered_elsewhere; then
-      receipt "$nonce" late
-      exit 0
-    else
-      receipt "$nonce" applied
-      if [ "$answer" = allow ]; then
-        echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
-      else
-        echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The user declined this through their Anderton."}}}'
-      fi
-      exit 0
-    fi
-  fi
+  # Each answer is offered in a file of its own, and the rename is the one atomic step that hands it to this hook:
+  # prompt.sh withdraws its own the same way.
+  for f in "$dir/$id".decision.*; do
+    [ -f "$f" ] || continue
+    take "$f"
+  done
   if answered_elsewhere; then exit 0; fi
   sleep 1
 done

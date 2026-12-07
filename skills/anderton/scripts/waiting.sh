@@ -281,14 +281,21 @@ done
 # A permission request a session's hook holds for the caller while the session's registry doesn't show the block, as
 # a sub-agent's can while its session reads busy: one header a request, which the watch tells once.
 if [ -n "$mine" ]; then
+  owned=" " foreign=" "
   for f in "$holders"/requests/*.json; do
     [ -f "$f" ] || continue
+    jq -e --arg root "$root" '.root == $root' "$f" >/dev/null 2>&1 || continue
     process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" || continue
-    r_reg="$sessions/$(jq -r '.pid // empty' "$f" 2>/dev/null).json"
+    r_pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || continue
+    r_reg="$sessions/$r_pid.json"
     [ -f "$r_reg" ] || continue
     [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$r_reg" 2>/dev/null)" != "waiting permission prompt" ] || continue
-    [ "$(request_owner "$r_reg")" = "$mine" ] || continue
-    jq -r '"=== \(.name)  \(.cwd)  (permission request \(.id[0:8]) from its \(if .agentId then "sub-agent \(.agentType // "agent")" else "main conversation" end); read it with prompt.sh \(.name))"' "$f"
+    # Who answers for a session is decided once a pass, however many requests it holds.
+    case $foreign in *" $r_pid "*) continue ;; esac
+    case $owned in *" $r_pid "*) ;; *)
+      if [ "$(request_owner "$r_reg")" = "$mine" ]; then owned="$owned$r_pid "; else foreign="$foreign$r_pid "; continue; fi ;;
+    esac
+    jq -r '"=== \(.name)  \(.cwd)  (permission request \(.id[0:8]) from its \(if .agentId then "sub-agent \(.agentType // "agent")" else "main conversation" end); read it with prompt.sh \(.name))"' "$f" 2>/dev/null || true
   done
 fi
 

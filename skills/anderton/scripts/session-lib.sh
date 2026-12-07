@@ -721,21 +721,25 @@ holds_process() {
 # The claim of the Anderton that started or adopted worker record $1 in repository $2 while that Anderton's process is
 # still alive, though its claim reads as gone (/restart): it still holds the worker until its Stop hook rebinds it.
 spawner_holding() {
-  local worker=$1 root=$2 main r scope c
+  local worker=$1 root=$2 main r scope c named
   main=$(holder_record "$root")
   if jq -e 'has("spawnerScope")' "$worker" >/dev/null 2>&1; then
     scope=$(jq -r '.spawnerScope // empty' "$worker")
     [ -n "$scope" ] || return 0
     r=$(holder_record "$root" "$scope")
   else
-    r=""
+    # The claim the worker's spawner session holds, else one held under its spawner's name: a later claim of the same name
+    # never stands in for the session that started it.
+    r="" named=""
     while IFS= read -r c; do
       [ -n "$c" ] && [ "$c" != "$main" ] || continue
-      if [ "$(jq -r '.sessionId // empty' "$c" 2>/dev/null)" = "$(jq -r '.spawnerSession // empty' "$worker")" ] ||
-        [ "$(claim_name "$c")" = "$(jq -r '.spawner // empty' "$worker")" ]; then r=$c; fi
+      if [ -n "$(jq -r '.spawnerSession // empty' "$worker")" ] &&
+        [ "$(jq -r '.sessionId // empty' "$c" 2>/dev/null)" = "$(jq -r '.spawnerSession // empty' "$worker")" ]; then r=$c; fi
+      if [ -z "$named" ] && [ "$(claim_name "$c")" = "$(jq -r '.spawner // empty' "$worker")" ]; then named=$c; fi
     done <<EOF
 $(project_holders "$root")
 EOF
+    r=${r:-$named}
   fi
   if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] && [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ]; then
     printf '%s\n' "$r"

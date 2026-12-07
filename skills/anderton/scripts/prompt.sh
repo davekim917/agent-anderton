@@ -71,6 +71,7 @@ caller_identity() {
 # any decision, receipt or withdrawn answer with no request, ten minutes after it was written.
 reap_requests() {
   local f
+  [ -d "$holders/requests" ] || return 0
   for f in "$holders"/requests/*.json; do
     [ -f "$f" ] || continue
     process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" ||
@@ -147,16 +148,12 @@ id=$(jq -r '.id' "$request")
 dir="$holders/requests"
 case $answer in yes) decision=allow ;; *) decision=deny ;; esac
 nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
-offer="$dir/$id.offer.$nonce"
+offer="$dir/$id.decision.$nonce"
 receipt="$dir/$id.receipt.$nonce"
-printf '%s %s %s\n' "$decision" "$expected" "$nonce" > "$offer"
-# A link fails when a decision is already there, so only one answer at a time can be handed to this request, and the
-# receipt names the nonce of the one the hook took.
-if ! ln "$offer" "$dir/$id.decision" 2>/dev/null; then
-  rm -f "$offer"
-  refuse "Another answer to this request is already on its way."
-fi
-rm -f "$offer"
+# Each answer is its own file, published whole by a rename: the hook takes one at a time, and this one is withdrawn by
+# name, so no answer can ever stand in for another. It names the claim it was given under, which the hook checks again.
+printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$(jq -r '.claimId // "-"' "$mine")" "$mine" > "$offer.tmp"
+mv "$offer.tmp" "$offer"
 verdict=""
 for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
   if [ -f "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
@@ -164,8 +161,8 @@ for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
 done
 if [ -z "$verdict" ]; then
   # Withdrawn by the same atomic rename the hook takes it by: exactly one of the two gets it.
-  if mv "$dir/$id.decision" "$dir/$id.withdrawn.$nonce" 2>/dev/null; then
-    rm -f "$dir/$id.withdrawn.$nonce"
+  if mv "$offer" "$offer.withdrawn" 2>/dev/null; then
+    rm -f "$offer.withdrawn"
     refuse "$name's hook did not take the answer in time, and it was withdrawn: open its tab."
   fi
   for _ in 1 2 3 4 5; do
@@ -178,6 +175,7 @@ case $verdict in
   applied) echo "Answered $answer: $name's hook handed the decision to that request." ;;
   late) refuse "$name's prompt was answered in its tab first." ;;
   refused) refuse "$name's hook refused the answer." ;;
+  notyours) refuse "Who answers for $name changed before its hook took the answer." ;;
   *)
     echo "prompt.sh: $name's hook took the answer and did not say what became of it: open its tab." >&2
     exit 4

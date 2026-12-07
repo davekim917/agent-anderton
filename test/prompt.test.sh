@@ -86,7 +86,7 @@ ask() { # ask <host> <label> <tool input JSON> [agent id]: the session's Permiss
     + (if $agent != "" then {agent_id: $agent, agent_type: "general-purpose"} else {} end)')
   printf '%s' "$payload" > "$work/payload.$2"
   rm -f "$work/hook.$2.out" "$work/hook.$2.rc"
-  send "$1" "(env ANDERTON_REQUEST_WAIT=${relay_wait:-30} $(printf '%q' "$scripts/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
+  send "$1" "(env ANDERTON_REQUEST_WAIT=${relay_wait:-30} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
 }
 hook_done() { # hook_done <label>: waits for that hook to end
   for _ in $(seq 1 400); do [ -s "$work/hook.$1.rc" ] && return 0; sleep 0.1; done
@@ -140,6 +140,11 @@ check "fixture: the repository's Anderton adopts its worker" [ "$status" -eq 0 ]
 run_in side env CLAUDE_PID="$pid_side" CLAUDE_CODE_SESSION_ID=side-1 "$scripts/adopt.sh" side-worker
 check "fixture: the project's Anderton adopts its worker" [ "$status" -eq 0 ]
 
+# Before any hook has handed a request over, there is no request directory: the session's prompt is its tab's.
+blocked lead-worker
+prompt_as lead lead-worker
+check "a blocked session with no request handed over sends the user to its tab" eval '[ "$status" -eq 3 ] && contains "open its tab"'
+
 # A request carries the whole tool input, and only the decision bound to it answers it.
 long=$(seq -f 'touch file-%03g' 1 120)
 blocked lead-worker
@@ -176,7 +181,7 @@ check "an identical later request reads a new fingerprint" eval '[ -n "$req_agai
 prompt_as lead lead-worker yes "$fp_short"
 check "  and the old one answers nothing" eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.again.rc" ]'
 id_again=$(jq -r .id "$req_again")
-printf 'allow %s 0a0a\n' "$fp_short" > "$requests/$id_again.decision"
+printf 'allow %s 0a0a\n' "$fp_short" > "$requests/$id_again.decision.0a0a"
 sleep 2
 check "a decision whose fingerprint isn't its request's is refused by the hook itself" eval '[ ! -s "$work/hook.again.rc" ] && [ "$(cat "$requests/$id_again.receipt.0a0a")" = refused ]'
 rm -f "$requests/$id_again.receipt.0a0a"
@@ -204,14 +209,14 @@ check "  and an answer after that answers nothing" eval '[ "$status" -eq 3 ]'
 blocked lead-worker
 ask lead-worker next '{"command":"touch the-next-one"}'
 req_next=$(request_for "touch the-next-one")
-printf 'allow %s 0b0b\n' "$fp_tab" > "$requests/$id_tab.decision"
+printf 'allow %s 0b0b\n' "$fp_tab" > "$requests/$id_tab.decision.0b0b"
 sleep 2
 check "  nor does a late decision ever reach a later request" eval '[ ! -s "$work/hook.next.rc" ] && [ -f "$req_next" ]'
-rm -f "$requests/$id_tab.decision"
+rm -f "$requests/$id_tab.decision.0b0b"
 # A decision the hook takes after the tab answered is late: it is reported, not applied.
 id_next=$(jq -r .id "$req_next")
 sleep 1.5
-printf 'allow %s 0c0c\n' "$(sha "$req_next")" > "$requests/$id_next.decision"
+printf 'allow %s 0c0c\n' "$(sha "$req_next")" > "$requests/$id_next.decision.0c0c"
 blocked lead-worker idle
 check "  and a decision the hook takes once the tab has answered is reported late, never applied" \
   eval 'no_decision next && [ "$(cat "$requests/$id_next.receipt.0c0c" 2>/dev/null)" = late ]'
@@ -257,6 +262,9 @@ jq -c '.startedAt += 7000' "$work/side.bak" > "$side_reg"
 prompt_as lead side-worker yes "$fp_sw"
 check "while its Anderton restarts in place, the repository's Anderton still may not answer its worker" \
   eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.sw.rc" ]'
+ask side-worker swr '{"command":"touch during-restart"}'
+check "  and the worker's hook hands nothing over while its Anderton can't answer" \
+  eval 'ends_soon swr && ! request_for "touch during-restart" >/dev/null 2>&1'
 sw_record="$CLAUDE_CONFIG_DIR/anderton/workers/side-worker.json"
 cp "$sw_record" "$work/sw.bak"
 jq -c 'del(.spawnerScope)' "$work/sw.bak" > "$sw_record"
@@ -272,8 +280,10 @@ out=$(cd "$repo" && env CLAUDE_PID="$pid_lead" "$scripts/waiting.sh" --blocked 2
 check "  nor does the repository's watch hear of it" eval '! contains "=== side "'
 cp "$work/side.bak" "$side_reg"
 jq -c '.status = "idle" | .waitingFor = null' "$side_reg" > "$side_reg.tmp" && mv "$side_reg.tmp" "$side_reg"
-prompt_as side side-worker yes "$fp_sw"
-check "the project's Anderton answers its own worker" eval '[ "$status" -eq 0 ] && hook_done sw && allowed sw'
+ask side-worker sw2 '{"command":"touch side-work-2"}'
+req_sw2=$(request_for "touch side-work-2")
+prompt_as side side-worker yes "$(sha "$req_sw2")"
+check "the project's Anderton answers its own worker" eval '[ "$status" -eq 0 ] && hook_done sw2 && allowed sw2'
 
 # A session never answers its own request, whatever identity its environment claims.
 ask lead-worker self '{"command":"touch self-approved"}'
@@ -300,6 +310,31 @@ prompt_as far-lead loose yes "$(sha "$req_loose")"
 check "  nor may another repository's Anderton" eval '[ "$status" -eq 3 ] && contains "another project" && [ ! -s "$work/hook.loose.rc" ]'
 prompt_as lead loose yes "$(sha "$req_loose")"
 check "  while the repository's Anderton may" eval '[ "$status" -eq 0 ] && hook_done loose && allowed loose'
+# An adoption between the answer and the hook taking it wins: the hook decides who answers again when it takes it.
+ask loose adopted '{"command":"touch adopted-meanwhile"}'
+req_adopted=$(request_for "touch adopted-meanwhile")
+run_in side env CLAUDE_PID="$pid_side" CLAUDE_CODE_SESSION_ID=side-1 "$scripts/adopt.sh" loose
+# shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
+lead_claim=$(cd "$repo" && . "$scripts/session-lib.sh" && holder_record "$(project_root "$repo")")
+printf 'allow %s 0e0e %s %s\n' "$(sha "$req_adopted")" "$(jq -r .claimId "$lead_claim")" "$lead_claim" \
+  > "$requests/$(jq -r .id "$req_adopted").decision.0e0e"
+sleep 3
+check "an answer offered before a project's Anderton adopted the session is refused when the hook takes it" \
+  eval '[ "$(cat "$requests/$(jq -r .id "$req_adopted").receipt.0e0e" 2>/dev/null)" = notyours ] && [ ! -s "$work/hook.adopted.rc" ]'
+prompt_as side loose no "$(sha "$req_adopted")"
+check "  and the adopting Anderton answers it" eval '[ "$status" -eq 0 ] && hook_done adopted && denied adopted'
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/loose.json"
+# A session with no name can't be found by prompt.sh, so its hook hands nothing over.
+host unnamed "$repo" unnamed-1
+un_reg="$CLAUDE_CONFIG_DIR/sessions/$last_pid.json"
+ask unnamed unnamed '{"command":"touch unnamed"}'
+jq -c '.name = null' "$un_reg" > "$un_reg.tmp" && mv "$un_reg.tmp" "$un_reg"
+sleep 0.1
+ask unnamed unnamed2 '{"command":"touch unnamed-2"}'
+check "a session with no name hands nothing over" eval 'ends_soon unnamed2 && ! request_for "touch unnamed-2" >/dev/null 2>&1'
+jq -c '.name = "unnamed"' "$un_reg" > "$un_reg.tmp" && mv "$un_reg.tmp" "$un_reg"
+prompt_as lead unnamed no "$(sha "$(request_for "touch unnamed")")"
+hook_done unnamed || true
 ask lead own '{"command":"touch the-lead-itself"}'
 check "an Anderton's own session hands no prompt over" eval 'hook_done own && [ -z "$(hook_says own)" ] && ! request_for "touch the-lead-itself" >/dev/null 2>&1'
 ask far far '{"command":"touch far-work"}'
@@ -358,7 +393,12 @@ check "  and only the Anderton that answers for it does" eval '! contains "permi
 prompt_as lead lead-worker no "$(sha "$req_busysub")"
 hook_done busysub || true
 
-# A Codex Anderton answers its Claude worker; its identity is its claim's thread.
+# A Codex Anderton answers its Claude worker; its identity is its claim's thread. The Codex daemon is a stub that
+# reports the claim's thread live, as coordinator.test.sh's does.
+cx_scripts="$work/cx-scripts"
+cp -R "$scripts" "$cx_scripts"
+printf '%s\n' '#!/usr/bin/env bash' 'case $1 in claim-state) echo live ;; *) exit 1 ;; esac' > "$cx_scripts/codex-worker.py"
+chmod +x "$cx_scripts/codex-worker.py"
 codex_root="$work/codex-repo"
 git init -q "$codex_root"
 claim_file="$CLAUDE_CONFIG_DIR/anderton/$(printf '%s' "$codex_root" | git hash-object --stdin).json"
@@ -370,9 +410,9 @@ jq -nc --arg root "$codex_root" --argjson pid "$pid_cx_worker" --arg at "$(jq -r
   {name: "cx-worker", launcher: "adopted", dir: $root, root: $root, worktree: false, adopted: true, spawner: "codex-lead",
    spawnerSession: "codex-thread-1", spawnerProvider: "codex", spawnerScope: null, sessionId: "cxw-1", pid: $pid,
    sessionStartedAt: ($at | tonumber), reportTransport: "transcript"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/cx-worker.json"
-ask cx-worker cx '{"command":"touch codex-answered"}'
+relay_scripts=$cx_scripts ask cx-worker cx '{"command":"touch codex-answered"}'
 req_cx=$(request_for "touch codex-answered")
-out=$(cd "$codex_root" && env CODEX_THREAD_ID=codex-thread-1 "$scripts/prompt.sh" cx-worker yes "$(sha "$req_cx")" 2>&1) && status=0 || status=$?
+out=$(cd "$codex_root" && env CODEX_THREAD_ID=codex-thread-1 "$cx_scripts/prompt.sh" cx-worker yes "$(sha "$req_cx")" 2>&1) && status=0 || status=$?
 check "a Codex Anderton answers its Claude worker's request" eval '[ "$status" -eq 0 ] && hook_done cx && allowed cx'
 
 # Usage.
