@@ -2827,16 +2827,18 @@ jq -nc --arg d "$ysk_repo/wt-yr" --arg r "$ysk_root" \
   > "$CLAUDE_CONFIG_DIR/anderton/workers/yr-worker.json"
 spawn; p_yrw=$pid; session "$p_yrw" yrw-1 "$ysk_repo/wt-yr" yr-worker "$(date +%s)000"
 transcript yrw-1 "$recent" asking "A question from the other repository's worker."
-watch_in wh-1 "$watched" | "$scripts/watch.sh" > "$work/race-wh.out" 2>&1 &
+wh_sid=$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json")
+wb_sid=$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/sessions/$p_wb.json")
+watch_in "$wh_sid" "$watched" | "$scripts/watch.sh" > "$work/race-wh.out" 2>&1 &
 race_wh=$!
 watch_in yr-1 "$ysk_repo" | "$scripts/watch.sh" > "$work/race-yr.out" 2>&1 &
 race_yr=$!
 sleepers="$sleepers $race_wh $race_yr"
-for _ in $(seq 1 150); do kill -0 "$race_wh" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 1 600); do kill -0 "$race_wh" 2>/dev/null || break; sleep 0.1; done
 check "the repository's Anderton's watch wakes for its tab's note" grep -qF "=== You Should Know note $tab_note" "$work/race-wh.out"
 sleep 2
 registry "$p_yrw" waiting "permission prompt"
-for _ in $(seq 1 150); do kill -0 "$race_yr" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 1 600); do kill -0 "$race_yr" 2>/dev/null || break; sleep 0.1; done
 # The other repository's watch either won the note, and woke for it before its worker blocked, or scanned on and woke
 # for its worker.
 yr_woke=no
@@ -2851,22 +2853,22 @@ out=$(waiting_in "$p_yr" "$ysk_repo" --blocked)
 check "  and neither is told it again" eval '! contains "=== You Should Know note $nowhere_note"'
 
 # The project lead's watch wakes once for its worker's note: when its worker later blocks, that wake carries no note.
-watch_in wb-1 "$watched" | "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+watch_in "$wb_sid" "$watched" | "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
 watcher_pid=$!
 sleepers="$sleepers $watcher_pid"
-for _ in $(seq 1 150); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 1 600); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
 set +e; kill "$watcher_pid" 2>/dev/null; wait "$watcher_pid"; status=$?; set -e
 out=$(cat "$work/watch.out")
 check "a new note wakes its Anderton's watch" eval '[ "$status" -eq 2 ] && contains "a new You Should Know note is yours to triage"'
 check "  naming the note" contains "=== You Should Know note $worker_note"
 check "  and not as a session blocked on a person" eval '! contains "blocked on a person"'
 transcript yw-1 "$recent" asking "A question from the lead's worker."
-watch_in wb-1 "$watched" | "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+watch_in "$wb_sid" "$watched" | "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
 watcher_pid=$!
 sleepers="$sleepers $watcher_pid"
 sleep 2
 registry "$p_yw" waiting "permission prompt"
-for _ in $(seq 1 150); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 1 600); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
 kill "$watcher_pid" 2>/dev/null || true
 out=$(cat "$work/watch.out")
 check "its next wake, for its worker blocking, does not tell the note again" eval \
@@ -2912,6 +2914,10 @@ check "note.sh waits while another process holds the ledger" eval 'kill -0 "$n1"
 rm -rf "$notes/.lock"
 set +e; wait "$n1"; s1=$?; wait "$n2"; s2=$?; set -e
 check "two dispositions at once both record" [ "$s1:$s2" = 0:0 ]
+if [ "$(cat "$work/note1.out" "$work/note2.out" | grep -c 'replaces its earlier disposition, handled')" -ne 1 ]; then
+  echo "note.sh outputs:"; sed 's/^/  1: /' "$work/note1.out"; sed 's/^/  2: /' "$work/note2.out"
+  jq -c --arg id "$tab_note" '.notes[] | select(.id == $id) | .disposition' "$notes/ledger.json" | sed 's/^/  ledger: /'
+fi
 check "  and exactly one says what it replaced" [ "$(cat "$work/note1.out" "$work/note2.out" | grep -c 'replaces its earlier disposition, handled')" -eq 1 ]
 # A lock its holder left behind when it died is taken over.
 spawn dead

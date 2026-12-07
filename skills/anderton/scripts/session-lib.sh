@@ -1401,7 +1401,11 @@ notes_lock() { # notes_lock [tries, in tenths of a second; default 50]: true onc
   done
   printf '%s %s\n' "$$" "$(proc_start $$)" > "$lock/owner"
 }
-notes_unlock() { rm -rf "$notes_dir/.lock"; }
+notes_unlock() { # only this process's own lock
+  local line
+  line=$(cat "$notes_dir/.lock/owner" 2>/dev/null || true)
+  if [ "${line%% *}" = "$$" ]; then rm -rf "$notes_dir/.lock"; fi
+}
 
 notes_get() { cat "$notes_ledger" 2>/dev/null || printf '{"notes":[]}\n'; }
 notes_put() { # notes_put <JSON>: replaces the ledger, under the lock
