@@ -62,6 +62,12 @@ answers_for() { # answers_for <name> <cwd> [session id] [pid] [start]: true when
 unanswered_prompt() { # unanswered_prompt <name> <cwd> [session id] [pid] [start]
   if [ -z "$blocked" ] || [ -z "$mine" ] || [ "$mine" != "$(holder_record "$root")" ]; then return 1; fi
   if [ "$(project_root "$2")" != "$root" ] || [ -n "$(answering_role "$@")" ]; then return 1; fi
+  local r
+  while IFS= read -r r; do
+    if [ -n "$r" ] && holds_process "$src" "$r"; then return 1; fi
+  done <<EOF
+$records
+EOF
   [ "$(jq -r '.waitingFor // empty' "$src" 2>/dev/null)" = "permission prompt" ]
 }
 

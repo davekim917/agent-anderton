@@ -1,5 +1,5 @@
 {
-  "description": "In a session holding an Anderton role, the repository's or a project's, wakes it when a session it answers for blocks on a person, when the role's probe prints something new, or when one of its own sub-agents has stayed in one turn past ten minutes. Refuses that session a named sub-agent in the background, the shape long work takes when it hides inside the Anderton. Holds a message to an Anderton from its workers, or from a session in the repository that holds no role, that names no kind, and any message to an Anderton that repeats the last one sent; records a message once it is sent. Tells the command a host may set in ANDERTON_EVENT_COMMAND when a project role's or its workers' turns start and end. No hook can approve anything.",
+  "description": "In a session holding an Anderton role, the repository's or a project's, wakes it when a session it answers for blocks on a person, when the role's probe prints something new, or when one of its own sub-agents has stayed in one turn past ten minutes. Refuses that session a named sub-agent in the background, the shape long work takes when it hides inside the Anderton. Holds a message to an Anderton from its workers, or from a session in the repository that holds no role, that names no kind, and any message to an Anderton that repeats the last one sent; records a message once it is sent. Tells the command a host may set in ANDERTON_EVENT_COMMAND when a project role's or its workers' turns start and end. Hands a permission request a session raises, its own or a sub-agent's, to the Anderton that answers for that session, and answers it only with the decision that Anderton writes for that exact request, fingerprinted by its full tool input; it never presses a key and never widens a permission. No other hook can approve anything.",
   "hooks": {
     "SessionStart": [
       {
@@ -66,6 +66,17 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/report-gate.sh\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/permission-relay.sh\"",
+            "timeout": 600
           }
         ]
       }

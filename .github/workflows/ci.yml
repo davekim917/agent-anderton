@@ -22,6 +22,8 @@ jobs:
         run: /bin/bash test/structure.test.sh
       - name: Scripts
         run: /bin/bash test/scripts.test.sh
+      - name: Answering permission requests
+        run: /bin/bash test/prompt.test.sh
       - name: Mixed-provider coordination
         run: /bin/bash test/coordinator.test.sh
       - name: Claude worker custody

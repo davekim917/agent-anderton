@@ -692,6 +692,32 @@ legacy_claude_stop_matches() {
     "$anderton_scripts/claude-worker.py" legacy-launch-matches "$file" "$transcript"
 }
 
+# The pid of the live Claude Code session this process runs under: the nearest ancestor with a registry entry. The
+# process tree, unlike the environment, can't be set by the caller.
+registered_ancestor() {
+  local p=$$ f
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+    f="$sessions/$p.json"
+    if [ -f "$f" ] && registered_alive "$p" "$(jq -r '.startedAt // empty | floor' "$f" 2>/dev/null)" \
+      "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
+
+# True when Claude claim $2 names the process of registry entry $1 and that process is alive, even when the entry's start
+# time no longer matches the claim (/restart keeps the process): until its Stop hook rebinds the claim, the session is
+# still the holder's.
+holds_process() {
+  local p
+  [ "$(record_provider "$2")" = claude ] || return 1
+  p=$(jq -r '.pid // empty' "$2" 2>/dev/null)
+  [ -n "$p" ] && [ "$p" = "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ] && [ -n "$(proc_age "$p")" ]
+}
+
 has_ancestor() {
   local p=$1
   while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do

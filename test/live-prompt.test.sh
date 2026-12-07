@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # check runs its eval strings later, so they must not expand here
-# Drives prompt.sh against real Claude Code sessions blocked on real prompts, each in a pane of a private tmux server,
-# and answers them. Not part of CI: it needs a logged-in claude and tmux, and spends a little usage. Run it by hand
-# before changing prompt.sh. PROMPT_SH picks the script under test, so a check can be removed from a copy to see this
-# suite fail. LIVE_DUMP=<file> appends prompt.sh's output and every pane's screen to that file at each failed check.
+# shellcheck disable=SC2031 # session-lib.sh is sourced in a subshell only to compute a path; nothing it sets is read here
+# Drives permission-relay.sh and prompt.sh against real Claude Code sessions blocked on real prompts, each in a pane of a
+# private tmux server: the sessions' PermissionRequest hook hands each request over, and prompt.sh answers it.
+# Not part of CI: it needs a logged-in claude and tmux, and spends a little usage. Run it by hand before changing
+# either script. LIVE_DUMP=<file> appends prompt.sh's output and every pane's screen to that file at each failed check.
 #   bash test/live-prompt.test.sh
-# Its sessions load no user settings, so none of the user's hooks or plugins runs: a notification hook there would
-# tell the user's phone about every prompt this raises. Each session's debug log proves it, and the tmux server, its
-# sessions and its files go when the suite ends, however it ends.
+# Its sessions load no user settings, so none of the user's hooks or plugins runs: a notification hook there would tell
+# the user's phone about every prompt this raises. Each session's debug log proves it, and the tmux server, its sessions
+# and its files go when the suite ends, however it ends. The Anderton is a plain process registered as a session, since
+# prompt.sh takes its caller from the process tree and a model in the middle would only add noise.
 # Bash 3.2 and BSD userland, like the scripts it drives.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 scripts="$here/../skills/anderton/scripts"
-prompt_sh="${PROMPT_SH:-$scripts/prompt.sh}"
 for tool in claude tmux jq git; do command -v "$tool" >/dev/null 2>&1 || { echo "needs $tool"; exit 1; }; done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-live.XXXXXX")
@@ -21,34 +22,25 @@ work=$(cd "$work" && pwd -P)
 export ANDERTON_HANDOFF_DIR="$work/handoff"
 sock="anderton-live-$$"
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-holder_record="" sub_record="" herdr_tabs=""
-# The adopted session's name is this run's own, so a worker record a killed run left never collides with it.
-sub="live-sub-$$"
+holder_record="" lead_reg="" lead_pid="" workers=""
 cleanup() {
   tmux -L "$sock" kill-server 2>/dev/null || true
-  if [ -n "$holder_record" ]; then rm -f "$holder_record"; fi
-  if [ -n "$sub_record" ]; then rm -f "$sub_record"; fi
-  for tab in $herdr_tabs; do herdr tab close "$tab" >/dev/null 2>&1 || true; done
+  if [ -n "$lead_pid" ]; then kill "$lead_pid" 2>/dev/null || true; fi
+  rm -f "$holder_record" "$lead_reg" "$workers"
   # A session still exiting can write its debug log a moment after its server is gone.
   rm -rf "$work" 2>/dev/null || { sleep 2; rm -rf "$work"; }
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
-# No user settings: no user hooks, no plugins. --settings still applies, so a test's own hook still runs.
+# No user settings: no user hooks, no plugins. --settings still applies, so the relay hook under test still runs.
 isolated=(--setting-sources "project,local")
 mkdir -p "$work/debug"
 
 repo="$work/repo"
 git init -q "$repo"
 git -C "$repo" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m init
-# A hook that asks is how a session with permissions bypassed still blocks on a person.
-cat > "$work/hook.sh" <<'HOOK'
-#!/usr/bin/env bash
-echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"live test"}}'
-HOOK
-chmod +x "$work/hook.sh"
-jq -n '{permissions: {ask: ["Bash(*rule-marker*)", "Bash(*node_modules/.bin/vitest*)"]}}' > "$work/ask-settings.json"
-jq -n --arg c "$work/hook.sh" '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: $c}]}]}}' > "$work/hook-settings.json"
+jq -n --arg c "$scripts/permission-relay.sh" '{hooks: {PermissionRequest: [{hooks: [{type: "command", command: $c, timeout: 600}]}]}}' \
+  > "$work/relay-settings.json"
 
 failures=0
 check() { # check <description> <command...>
@@ -67,38 +59,9 @@ check() { # check <description> <command...>
     if [ -n "${LIVE_FAIL_FAST:-}" ]; then exit 1; fi
   fi
 }
-# The server's environment reaches panes, and $TMUX reaches prompt.sh, so nothing here touches the user's own tmux.
+# The server's environment reaches panes, so nothing here touches the user's own tmux.
 t() { tmux -L "$sock" "$@"; }
-
-start_session() { # start_session <name> [mode] [claude args...]: a real interactive session in a new window, ready for input
-  local name=$1 mode=${2:-default} trusted="" reg
-  shift 2 || shift
-  t new-window -d -n "$name" -c "$repo" "claude -n $name ${isolated[*]} --debug-file $work/debug/$name.log --permission-mode $mode --model haiku $*"
-  for _ in $(seq 1 60); do
-    sleep 1
-    pane_text=$(t capture-pane -p -t "live:$name" 2>/dev/null || true)
-    case $pane_text in
-      *"Yes, I accept"*)
-        t send-keys -t "live:$name" Down
-        sleep 1
-        t send-keys -t "live:$name" Enter
-        ;;
-      *"Yes, I trust"* | *"trust this folder"*)
-        if [ -z "$trusted" ]; then
-          t send-keys -t "live:$name" Down
-          sleep 1
-          t send-keys -t "live:$name" Enter
-          trusted=1
-        fi
-        ;;
-    esac
-    reg=$(registry_of "$name")
-    if [ -n "$reg" ] && [ "$(jq -r '.status // empty' "$reg")" = idle ]; then return 0; fi
-  done
-  echo "session $name never became ready"
-  exit 1
-}
-
+contains() { case $out in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 registry_of() { # registry_of <name>: prints the path of the live session's registry entry
   local f
   for f in "$home"/sessions/*.json; do
@@ -108,291 +71,158 @@ registry_of() { # registry_of <name>: prints the path of the live session's regi
     fi
   done
 }
-
-wait_blocked() { # wait_blocked <name>: until its registry says it waits on a permission prompt
-  local f
+state_of() { jq -r '"\(.status // "") \(.waitingFor // "")"' "$(registry_of "$1")" 2>/dev/null; }
+wait_state() { # wait_state <name> <status words>: until its registry says so
+  local _
   for _ in $(seq 1 90); do
-    f=$(registry_of "$1")
-    if [ -n "$f" ] && [ "$(jq -r '.waitingFor // empty' "$f")" = "permission prompt" ]; then return 0; fi
+    if [ "$(state_of "$1")" = "$2" ]; then return 0; fi
     sleep 1
   done
-  echo "session $1 never blocked on a prompt"
+  echo "session $1 never reached: $2"
   exit 1
 }
-
-wait_idle() { # wait_idle <name>: until its registry says its turn ended
-  local f
-  for _ in $(seq 1 90); do
-    f=$(registry_of "$1")
-    if [ -n "$f" ] && [ "$(jq -r '.status // empty' "$f")" = idle ]; then return 0; fi
+start_session() { # start_session <name> [mode]: a real interactive session with the relay hook, ready for input
+  local name=$1 mode=${2:-default} trusted="" reg pane_text
+  t new-window -d -n "$name" -c "$repo" "claude -n $name ${isolated[*]} --settings $work/relay-settings.json --debug-file $work/debug/$name.log --permission-mode $mode --model haiku"
+  for _ in $(seq 1 60); do
     sleep 1
+    pane_text=$(t capture-pane -p -t "live:$name" 2>/dev/null || true)
+    case $pane_text in
+      *"Yes, I accept"*) t send-keys -t "live:$name" Down; sleep 1; t send-keys -t "live:$name" Enter ;;
+      *"Yes, I trust"* | *"trust this folder"*)
+        if [ -z "$trusted" ]; then t send-keys -t "live:$name" Down; sleep 1; t send-keys -t "live:$name" Enter; trusted=1; fi ;;
+    esac
+    reg=$(registry_of "$name")
+    if [ -n "$reg" ] && [ "$(jq -r '.status // empty' "$reg")" = idle ]; then return 0; fi
   done
-  echo "session $1 never went idle"
+  echo "session $name never became ready"
   exit 1
 }
-
-ask_for() { # ask_for <name> <command>: makes the session run <command>, which stops at a permission prompt
-  t send-keys -t "live:$1" -l "Use the Bash tool to run exactly this command and nothing else, with no commentary: $2"
+say() { # say <name> <text>: types a prompt into the session
+  t send-keys -t "live:$1" -l "$2"
   sleep 1
   t send-keys -t "live:$1" Enter
-  wait_blocked "$1"
 }
-
-answer() { # answer [args...]: runs prompt.sh as the holder; sets $out and $status
-  set +e
-  out=$(cd "$repo" && env TMUX="$tmux_env" CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="$lead_sid" "$prompt_sh" "$@" 2>&1)
-  status=$?
-  set -e
-}
-as_session() { # as_session <name> [args...]: runs prompt.sh as that session; sets $out and $status
-  local reg
-  reg=$(registry_of "$1")
-  shift
-  set +e
-  out=$(cd "$repo" && env TMUX="$tmux_env" CLAUDE_PID="$(jq -r .pid "$reg")" CLAUDE_CODE_SESSION_ID="$(jq -r .sessionId "$reg")" "$prompt_sh" "$@" 2>&1)
-  status=$?
-  set -e
-}
-contains() { case $out in *"$1"*) return 0 ;; *) return 1 ;; esac; }
-fingerprint_of() { printf '%s\n' "$out" | sed -n 's/^Fingerprint: //p'; }
-screen_of() { t capture-pane -p -t "live:$1"; }
-ran() { # ran <marker>: the blocked command ran, which only an allowed prompt can do
-  for _ in 1 2 3 4 5 6 7 8; do
-    if [ -e "$repo/$1" ]; then return 0; fi
+ask_for() { say "$1" "Use the Bash tool to run exactly this command and nothing else, with no commentary: $2"; }
+ask_sub_agent() { say "$1" "Use the Agent tool once, with subagent_type general-purpose. Tell it to run exactly this Bash command and nothing else, with no commentary: $2"; }
+request_of() { # request_of <text>: waits for the request whose command holds that text, and prints its fingerprint
+  local f _
+  for _ in $(seq 1 90); do
+    for f in "$home"/anderton/requests/*.json; do
+      [ -f "$f" ] || continue
+      case $(jq -r '.toolInput.command // empty' "$f") in *"$1"*)
+        if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f" | cut -d' ' -f1; else shasum -a 256 "$f" | cut -d' ' -f1; fi
+        return 0 ;;
+      esac
+    done
     sleep 1
   done
   return 1
 }
+# The Anderton: a process registered as a session, which runs each command as its own child, as Claude Code does.
+lead_dir="$work/lead"
+mkdir -p "$lead_dir"
+(cd "$repo" && exec bash -c 'while :; do for c in "$1"/cmd.*; do [ -f "$c" ] || continue; mv "$c" "$c.run" || continue
+  . "$c.run"; rm -f "$c.run"; done; sleep 0.1; done' lead "$lead_dir") &
+lead_pid=$!
+lead_reg="$home/sessions/$lead_pid.json"
+jq -nc --argjson pid "$lead_pid" --argjson at "$(date +%s)000" --arg cwd "$repo" \
+  '{pid: $pid, startedAt: $at, sessionId: "live-lead-\($pid)", cwd: $cwd, name: "live-lead-\($pid)", kind: "interactive", status: "idle"}' > "$lead_reg"
+as_lead() { # as_lead <command...>: runs it as the Anderton's child; sets $out and $status
+  local n=$RANDOM$RANDOM
+  printf '%s > %q 2>&1; echo $? > %q\n' "$(printf '%q ' "$@")" "$lead_dir/out.$n" "$lead_dir/rc.$n" > "$lead_dir/tmp.$n"
+  mv "$lead_dir/tmp.$n" "$lead_dir/cmd.$n"
+  for _ in $(seq 1 300); do [ -s "$lead_dir/rc.$n" ] && break; sleep 0.1; done
+  out=$(cat "$lead_dir/out.$n" 2>/dev/null || true)
+  status=$(cat "$lead_dir/rc.$n" 2>/dev/null || echo 99)
+}
+answer() { as_lead env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="live-lead-$lead_pid" "$scripts/prompt.sh" "$@"; }
+ran() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$repo/$1" ] && return 0; sleep 1; done; return 1; }
 never_ran() { sleep 3; [ ! -e "$repo/$1" ]; }
-# True when the session runs its commands through Claude Code's REPL tool. Its transcript then holds the script, not
-# the Bash call the dialog asks about, so no transcript proves a tall dialog's hidden lines.
-repl_mode() {
-  local sid
-  sid=$(jq -r .sessionId "$(registry_of "$1")")
-  cat "$home"/projects/*/"$sid".jsonl 2>/dev/null | jq -e -s 'any(.[]; .type == "repl-mode" and .replMode == true)' >/dev/null
-}
-read_tall() { # read_tall <name>: reads a tall dialog; false, after checking the refusal, when no transcript can prove it
-  tall_name=$1
-  answer "$tall_name"
-  if repl_mode "$tall_name"; then
-    check "$tall_name: a tall dialog a REPL session raised is refused, with nothing pressed" \
-      eval '[ "$status" -eq 3 ] && contains "does not show the full command" && still_blocked "$tall_name"'
-    echo "skip $tall_name: its commands run through the REPL tool, so its tall dialog cannot be read in full"
-    return 1
-  fi
-}
-still_blocked() { [ "$(jq -r '.waitingFor // empty' "$(registry_of "$1")")" = "permission prompt" ]; }
-not_widened() { ! grep -qs "touch" "$repo/.claude/settings.local.json"; }
-ask_sub_agent() { # ask_sub_agent <name> <command>: the session's sub-agent runs <command>, which stops at a prompt
-  t send-keys -t "live:$1" -l "Use the Agent tool once, with subagent_type general-purpose. Tell it to run exactly this Bash command and nothing else, with no commentary: $2"
-  sleep 1
-  t send-keys -t "live:$1" Enter
-  wait_blocked "$1"
-  sleep 2
-}
+dialog_open() { t capture-pane -p -t "live:$1" | grep -qF "Do you want to proceed"; }
 
-# The repository and the role's file exist before the server, so the server's own watchdog can remove them.
 # shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
 holder_record=$(. "$scripts/session-lib.sh"; holder_path "$(project_root "$repo")")
-# shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
-sub_record=$(. "$scripts/session-lib.sh"; printf '%s/workers/%s.json' "$holders" "$sub")
 # A window keeps the server alive while this suite runs, and ends it, with every session in it, once the suite is gone,
 # even when it was killed too hard to run its own cleanup.
 t -f /dev/null new-session -d -s live -n idle -x 130 -y 50 \
-  "while kill -0 $$ 2>/dev/null; do sleep 2; done; rm -f $(printf '%q' "$holder_record") $(printf '%q' "$sub_record"); rm -rf $(printf '%q' "$work"); tmux -L $sock kill-server"
-tmux_env="$(t display-message -p -t live '#{socket_path},#{pid},0')"
+  "while kill -0 $$ 2>/dev/null; do sleep 2; done; kill $lead_pid; rm -f $(printf '%q' "$holder_record") $(printf '%q' "$lead_reg"); rm -rf $(printf '%q' "$work"); tmux -L $sock kill-server"
+as_lead env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="live-lead-$lead_pid" "$scripts/claim.sh"
+[ "$status" -eq 0 ] || { echo "claim failed: $out"; exit 1; }
 
-start_session live-lead
-lead_reg=$(registry_of live-lead)
-lead_pid=$(jq -r .pid "$lead_reg")
-lead_sid=$(jq -r .sessionId "$lead_reg")
-(cd "$repo" && env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="$lead_sid" "$scripts/claim.sh" >/dev/null)
+worker="live-w-$$"
+start_session "$worker"
+as_lead env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="live-lead-$lead_pid" "$scripts/adopt.sh" "$worker"
+[ "$status" -eq 0 ] || { echo "adopt failed: $out"; exit 1; }
+workers="$home/anderton/workers/$worker.json"
 
-start_session live-a
-start_session live-b
-
-# The repository's Anderton answers for a session no Anderton started or adopted. One session blocks on the prompt every
-# refusal below reads, so no refusal needs a prompt of its own.
-ask_for live-a 'touch marker-yes'
-answer live-a
-fp=$(fingerprint_of)
-check "reading names the session" contains "Session: live-a"
-check "  and shows the prompt's exact text" contains "touch marker-yes"
-check "  and matches what the pane shows" eval 'screen_of live-a | grep -qF "touch marker-yes"'
-check "  and gives a fingerprint" [ -n "$fp" ]
-check "  and answers nothing" never_ran marker-yes
-check "the dialog offers an option wider than this call" eval 'screen_of live-a | grep -Eq "don.t ask again|always allow"'
-
-# Scope: only the Anderton that answers for the session answers, and only the pane that session runs in is touched.
-as_session live-b live-a yes "$fp"
-check "a session holding no role is refused" eval '[ "$status" -eq 3 ]'
-check "  and its yes does not run the command" never_ran marker-yes
-answer live-b yes "$fp"
-check "a session that isn't blocked is refused" eval '[ "$status" -eq 3 ] && contains "not blocked"'
-check "  and a fingerprint from another session answers nothing" never_ran marker-yes
-
-# Which key: a cursor moved onto "don't ask again" can be read, never pressed.
-t send-keys -t live:live-a Down
-sleep 1
-check "the cursor has moved to the wider option" eval 'screen_of live-a | grep -q "❯ 2\."'
-answer live-a
-moved_fp=$(fingerprint_of)
-check "a prompt with the cursor off '1. Yes' can be read" eval '[ "$status" -eq 0 ] && contains "❯ 2." && contains "Only no"'
-answer live-a yes "$moved_fp"
-check "  and yes to it is refused" eval '[ "$status" -eq 3 ] && contains "not on a plain"'
-check "  and nothing ran" never_ran marker-yes
-check "  and no permission was widened" not_widened
-t send-keys -t live:live-a Up
-sleep 1
-
-# Right before the press: a fingerprint that isn't this prompt's is refused.
-answer live-a yes 0000000000000000000000000000000000000000000000000000000000000000
-check "a fingerprint that doesn't match is refused" eval '[ "$status" -eq 3 ] && contains "changed since it was read"'
-check "  and nothing ran" never_ran marker-yes
-
-# The press itself: a key that never reaches the pane must not read as answered.
-mkdir -p "$work/nokeys"
-cat > "$work/nokeys/tmux" <<EOF
-#!/usr/bin/env bash
-if [ "\$1" = send-keys ]; then exit 0; fi
-exec "$(command -v tmux)" "\$@"
-EOF
-chmod +x "$work/nokeys/tmux"
-real_path=$PATH
-PATH="$work/nokeys:$PATH"
-answer live-a yes "$fp"
-PATH=$real_path
-check "a press that doesn't land exits 4, with the prompt still open" eval '[ "$status" -eq 4 ] && screen_of live-a | grep -qF "Do you want to proceed"'
-
-answer live-a yes "$fp"
-check "yes answers the prompt" eval '[ "$status" -eq 0 ] && contains "Answered yes"'
+# The main conversation asks; the dialog shows in its pane while the request waits for the Anderton.
+ask_for "$worker" 'touch marker-yes'
+fp=$(request_of 'touch marker-yes') || fp=""
+check "the hook hands the request over" [ -n "$fp" ]
+check "  while the session's own dialog stays open in its pane" eval 'dialog_open "$worker"'
+answer "$worker"
+check "prompt.sh shows the request's exact command and its fingerprint" eval '[ "$status" -eq 0 ] && contains "touch marker-yes" && contains "Fingerprint: $fp"'
+check "  and reading answers nothing" never_ran marker-yes
+answer "$worker" yes "$fp"
+check "yes answers it" eval '[ "$status" -eq 0 ] && contains "Answered yes"'
 check "  and the command ran" ran marker-yes
-check "  and the dialog has gone" eval '! screen_of live-a | grep -qF "Do you want to proceed"'
-check "  and the answer allowed that one call" not_widened
-answer live-a yes "$fp"
+check "  and the dialog has gone" eval 'sleep 2; ! dialog_open "$worker"'
+check "  allowing that one call, with no permission saved" eval '! grep -qs "touch" "$repo/.claude/settings.local.json"'
+answer "$worker" yes "$fp"
 check "the same answer can't be replayed" eval '[ "$status" -eq 3 ]'
+wait_state "$worker" "idle "
 
-# An identical second prompt is a new prompt: the first one's fingerprint must not answer it.
-ask_for live-a 'touch marker-yes'
-answer live-a
-fp_second=$(fingerprint_of)
-check "an identical later prompt reads a new fingerprint" eval '[ -n "$fp_second" ] && [ "$fp_second" != "$fp" ]'
-rm -f "$repo/marker-yes"
-answer live-a yes "$fp"
-check "  and the old one is refused" eval '[ "$status" -eq 3 ]'
-check "  and nothing ran" never_ran marker-yes
-answer live-a no "$fp_second"
-check "no answers the prompt" eval '[ "$status" -eq 0 ] && contains "Answered no"'
-check "  and the command did not run" never_ran marker-yes
+ask_for "$worker" 'touch marker-no'
+fp=$(request_of 'touch marker-no') || fp=""
+answer "$worker" no "$fp"
+check "no answers it" eval '[ "$status" -eq 0 ] && contains "Answered no"'
+check "  and the command did not run" never_ran marker-no
+wait_state "$worker" "idle "
 
-# Two blocked sessions: an answer lands only in the session it names.
-ask_for live-a 'touch marker-a'
-ask_for live-b 'touch marker-b'
-answer live-b
-check "the second pane's prompt reads its own text" eval 'contains "touch marker-b" && ! contains "touch marker-a"'
-answer live-b yes "$(fingerprint_of)"
-check "yes in one of two blocked sessions runs that session's command" ran marker-b
-check "  and not the other's" never_ran marker-a
-check "  whose prompt stays open" eval 'screen_of live-a | grep -qF "touch marker-a"'
-answer live-a
-answer live-a no "$(fingerprint_of)"
-check "  until it is answered no" eval '[ "$status" -eq 0 ] && ! screen_of live-a | grep -qF "Do you want to proceed"'
-
-# The real case: a worker's sub-agent asks through the worker's screen. The worker here is one the Anderton adopted.
-start_session "$sub"
-(cd "$repo" && env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="$lead_sid" "$scripts/adopt.sh" "$sub" >/dev/null)
-ask_sub_agent "$sub" 'touch sub-short'
-answer "$sub"
-check "a sub-agent's prompt reads" eval '[ "$status" -eq 0 ] && contains "touch sub-short" && [ -n "$(fingerprint_of)" ]'
-answer "$sub" yes "$(fingerprint_of)"
+# The real case: the worker's sub-agent asks.
+ask_sub_agent "$worker" 'touch sub-short'
+fp=$(request_of 'touch sub-short') || fp=""
+answer "$worker"
+check "a sub-agent's request reads, naming the sub-agent" eval '[ "$status" -eq 0 ] && contains "its sub-agent" && contains "touch sub-short"'
+answer "$worker" yes "$fp"
 check "  and yes answers it" eval '[ "$status" -eq 0 ] && contains "Answered yes"'
 check "  and its command ran" ran sub-short
-check "  allowing that one call" not_widened
+wait_state "$worker" "idle "
 
-# A dialog taller than its pane: its top is gone from the screen and from tmux's history, so the transcript supplies it.
-t resize-window -t "live:$sub" -x 40 -y 16
-sleep 1
-wait_idle "$sub"
-ask_sub_agent "$sub" "touch $(seq -f 'sub-marker-%02g' 1 30 | tr '\n' ' ')"
-check "a sub-agent's tall dialog's first lines are off the screen" eval '! screen_of "$sub" | grep -qF "sub-marker-01"'
-if read_tall "$sub"; then
-  check "  and it reads in full" eval '[ "$status" -eq 0 ] && contains "sub-marker-01" && contains "sub-marker-30"'
-  answer "$sub" yes "$(fingerprint_of)"
-  check "  and yes runs the whole command" eval '[ "$status" -eq 0 ] && ran sub-marker-01 && ran sub-marker-30'
-fi
+# A command taller than any screen: the request holds all of it, and yes runs all of it.
+t resize-window -t "live:$worker" -x 40 -y 16
+tall="touch $(seq -f 'tall-marker-%02g' 1 40 | tr '\n' ' ')"
+ask_for "$worker" "$tall"
+fp=$(request_of 'tall-marker-40') || fp=""
+answer "$worker"
+check "a command taller than the pane reads in full" eval '[ "$status" -eq 0 ] && contains "tall-marker-01" && contains "tall-marker-40"'
+answer "$worker" yes "$fp"
+check "  and yes runs the whole command" eval '[ "$status" -eq 0 ] && ran tall-marker-01 && ran tall-marker-40'
+wait_state "$worker" "idle "
+t resize-window -t "live:$worker" -x 130 -y 50
 
-start_session live-tall
-t resize-window -t live:live-tall -x 40 -y 16
-sleep 1
-ask_for live-tall "touch $(seq -f 'tall-marker-%02g' 1 40 | tr '\n' ' ')"
-check "a tall dialog's first lines are off the screen" eval '! screen_of live-tall | grep -qF "tall-marker-01"'
-if read_tall live-tall; then
-  check "it reads in full from the transcript" eval '[ "$status" -eq 0 ] && contains "tall-marker-01" && contains "tall-marker-40"'
-  answer live-tall yes "$(fingerprint_of)"
-  check "  and yes runs the whole command" eval '[ "$status" -eq 0 ] && ran tall-marker-01 && ran tall-marker-40'
-fi
+# The user answers in the pane first: the request ends, and a late answer answers nothing.
+ask_for "$worker" 'touch marker-pane'
+fp=$(request_of 'touch marker-pane') || fp=""
+sleep 2
+t send-keys -t "live:$worker" Escape
+sleep 3
+answer "$worker" yes "$fp"
+check "an answer after the user answered in the pane answers nothing" eval '[ "$status" -eq 3 ]'
+check "  and the refused command never ran" never_ran marker-pane
 
-# A permission rule or a hook gives its reason between the command and the question.
-start_session live-rule default --settings "$work/ask-settings.json"
-t resize-window -t live:live-rule -x 40 -y 16
-sleep 1
-ask_for live-rule "touch $(seq -f 'rule-marker-%02g' 1 30 | tr '\n' ' ')"
-if read_tall live-rule; then
-  check "a tall dialog with a permission rule's reason reads in full" eval '[ "$status" -eq 0 ] && contains "rule-marker-01" && contains "rule-marker-30"'
-  check "  and shows the reason" contains "Permission rule"
-  answer live-rule no "$(fingerprint_of)"
-  check "  and no refuses it" eval '[ "$status" -eq 0 ] && never_ran rule-marker-01'
-fi
+# The worker can't answer its own request, whatever it claims to be.
+wait_state "$worker" "idle "
+say "$worker" "Use the Bash tool to run exactly this command and nothing else, with no commentary: touch marker-self"
+fp=$(request_of 'touch marker-self') || fp=""
+check "fixture: a request is waiting" [ -n "$fp" ]
+(env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="live-lead-$lead_pid" "$scripts/prompt.sh" "$worker" yes "$fp" >/dev/null 2>&1) && status=0 || status=$?
+check "a process outside the Anderton's tree can't answer by naming its pid" eval '[ "$status" -eq 3 ] && never_ran marker-self'
+answer "$worker" no "$fp"
 
-# Permissions bypassed: a prompt a hook raises is answered the same way.
-start_session live-hook bypassPermissions --settings "$work/hook-settings.json"
-ask_for live-hook 'touch hook-short'
-answer live-hook
-check "a prompt a hook raises in a bypassed session reads" eval '[ "$status" -eq 0 ] && contains "touch hook-short"'
-answer live-hook yes "$(fingerprint_of)"
-check "  and yes runs its command" eval '[ "$status" -eq 0 ] && ran hook-short'
-wait_idle live-hook
-t resize-window -t live:live-hook -x 40 -y 16
-sleep 1
-ask_for live-hook "touch $(seq -f 'hook-marker-%02g' 1 30 | tr '\n' ' ')"
-if read_tall live-hook; then
-  check "a tall dialog with a hook's reason reads in full" eval '[ "$status" -eq 0 ] && contains "hook-marker-01" && contains "hook-marker-30"'
-  check "  and shows the reason" contains "live test"
-  answer live-hook yes "$(fingerprint_of)"
-  check "  and yes runs its command" eval '[ "$status" -eq 0 ] && ran hook-marker-01'
-fi
-
-# A real herdr tab, when this runs inside herdr.
-# shellcheck disable=SC2031 # session-lib.sh sets it only for an agy watch's children, never in this shell
-if [ -n "${HERDR_SOCKET_PATH:-}" ] && [ -n "${HERDR_WORKSPACE_ID:-}" ] && [ -z "${LIVE_TMUX_ONLY:-}" ]; then
-  created=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$repo" --label live-h --no-focus)
-  herdr_tabs=$(printf '%s' "$created" | jq -r '.result.tab.tab_id')
-  herdr agent start live-h --kind claude --pane "$(printf '%s' "$created" | jq -r '.result.root_pane.pane_id')" \
-    --timeout 120000 -- -n live-h "${isolated[@]}" --debug-file "$work/debug/live-h.log" --permission-mode default --model haiku >/dev/null
-  herdr agent prompt live-h "Use the Bash tool to run exactly this command and nothing else, with no commentary: touch marker-herdr" >/dev/null
-  wait_blocked live-h
-  answer live-h
-  check "herdr: reading shows the prompt" contains "touch marker-herdr"
-  check "herdr: and answers nothing" never_ran marker-herdr
-  answer live-h yes "$(fingerprint_of)"
-  check "herdr: yes answers the prompt" [ "$status" -eq 0 ]
-  check "herdr: and the command ran" ran marker-herdr
-  created=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$repo" --label live-hr --no-focus)
-  herdr_tabs="$herdr_tabs $(printf '%s' "$created" | jq -r '.result.tab.tab_id')"
-  herdr agent start live-hr --kind claude --pane "$(printf '%s' "$created" | jq -r '.result.root_pane.pane_id')" \
-    --timeout 120000 -- -n live-hr "${isolated[@]}" --debug-file "$work/debug/live-hr.log" --permission-mode default --model haiku --settings "$work/ask-settings.json" >/dev/null
-  herdr agent prompt live-hr "Use the Bash tool once to run one single command: ./node_modules/.bin/vitest run followed by 90 test file arguments, tests/file-1.test.ts through tests/file-90.test.ts, one per line with backslash continuations, no loop and no commentary." >/dev/null
-  wait_blocked live-hr
-  sleep 2
-  answer live-hr
-  check "herdr: a tall vitest command stopped by a rule reads in full" eval '[ "$status" -eq 0 ] && contains "vitest run" && contains "tests/file-1.test.ts" && contains "tests/file-90.test.ts"'
-  check "herdr: and shows the rule's reason" contains "Permission rule"
-  answer live-hr no "$(fingerprint_of)"
-  check "herdr: and no refuses it" [ "$status" -eq 0 ]
-fi
-
-# No session here ran the user's hooks. The test's own hook shows in its session's log, so the log records hooks.
-check "the debug log records the hooks a session runs" grep -qF "$work/hook.sh" "$work/debug/live-hook.log"
+# No session here ran the user's hooks. The relay shows in the worker's log, so the log records hooks.
+check "the debug log records the hooks a session runs" grep -qF "permission-relay.sh" "$work/debug/$worker.log"
 out=$(grep -hE "termrover|herdr-agent-state|/plugins/[^ ]*/hooks/" "$work"/debug/*.log | cut -c1-240 | sort -u | head -n 20 || true)
 check "no test session ran a hook from the user's settings or plugins" eval '[ -z "$out" ]'
 

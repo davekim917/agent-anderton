@@ -39,12 +39,20 @@ jq -e '.name == "agent-anderton" and .plugins == [.plugins[0]]
 grep -qx '  allow_implicit_invocation: false' "$root/skills/anderton/agents/openai.yaml" ||
   fail "Codex must require explicit Anderton invocation"
 
-# A background hook cannot return a decision, and the reporting gate only blocks, so the plugin can never answer a
-# permission prompt.
+# The plugin answers a permission prompt only through the request-bound PermissionRequest hook, and only with a decision
+# whose fingerprint matches that exact request file. It never presses a key and never sends updatedPermissions. Every
+# other hook only reports or blocks.
 hooks="$root/hooks/hooks.json"
-[ "$(jq -c '.hooks | keys' "$hooks")" = '["PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
-  fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse and PostToolUse"
-[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 6 ] || fail "hooks.json must have six handlers"
+[ "$(jq -c '.hooks | keys' "$hooks")" = '["PermissionRequest","PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
+  fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse, PostToolUse and PermissionRequest"
+[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 7 ] || fail "hooks.json must have seven handlers"
+jq -e '.hooks.PermissionRequest | length == 1 and (.[0].hooks | length == 1) and (.[0].hooks[0] | .type == "command"
+  and (.asyncRewake | not) and (.async | not) and .timeout == 600
+  and (.command | endswith("/skills/anderton/scripts/permission-relay.sh\"")))' "$hooks" >/dev/null ||
+  fail "the PermissionRequest hook must run permission-relay.sh, synchronously, within Claude Code's 600-second hook limit"
+relay="$root/skills/anderton/scripts/permission-relay.sh"
+! grep -q 'updatedPermissions\|send-keys\|updatedInput' "$relay" || fail "permission-relay.sh must never widen a permission, rewrite input or press a key"
+! grep -rq 'send-keys' "$root/skills/anderton/scripts/prompt.sh" || fail "prompt.sh must never press a key"
 # What a UserPromptSubmit hook prints joins the prompt, so it runs only the turn-start branch, which prints nothing.
 jq -e '.hooks.UserPromptSubmit | length == 1 and (.[0].hooks[0] | .type == "command" and (.asyncRewake | not)
   and (.command | endswith("/skills/anderton/scripts/watch.sh\" --turn-start")))' "$hooks" >/dev/null ||
@@ -76,7 +84,7 @@ awk 'NR == 1 { if ($0 != "---") exit; next }
   END { exit (closed && found) ? 0 : 1 }' "$root/skills/anderton/SKILL.md" ||
   fail "SKILL.md frontmatter must set disable-model-invocation: true"
 
-for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh report-gate.sh subagent-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh agy-hooks.sh agy-anderton.sh; do
+for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh agy-hooks.sh agy-anderton.sh; do
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"
