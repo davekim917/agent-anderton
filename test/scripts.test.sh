@@ -119,6 +119,10 @@ case "$1 $2" in
       mv "$FAKE_KEY_NEXT_STATUS.tmp" "$FAKE_KEY_NEXT_STATUS"
     fi
     if [ -n "${FAKE_KEY_BREAKS_REGISTRY:-}" ]; then printf '{"pid":' > "$FAKE_KEY_BREAKS_REGISTRY"; fi
+    if [ -n "${FAKE_KEY_DROPS_STATUS:-}" ]; then
+      jq -c 'del(.statusUpdatedAt)' "$FAKE_KEY_DROPS_STATUS" > "$FAKE_KEY_DROPS_STATUS.tmp"
+      mv "$FAKE_KEY_DROPS_STATUS.tmp" "$FAKE_KEY_DROPS_STATUS"
+    fi
     if [ -n "${FAKE_KEY_FAILS:-}" ]; then exit 1; fi
     ;;
   "pane read")
@@ -2857,6 +2861,11 @@ dialog "pnpm test --filter api"
 cp "$f" "$f.keep"
 FAKE_KEY_BREAKS_REGISTRY="$f" prompt blocked-one yes "$fp"
 check "a registry unreadable after the press, with the dialog still open, exits 4" eval '[ "$status" -eq 4 ] && [ "$(pressed)" = "w9:p7 enter" ]'
+mv "$f.keep" "$f"
+rm -f "$FAKE_LOG.keys"
+cp "$f" "$f.keep"
+FAKE_KEY_DROPS_STATUS="$f" prompt blocked-one yes "$fp"
+check "a registry that loses its status time after the press, with the dialog still open, exits 4" eval '[ "$status" -eq 4 ] && [ "$(pressed)" = "w9:p7 enter" ]'
 mv "$f.keep" "$f"
 rm -f "$FAKE_LOG.keys"
 FAKE_KEY_FAILS=1 prompt blocked-one yes "$fp"

@@ -294,13 +294,15 @@ esac || {
 for _ in 1 2 3 4; do
   sleep 1
   screen=$(read_screen 2>/dev/null) || break
-  # A registry that can't be read dates no new prompt, so only the screen decides then.
-  now=$(jq -r '.statusUpdatedAt // empty' "$reg" 2>/dev/null) || now=$since
-  if printf '%s\n' "$screen" | dialog_showing && [ "$now" = "$since" ]; then
+  # Only a status time later than the one read dates a new prompt: a registry that can't be read, or has none, dates
+  # nothing, and the screen decides alone.
+  now=$(jq -r '.statusUpdatedAt // empty' "$reg" 2>/dev/null) || now=""
+  if printf '%s\n' "$screen" | dialog_showing && ! awk -v a="$since" -v b="$now" '
+    BEGIN { exit !(a ~ /^[0-9]+$/ && b ~ /^[0-9]+$/ && b + 0 > a + 0) }'; then
     continue
   fi
   echo "Answered $answer: $name's prompt has closed."
   exit 0
 done
-echo "prompt.sh: The key was pressed, but the screen does not show $name's prompt closing. Open its tab." >&2
+echo "prompt.sh: The key was pressed, but neither the screen nor the registry shows $name's prompt closing. Open its tab." >&2
 exit 4

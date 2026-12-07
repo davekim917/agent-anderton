@@ -211,7 +211,7 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      script refuses, pressing nothing (exit 3), a prompt that changed since it was read, a yes
      while the cursor is off a plain "1. Yes", and a dialog it can't read in full: tell the
      user to open the tab. Exit 4 means the key was pressed but the prompt didn't visibly
-     close: say so.
+     close, or the press itself reported a failure: say so, and that the user should look at the tab.
    - You answer for the sessions you started or adopted, and the repository's Anderton also
      for any session in its repository that no Anderton answers for. `prompt.sh` gives no
      fingerprint for any other, and never across repositories.
