@@ -1380,36 +1380,44 @@ agy_session_env
 # gone out (notes_delivered). A claim lapses with the watch's process.
 notes_ledger="$notes_dir/ledger.json"
 
-notes_lock() { # notes_lock [tries, in tenths of a second; default 50]: true once this process holds the ledger's lock
-  local lock="$notes_dir/.lock" n=0 line moved
+# The process running this shell, a subshell included, where $$ would name its parent. bash 3.2 has no BASHPID.
+self_pid() { exec sh -c 'echo $PPID'; }
+notes_lock() { # notes_lock [tries, in tenths of a second; default 50]: true once this shell holds the ledger's lock
+  local lock="$notes_dir/.lock" n=0 line me
   mkdir -p "$notes_dir" 2>/dev/null || return 1
+  me=$(self_pid)
   while ! mkdir "$lock" 2>/dev/null; do
     n=$((n + 1))
     [ "$n" -lt "${1:-50}" ] || return 1
     line=$(cat "$lock/owner" 2>/dev/null || true)
-    # A holder that died leaves its lock. Only one taker's rename of it succeeds; one that moved a lock a live process
-    # took meanwhile puts it back.
-    if { [ -n "$line" ] && ! process_start_matches "${line%% *}" "${line#* }"; } ||
-      { [ -z "$line" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
-      moved="$lock.stale.$$"
-      if mv "$lock" "$moved" 2>/dev/null; then
-        if [ "$(cat "$moved/owner" 2>/dev/null || true)" = "$line" ]; then rm -rf "$moved"; else mv "$moved" "$lock" 2>/dev/null || rm -rf "$moved"; fi
-      fi
+    # A holder that died leaves its lock. It is taken over only under a second lock, after reading its owner again, so
+    # two takers never remove a lock one of them has just made.
+    if notes_lock_stale "$lock" "$line" && mkdir "$lock.steal" 2>/dev/null; then
+      if [ "$(cat "$lock/owner" 2>/dev/null || true)" = "$line" ] && notes_lock_stale "$lock" "$line"; then rm -rf "$lock"; fi
+      rmdir "$lock.steal" 2>/dev/null || true
       continue
     fi
+    # A taker that died mid-takeover leaves the second lock.
+    if [ -n "$(find "$lock.steal" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$lock.steal" 2>/dev/null || true; fi
     sleep 0.1
   done
-  printf '%s %s\n' "$$" "$(proc_start $$)" > "$lock/owner"
+  printf '%s %s\n' "$me" "$(proc_start "$me")" > "$lock/owner"
 }
-notes_unlock() { # only this process's own lock
+notes_lock_stale() { # notes_lock_stale <lock> <its owner line>: its holder is gone, or it has had no owner for a minute
+  if [ -n "$2" ]; then ! process_start_matches "${2%% *}" "${2#* }"
+  else [ -d "$1" ] && [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; fi
+}
+notes_holds_lock() { # true while this shell holds the ledger's lock
   local line
   line=$(cat "$notes_dir/.lock/owner" 2>/dev/null || true)
-  if [ "${line%% *}" = "$$" ]; then rm -rf "$notes_dir/.lock"; fi
+  [ -n "$line" ] && [ "${line%% *}" = "$(self_pid)" ]
 }
+notes_unlock() { if notes_holds_lock; then rm -rf "$notes_dir/.lock"; fi; }
 
 notes_get() { cat "$notes_ledger" 2>/dev/null || printf '{"notes":[]}\n'; }
-notes_put() { # notes_put <JSON>: replaces the ledger, under the lock
+notes_put() { # notes_put <JSON>: replaces the ledger; refuses unless this shell holds the lock
   local next
+  notes_holds_lock || { echo "the You Should Know ledger's lock is no longer this process's; nothing was written" >&2; return 1; }
   next=$(mktemp "$notes_dir/.ledger.XXXXXX" 2>/dev/null) || return 1
   if printf '%s\n' "$1" > "$next" && jq -e '.notes | type == "array"' "$next" >/dev/null 2>&1; then
     mv -f "$next" "$notes_ledger"
