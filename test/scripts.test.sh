@@ -2868,6 +2868,30 @@ out=$(waiting_as "$p_wb")
 check "a dismissed note no longer lists" eval '! contains "A note from a worker."'
 out=$(waiting_as "$p_wb" --blocked)
 check "  and wakes no one" eval '! contains "You Should Know"'
+# A note whose Anderton has no live holder goes to every live repository Anderton until the role is claimed again.
+spawn; p_ot=$pid; session "$p_ot" ot-1 "$ysk_repo" ysk-other-tab "$(date +%s)000"
+jq -nc --argjson at "$three_hours_ago" '{seen: ["A note from a repository whose Anderton is gone."], known: [],
+  sessions: [{id: "ot-1", view: {kind: "offer", line: "A note from a repository whose Anderton is gone.", shownAt: $at}}]}' > "$ysk"
+kill "$p_yr" 2>/dev/null || true
+wait "$p_yr" 2>/dev/null || true
+out=$(waiting)
+check "a note whose Anderton is offline lists for another repository's live Anderton" contains "- A note from a repository whose Anderton is gone."
+check "  marked as such" contains "owner offline: the repository's Anderton"
+offline_note=$(note_id "A note from a repository whose Anderton is gone.")
+out=$(waiting --blocked)
+check "  and wakes it" contains "=== You Should Know note $offline_note"
+out=$(waiting_as "$p_wb")
+check "  but not a project Anderton" eval '! contains "A note from a repository whose Anderton is gone."'
+spawn; p_yr2=$pid; session "$p_yr2" yr-2 "$ysk_repo" ysk-repo-holder-2 "$(date +%s)000"
+set +e; out=$(cd "$ysk_repo" && env CLAUDE_PID="$p_yr2" CLAUDE_CODE_SESSION_ID=yr-2 "$scripts/claim.sh" 2>&1); status=$?; set -e
+check "the role can be claimed again" [ "$status" -eq 0 ]
+jq -c --argjson at "$three_hours_ago" '.seen += ["A later note from that repository."]
+  | .sessions += [{id: "ot-1", view: {kind: "offer", line: "A later note from that repository.", shownAt: $at}}]' "$ysk" > "$ysk.tmp" && mv "$ysk.tmp" "$ysk"
+out=$(cd "$ysk_repo" && env CLAUDE_PID="$p_yr2" "$scripts/waiting.sh")
+check "a new note then goes to the role's new holder" eval 'contains "- A later note from that repository." && contains "for the repository'"'"'s Anderton (ysk-repo-holder-2)"'
+out=$(waiting)
+check "  and not to other Andertons" eval '! contains "A later note from that repository."'
+
 # Notes that differ only in spacing are two notes, so one disposition never clears both.
 printf '{"seen":["Check the worker.","Check  the worker."],"known":[]}' > "$ysk"
 out=$(waiting)

@@ -636,9 +636,10 @@ not triaged. Each line gives the note's id, when it was shown, its source sessio
 repository. Each note goes to one Anderton: the one its session's worker reports to, else that session's own role,
 else its repository's. The You Should Know store names a note's session only while that session shows it, so
 `waiting.sh` keeps the source it first saw in a ledger, `~/.claude/anderton/notes/<id>.json`; a note seen with no
-session is listed as `source unknown` for every repository Anderton. With `--blocked` it prints one header per note,
-so the watch wakes that Anderton once for each new one (for a note whose source is unknown, the first repository
-Anderton to list it).
+session is listed as `source unknown` for every repository Anderton, and so is one whose Anderton's role has no live
+holder, marked `owner offline: <role>`, until the role is claimed again. With `--blocked` it prints one header per
+note, so the watch wakes that Anderton once for each new one; for a note every repository Anderton sees, only the first
+watch to tell it.
 
 **`note.sh <id> handled|routed|operator|obsolete [--to <whom>] '<reason>'`** records what was done with a note:
 resolved, routed to whoever owns it, brought to you, or no longer true. It writes

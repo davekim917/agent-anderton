@@ -458,8 +458,8 @@ fi
 # note under $notes_dir, keyed by its text, since the store gives notes no id. The store ties a note to its session only
 # while that session shows it, so the ledger keeps where it came from as first seen.
 # Each note goes to one Anderton: the one its session reports to, else that session's own role, else its repository's.
-# A note whose source or repository is unknown is listed for every repository Anderton. Under --blocked, one header per
-# note, for the first watch to tell it only, which tells it once.
+# A note whose source or repository is unknown, or whose Anderton's role has no live holder, is listed for every live
+# repository Anderton. Under --blocked, one header per note, for the first live watch to tell it only, which tells it once.
 note_snapshot() { # note_snapshot <ledger entry> <id> <session id> <shown at, epoch seconds> <text>
   local entry=$1 sid=$3 f fields pid="" start="" cwd="" name="" pstart="" t worker="" role="" root="" answering="" tmp old
   if [ -n "$sid" ]; then
@@ -528,7 +528,7 @@ role_label() { # role_label <claim file>
   if [ -n "$name" ]; then printf ' (%s)' "$name"; fi
 }
 you_should_know() {
-  local f open="" sid shown raw text id entry fields wrec answering role nroot name worker shown_s first_s src owner alerted listed
+  local f open="" sid shown raw text id entry fields wrec answering role nroot name worker shown_s first_s src owner offline alerted listed
   local mine_repo="" out="" from who
   for f in "$home"/plugins/store/cc-plugin-you-should-know_builtin-*.json; do
     [ -f "$f" ] || continue
@@ -566,6 +566,9 @@ $fields
 EOF
     fi
     owner=$(note_owner "$wrec" "$answering" "$role" "$nroot")
+    # A role nobody holds now cannot triage, so its notes go to every live repository Anderton until it is claimed again.
+    offline=""
+    if [ -n "$owner" ] && [ "$(claim_state "$owner")" = gone ]; then offline=$owner owner=""; fi
     if [ -n "$owner" ]; then
       if [ -n "$mine" ]; then [ "$owner" = "$mine" ] || continue
       elif [ -z "$all" ] && [ "$nroot" != "$root" ]; then continue; fi
@@ -575,11 +578,14 @@ EOF
     fi
     if [ -n "$blocked" ]; then
       # One wake per note across every Anderton: the first watch to tell it records its role, and no other watch tells it,
-      # even if the note's source turns up later. A marker naming a role whose claim file is gone is taken over.
+      # even if the note's source turns up later. A marker naming a role whose claim is gone, or has no live holder, is taken over.
       [ -n "$mine" ] || continue
       alerted="$notes_dir/$id.alerted"
       listed=$(cat "$alerted" 2>/dev/null || true)
-      if [ -n "$listed" ] && [ ! -f "$listed" ]; then rm -f "$alerted" 2>/dev/null || true; listed=""; fi
+      if [ -n "$listed" ] && { [ ! -f "$listed" ] || [ "$(claim_state "$listed")" = gone ]; }; then
+        rm -f "$alerted" 2>/dev/null || true
+        listed=""
+      fi
       if [ -z "$listed" ]; then
         (set -C; printf '%s\n' "$mine" > "$alerted") 2>/dev/null || true
         listed=$(cat "$alerted" 2>/dev/null || true)
@@ -602,6 +608,8 @@ EOF
       from="$from, in ${nroot:-an unknown repository}"
     fi
     if [ -n "$owner" ]; then from="$from; for $(role_label "$owner")"
+    elif [ -n "$offline" ]; then
+      from="$from; owner offline: $(role_label "$offline") for $(jq -r '.root // "an unknown repository"' "$offline" 2>/dev/null), so every live repository Anderton sees it"
     else from="$from; no Anderton is known to answer for it, so every repository Anderton sees it"; fi
     out="$out- $text
   note $id, $from
