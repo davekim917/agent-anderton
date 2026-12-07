@@ -458,12 +458,13 @@ fi
 # note under $notes_dir, keyed by its text, since the store gives notes no id. The store ties a note to its session only
 # while that session shows it, so the ledger keeps where it came from as first seen.
 # Each note goes to one Anderton: the one its session reports to, else that session's own role, else its repository's.
-# A note whose source or repository is unknown is listed for every repository Anderton, and the first to list it is the
-# one woken: one header per note under --blocked, which the watch tells once.
+# A note whose source or repository is unknown is listed for every repository Anderton. Under --blocked, one header per
+# note, for the first watch to tell it only, which tells it once.
 note_snapshot() { # note_snapshot <ledger entry> <id> <session id> <shown at, epoch seconds> <text>
   local entry=$1 sid=$3 f fields pid="" start="" cwd="" name="" pstart="" t worker="" role="" root="" answering="" tmp old
   if [ -n "$sid" ]; then
-    for f in $(grep -lF "\"$sid\"" "$sessions"/*.json 2>/dev/null || true); do
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
       fields=$(jq -r --arg s "$sid" 'select(.sessionId == $s)
         | [(.pid // "" | tostring), (.startedAt // "" | if type == "number" then floor | tostring else . end), .cwd // "", .name // "", .procStart // ""]
         | join("\u001f")' "$f" 2>/dev/null) || continue
@@ -472,7 +473,9 @@ note_snapshot() { # note_snapshot <ledger entry> <id> <session id> <shown at, ep
 $fields
 EOF
       break
-    done
+    done <<EOF
+$(grep -lF "\"$sid\"" "$sessions"/*.json 2>/dev/null || true)
+EOF
     if [ -z "$cwd" ]; then
       for t in "$home"/projects/*/"$sid".jsonl; do
         [ -e "$t" ] || continue
@@ -489,6 +492,8 @@ EOF
     if [ -n "$worker" ] && [ -n "$root" ]; then answering=$(answering_claim "$worker" "$root" 2>/dev/null || true); fi
   fi
   mkdir -p "$notes_dir" 2>/dev/null || return 0
+  # A scan that did not see the session never replaces one that did.
+  if [ -z "$sid" ] && [ -n "$(jq -r '.session.id // empty' "$entry" 2>/dev/null)" ]; then return 0; fi
   old=$(jq -r '.firstListedAt // empty' "$entry" 2>/dev/null || true)
   [ -n "$old" ] || old=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   tmp=$(mktemp "$notes_dir/.entry.XXXXXX" 2>/dev/null) || return 0
@@ -496,7 +501,7 @@ EOF
     --arg root "$root" --arg worker "$worker" --arg role "$role" --arg answering "$answering" --arg first "$old" '
     def blank: if . == "" then null else . end;
     {id: $id, note: $note, firstListedAt: $first,
-     shownAt: ($shown | blank | if . then tonumber | todate else null end),
+     shownAt: ($shown | blank | if . then (try (tonumber | todate) catch null) else null end),
      session: (if $sid == "" then null else
        {id: $sid, name: ($name | blank), cwd: ($cwd | blank), root: ($root | blank), role: ($role | blank),
         workerRecord: ($worker | blank), workerName: ($worker | blank | if . then sub(".*/"; "") | sub("[.]json$"; "") else null end),
@@ -523,7 +528,7 @@ role_label() { # role_label <claim file>
   if [ -n "$name" ]; then printf ' (%s)' "$name"; fi
 }
 you_should_know() {
-  local f open="" sid shown text id entry fields wrec answering role nroot name worker shown_s first_s src owner by listed
+  local f open="" sid shown raw text id entry fields wrec answering role nroot name worker shown_s first_s src owner alerted listed
   local mine_repo="" out="" from who
   for f in "$home"/plugins/store/cc-plugin-you-should-know_builtin-*.json; do
     [ -f "$f" ] || continue
@@ -535,17 +540,20 @@ you_should_know() {
          catch []) as $views
       | $open[] | strings | . as $n
       | (first($views[] | select(.line == $n)) // {id: "", at: ""}) as $s
-      | [$s.id, $s.at, ($n | gsub("\\s+"; " "))] | join("\u001f")' "$f" 2>/dev/null || true)
+      | [$s.id, $s.at, ($n | @base64), ($n | gsub("\\s+"; " "))] | join("\u001f")' "$f" 2>/dev/null || true)
 "
   done
   [ -n "$(printf '%s' "$open" | tr -d '[:space:]')" ] || return 0
   if [ -n "$mine" ] && [ -z "$(jq -r '.scope // empty' "$mine" 2>/dev/null || true)" ]; then mine_repo=1; fi
-  while IFS=$'\x1f' read -r sid shown text; do
-    [ -n "$text" ] || continue
-    id=$(printf '%s' "$text" | sha256_stdin | cut -c1-12)
+  while IFS=$'\x1f' read -r sid shown raw text; do
+    [ -n "$raw" ] || continue
+    # Keyed by the exact text, so two notes differing only in spacing are two notes.
+    id=$(printf '%s' "$raw" | sha256_stdin | cut -c1-12)
     [ ! -e "$notes_dir/$id.disposition.json" ] || continue
     entry="$notes_dir/$id.json"
-    if [ ! -f "$entry" ] || { [ -n "$sid" ] && [ "$(jq -r '.session.id // empty' "$entry" 2>/dev/null)" != "$sid" ]; }; then
+    # Snapshot again while the session's repository is unknown: its registry entry or transcript can come later.
+    if [ ! -f "$entry" ] || { [ -n "$sid" ] &&
+      case $(jq -r '"\(.session.id // "")/\(.session.root // "")"' "$entry" 2>/dev/null) in "$sid"/?*) false ;; *) true ;; esac; }; then
       note_snapshot "$entry" "$id" "$sid" "$shown" "$text"
     fi
     fields=$(jq -r '[.session.workerRecord, .session.answering, .session.role, .session.root, .session.name,
@@ -562,20 +570,21 @@ EOF
       if [ -n "$mine" ]; then [ "$owner" = "$mine" ] || continue
       elif [ -z "$all" ] && [ "$nroot" != "$root" ]; then continue; fi
     else
-      # No Anderton is known to answer for it, so every repository Anderton lists it, and the first to do so is woken.
+      # No Anderton is known to answer for it, so every repository Anderton lists it.
       [ -z "$mine" ] || [ -n "$mine_repo" ] || continue
-      if [ -n "$mine" ]; then
-        by="$notes_dir/$id.listed-by"
-        listed=$(cat "$by" 2>/dev/null || true)
-        if [ -z "$listed" ] || [ ! -f "$listed" ]; then
-          rm -f "$by" 2>/dev/null || true
-          (set -C; printf '%s\n' "$mine" > "$by") 2>/dev/null || true
-          listed=$(cat "$by" 2>/dev/null || true)
-        fi
-        if [ -n "$blocked" ] && [ "$listed" != "$mine" ]; then continue; fi
-      fi
     fi
     if [ -n "$blocked" ]; then
+      # One wake per note across every Anderton: the first watch to tell it records its role, and no other watch tells it,
+      # even if the note's source turns up later. A marker naming a role whose claim file is gone is taken over.
+      [ -n "$mine" ] || continue
+      alerted="$notes_dir/$id.alerted"
+      listed=$(cat "$alerted" 2>/dev/null || true)
+      if [ -n "$listed" ] && [ ! -f "$listed" ]; then rm -f "$alerted" 2>/dev/null || true; listed=""; fi
+      if [ -z "$listed" ]; then
+        (set -C; printf '%s\n' "$mine" > "$alerted") 2>/dev/null || true
+        listed=$(cat "$alerted" 2>/dev/null || true)
+      fi
+      [ "$listed" = "$mine" ] || continue
       printf '=== You Should Know note %s\n' "$id"
       continue
     fi

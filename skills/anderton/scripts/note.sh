@@ -55,11 +55,13 @@ if [ -n "$mine" ]; then
   by="$(if [ -n "$scope" ]; then printf "project %s's Anderton" "$scope"; else printf "the repository's Anderton"; fi)$(if [ -n "$by" ]; then printf ' (%s)' "$by"; fi)"
 fi
 target="$notes_dir/$full.disposition.json"
+earlier=$(jq -r '"\(.disposition) by \(.by // "a session holding no role") at \(.at): \(.reason)"' "$target" 2>/dev/null || true)
 tmp=$(mktemp "$notes_dir/.disposition.XXXXXX")
 jq -n --arg id "$full" --arg kind "$kind" --arg to "$to" --arg reason "$reason" --arg by "$by" \
   --arg root "$(invoking_root)" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{id: $id, disposition: $kind, to: (if $to == "" then null else $to end), reason: $reason,
     by: (if $by == "" then null else $by end), from: $root, at: $at}' > "$tmp"
 mv -f "$tmp" "$target"
+if [ -n "$earlier" ]; then printf 'This replaces its earlier disposition, %s\n' "$earlier"; fi
 printf 'Recorded note %s as %s%s: %s\nIt leaves the You Should Know list for every Anderton.\n' "$full" "$kind" \
   "$(if [ -n "$to" ]; then printf ' to %s' "$to"; fi)" "$reason"
