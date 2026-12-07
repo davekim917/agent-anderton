@@ -72,8 +72,7 @@ require_tools() {
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 sessions="$home/sessions"
 holders="$home/anderton"
-# The ledger of what was done with each You Should Know note (note.sh), which waiting.sh leaves out of its list.
-# shellcheck disable=SC2034 # read by the scripts that source this file
+# The You Should Know notes ledger's directory (notes_ledger, below).
 notes_dir="$holders/notes"
 legacy_holder="$home/anderton.json"
 anderton_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1364,3 +1363,241 @@ agy_session_env() {
   unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CODEX_THREAD_ID
 }
 agy_session_env
+
+# The You Should Know notes ledger: each note Claude Code's You Should Know plugin raised, where it came from and what was
+# done with it, in one file, $notes_ledger. Every step that reads and rewrites it (scan, attribute, claim, deliver,
+# disposition) runs under one lock, an atomic mkdir since macOS has no flock, so each is atomic; a reader outside the lock
+# sees a whole file, since each write is a rename.
+# The plugin's store is its private format and is only read. It keeps its last 50 seen and 50 known texts, and names a
+# note's session only while that session shows it. So the ledger keeps:
+# - one note per whitespace-normalized text, its id a hash of that text and when it was first seen, so a rewrite that only
+#   changes spacing keeps its id;
+# - its source session, taken once and never replaced once its repository is known;
+# - a note dropped from seen without being known stays open; one in known was dismissed in its tab; a closed note whose
+#   text has left seen has departed, and the same text seen again is a new note;
+# - a store not read in the shape expected, or none, changes nothing.
+# A watch claims the notes it is about to wake its holder for (notes_claim), and records them delivered once the wake has
+# gone out (notes_delivered). A claim lapses with the watch's process.
+notes_ledger="$notes_dir/ledger.json"
+
+notes_lock() { # notes_lock [tries, in tenths of a second; default 50]: true once this process holds the ledger's lock
+  local lock="$notes_dir/.lock" n=0 line moved
+  mkdir -p "$notes_dir" 2>/dev/null || return 1
+  while ! mkdir "$lock" 2>/dev/null; do
+    n=$((n + 1))
+    [ "$n" -lt "${1:-50}" ] || return 1
+    line=$(cat "$lock/owner" 2>/dev/null || true)
+    # A holder that died leaves its lock. Only one taker's rename of it succeeds; one that moved a lock a live process
+    # took meanwhile puts it back.
+    if { [ -n "$line" ] && ! process_start_matches "${line%% *}" "${line#* }"; } ||
+      { [ -z "$line" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
+      moved="$lock.stale.$$"
+      if mv "$lock" "$moved" 2>/dev/null; then
+        if [ "$(cat "$moved/owner" 2>/dev/null || true)" = "$line" ]; then rm -rf "$moved"; else mv "$moved" "$lock" 2>/dev/null || rm -rf "$moved"; fi
+      fi
+      continue
+    fi
+    sleep 0.1
+  done
+  printf '%s %s\n' "$$" "$(proc_start $$)" > "$lock/owner"
+}
+notes_unlock() { rm -rf "$notes_dir/.lock"; }
+
+notes_get() { cat "$notes_ledger" 2>/dev/null || printf '{"notes":[]}\n'; }
+notes_put() { # notes_put <JSON>: replaces the ledger, under the lock
+  local next
+  next=$(mktemp "$notes_dir/.ledger.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$1" > "$next" && jq -e '.notes | type == "array"' "$next" >/dev/null 2>&1; then
+    mv -f "$next" "$notes_ledger"
+  else
+    rm -f "$next"
+    return 1
+  fi
+}
+
+note_source() { # note_source <session id>: what the registry, the transcript and the role records say of that session, as JSON
+  local sid=$1 f fields pid="" start="" cwd="" name="" t worker="" role="" root="" answering=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    fields=$(jq -r --arg s "$sid" 'select(.sessionId == $s)
+      | [(.pid // "" | tostring), (.startedAt // "" | if type == "number" then floor | tostring else . end), .cwd // "", .name // "", .procStart // ""]
+      | join("\u001f")' "$f" 2>/dev/null) || continue
+    [ -n "$fields" ] || continue
+    IFS=$'\x1f' read -r pid start cwd name _ <<EOF
+$fields
+EOF
+    break
+  done <<EOF
+$(grep -lF "\"$sid\"" "$sessions"/*.json 2>/dev/null || true)
+EOF
+  if [ -z "$cwd" ]; then
+    for t in "$home"/projects/*/"$sid".jsonl; do
+      [ -e "$t" ] || continue
+      cwd=$(head -n 50 "$t" | jq -rR 'fromjson? | .cwd? // empty | strings' 2>/dev/null | head -n 1 || true)
+      break
+    done
+  fi
+  worker=$(worker_record "$name" "$cwd" "$sid" "$pid" "$start" 2>/dev/null || true)
+  role=$(jq -r --arg s "$sid" 'select(.sessionId? == $s) | input_filename' "$holders"/*.json 2>/dev/null | head -n 1 || true)
+  if [ -n "$worker" ]; then root=$(jq -r '.root // empty' "$worker" 2>/dev/null || true)
+  elif [ -n "$role" ]; then root=$(jq -r '.root // empty' "$role" 2>/dev/null || true); fi
+  # A directory already gone names no repository: project_root would answer with the path itself.
+  if [ -z "$root" ] && [ -n "$cwd" ] && [ -d "$cwd" ]; then root=$(project_root "$cwd"); fi
+  if [ -n "$worker" ] && [ -n "$root" ]; then answering=$(answering_claim "$worker" "$root" 2>/dev/null || true); fi
+  jq -nc --arg name "$name" --arg cwd "$cwd" --arg root "$root" --arg worker "$worker" --arg role "$role" --arg answering "$answering" '
+    def blank: if . == "" then null else . end;
+    {name: ($name | blank), cwd: ($cwd | blank), root: ($root | blank), role: ($role | blank), workerRecord: ($worker | blank),
+     workerName: ($worker | blank | if . then sub(".*/"; "") | sub("[.]json$"; "") else null end), answering: ($answering | blank)}'
+}
+
+notes_scan() { # under the lock: brings the ledger up to date with the You Should Know store, when the store changed
+  local f sum stores ledger map="" idx first text cands k sid src srcs=""
+  local -a files=()
+  for f in "$home"/plugins/store/cc-plugin-you-should-know_builtin-*.json; do
+    if [ -f "$f" ]; then files+=("$f"); fi
+  done
+  ledger=$(notes_get)
+  if [ "${#files[@]}" -gt 0 ]; then
+    sum=$(cat "${files[@]}" 2>/dev/null | cksum | tr -s ' ' '-')
+    if [ "$sum" != "$(printf '%s' "$ledger" | jq -r '.storeSum // empty' 2>/dev/null)" ]; then
+      stores=$(for f in "${files[@]}"; do
+        jq -c 'select((.seen | type) == "array" and (.known | type) == "array") | {seen, known, sessions}' "$f" 2>/dev/null || true
+      done)
+      ledger=$(printf '%s\n' "$stores" | jq -s --argjson l "$ledger" --argjson now "$(date +%s)" --arg sum "$sum" '
+        def norm: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+        . as $s | ($now | todate) as $at | $l | .storeSum = $sum
+        | if ($s | length) == 0 then . else
+          ([$s[] | [.seen[] | strings | norm]]) as $seens
+          | ($seens | add // []) as $seen
+          | ([$s[] | [.known[] | strings | norm]] | add // []) as $known
+          | ([range(0; $s | length) as $k | ($seens[$k] - [$s[$k].known[] | strings | norm])[]] | unique) as $open
+          | [$s[] | try (.sessions[]? | objects | select((.view | type) == "object" and (.view.line | type) == "string")
+              | {line: (.view.line | norm), sid: (if (.id | type) == "string" and .id != "" then .id else null end),
+                 shown: (if (.view.shownAt | type) == "number" then (try (.view.shownAt / 1000 | floor | todate) catch null) else null end)})
+            catch empty] as $views
+          | .notes = (reduce $open[] as $t (.notes // [];
+              (map(.text == $t and (.departed | not)) | index(true)) as $i
+              | (first($views[] | select(.line == $t)) // {}) as $v
+              | if $i == null then
+                  . + [{id: null, text: $t, firstSeenAt: $at, shownAt: $v.shown,
+                        session: (if $v.sid then {id: $v.sid, tries: 0} else null end)}]
+                else
+                  .[$i] |= ((if .shownAt == null then .shownAt = $v.shown else . end)
+                    | (if .session == null and $v.sid then .session = {id: $v.sid, tries: 0} else . end))
+                end)
+            | map(. as $n | any($seen[]; . == $n.text) as $inseen
+              | .inStore = $inseen
+              | (if .disposition == null and .dismissedAt == null and any($known[]; . == $n.text) then .dismissedAt = $at else . end)
+              | (if (.disposition != null or .dismissedAt != null) and ($inseen | not) and (.departed | not)
+                 then .departed = true | .departedAt = $at else . end))
+            | map(select((.departed and .departedAt < (($now - 30 * 86400) | todate)) | not)))
+          end') || return 1
+      while IFS=$'\t' read -r idx first text; do
+        [ -n "$idx" ] || continue
+        map="$map$idx $(printf '%s\n%s' "$text" "$first" | sha256_stdin | cut -c1-12)
+"
+      done <<EOF
+$(printf '%s' "$ledger" | jq -r '.notes | to_entries[] | select(.value.id == null) | "\(.key)\t\(.value.firstSeenAt)\t\(.value.text)"')
+EOF
+      if [ -n "$map" ]; then
+        ledger=$(printf '%s' "$ledger" | jq --arg m "$map" '
+          ($m | split("\n") | map(select(. != "") | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $ids
+          | .notes |= [to_entries[] | .value + (if .value.id == null then {id: $ids[.key | tostring]} else {} end)]') || return 1
+      fi
+    fi
+  fi
+  # A source whose repository is not known yet is looked up again, for a few passes: its registry entry or transcript
+  # can come later. Once its repository is known it is never replaced.
+  cands=$(printf '%s' "$ledger" | jq -r '.notes | to_entries[] | select((.value.departed | not) and .value.session.id != null
+    and .value.session.root == null and (.value.session.tries // 0) < 10) | "\(.key)\t\(.value.session.id)"')
+  while IFS=$'\t' read -r k sid; do
+    [ -n "$k" ] || continue
+    src=$(note_source "$sid") || continue
+    srcs="$srcs$(jq -nc --arg k "$k" --argjson s "$src" '{key: $k, value: $s}')
+"
+  done <<EOF
+$cands
+EOF
+  if [ -n "$srcs" ]; then
+    ledger=$(printf '%s' "$srcs" | jq -s --argjson l "$ledger" 'from_entries as $src | $l
+      | .notes |= [to_entries[] | if $src[.key | tostring] then
+          .value.session = (.value.session + ($src[.key | tostring] | with_entries(select(.value != null)))
+            | .tries = ((.tries // 0) + 1))
+        else . end | .value]') || return 1
+  fi
+  if [ "$ledger" != "$(notes_get)" ]; then notes_put "$ledger"; fi
+}
+
+# The claim file of the one Anderton a note goes to, or nothing when its source or repository is unknown. A worker still
+# recorded goes to the Anderton it reports to now; otherwise the role it reported to, or the session's own role, stays
+# its owner, even offline, so its note joins the shared fallback rather than passing to another role.
+note_owner() { # note_owner <worker record> <answering claim at first sight> <role> <root>
+  if [ -n "$1" ] && [ -f "$1" ] && [ -n "$4" ]; then answering_claim "$1" "$4"; return; fi
+  if [ -n "$2" ] && [ -f "$2" ]; then printf '%s\n' "$2"; return; fi
+  if [ -n "$3" ] && [ -f "$3" ]; then printf '%s\n' "$3"; return; fi
+  if [ -n "$4" ]; then holder_record "$4"; fi
+}
+notes_states=""
+claim_live() { # claim_live <claim file>: whether a holder holds it, asked once per process
+  local s
+  s=$(printf '%s' "$notes_states" | awk -F '\t' -v p="$1" '$1 == p { print $2; exit }')
+  if [ -z "$s" ]; then
+    s=$(claim_state "$1" 2>/dev/null || echo unknown)
+    notes_states="$notes_states$1	$s
+"
+  fi
+  [ "$s" != gone ]
+}
+role_label() { # role_label <claim file>
+  local scope name
+  scope=$(jq -r '.scope // empty' "$1" 2>/dev/null || true)
+  name=$(claim_name "$1" 2>/dev/null || true)
+  if [ -n "$scope" ]; then printf "project %s's Anderton" "$scope"; else printf "the repository's Anderton"; fi
+  if [ -n "$name" ]; then printf ' (%s)' "$name"; fi
+}
+
+notes_claim() { # notes_claim <claim> <note id>...: under the lock, claims for this process, the watch of that role, each
+  # open note no other live watch has claimed and no live role has been woken for; prints the ids it claimed
+  local record=$1 to won="" ledger id row dto cpid cstart cby closed
+  shift
+  [ "$#" -gt 0 ] || return 0
+  # Liveness is asked outside the lock: it can wait on a Codex daemon or herdr.
+  for to in $(notes_get | jq -r '.notes[].delivered.to // empty' | sort -u); do claim_live "$to" || true; done
+  notes_lock 20 || return 0
+  ledger=$(notes_get)
+  for id in "$@"; do
+    row=$(printf '%s' "$ledger" | jq -r --arg id "$id" 'first(.notes[] | select(.id == $id))
+      | [.delivered.to // "", .claim.pid // "", .claim.start // "", .claim.by // "", (.disposition != null or .dismissedAt != null)] | join("\u001f")')
+    [ -n "$row" ] || continue
+    IFS=$'\x1f' read -r dto cpid cstart cby closed <<EOF
+$row
+EOF
+    [ "$closed" = false ] || continue
+    if [ -n "$dto" ] && { [ "$dto" = "$record" ] || claim_live "$dto"; }; then continue; fi
+    if [ -n "$cpid" ] && { [ "$cby" != "$record" ] || [ "$cpid" != "$$" ]; } && process_start_matches "$cpid" "$cstart"; then continue; fi
+    won="$won $id"
+  done
+  if [ -n "$won" ]; then
+    if ! ledger=$(printf '%s' "$ledger" | jq --arg ids "$won" --arg by "$record" --arg pid "$$" --arg start "$(proc_start $$)" '
+      ($ids | split(" ") | map(select(. != ""))) as $w
+      | .notes |= map(. as $n | if any($w[]; . == $n.id) then .claim = {by: $by, pid: $pid, start: $start} else . end)') ||
+      ! notes_put "$ledger"; then
+      won=""
+    fi
+  fi
+  notes_unlock
+  for id in $won; do printf '%s\n' "$id"; done
+}
+
+notes_delivered() { # notes_delivered <claim> <note id>...: records that the holder of that role was woken for those notes
+  local record=$1 ledger
+  shift
+  [ "$#" -gt 0 ] || return 0
+  notes_lock 50 || return 1
+  if ledger=$(notes_get | jq --arg ids "$*" --arg to "$record" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    ($ids | split(" ") | map(select(. != ""))) as $w
+    | .notes |= map(. as $n | if any($w[]; . == $n.id) and ($n.delivered == null) then .delivered = {to: $to, at: $at} | del(.claim) else . end)'); then
+    notes_put "$ledger" || true
+  fi
+  notes_unlock
+}

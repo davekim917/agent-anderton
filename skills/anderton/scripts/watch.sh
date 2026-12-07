@@ -700,9 +700,17 @@ mark_peer_attempt() {
   date +%s > "$mailbox/.attempt-$peer"
 }
 
+# A note is told once through the ledger (notes_claim, notes_delivered), never through this file.
+note_heads() { printf '%s\n' "$1" | sed -n 's/^=== You Should Know note \([0-9a-f]*\)$/\1/p'; }
+commit_notes() { # commit_notes <lines told>: records the holder woken for the notes among them
+  local ids
+  ids=$(note_heads "$1")
+  # shellcheck disable=SC2086 # one id per word
+  [ -z "$ids" ] || notes_delivered "$record" $ids || true
+}
 commit_blocked() {
   [ -n "$new" ] || return 0
-  printf '%s\n' "$new" >> "$reported"
+  printf '%s\n' "$new" | grep -v '^=== You Should Know note ' >> "$reported"
   tail -n "$reported_keep" "$reported" > "$reported.tmp" && mv "$reported.tmp" "$reported"
 }
 
@@ -738,6 +746,7 @@ deliver_pending() {
   ) || return 1
   new=$(cat "$pending/blocked")
   commit_blocked || return 1
+  commit_notes "$new"
   if [ -d "$pending/probe" ]; then
     probe_run="$pending/probe"
     probe_dir=$(cat "$pending/probe-dir")
@@ -802,7 +811,7 @@ while still_holds_role; do
         "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
     # The receipt stays with the message already submitted. Keep later blockers for the next message,
     # even if the user answers them in their pane while this receipt is still pending.
-    new=$(printf '%s\n' "$now" | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
+    new=$(printf '%s\n' "$now" | grep -v '^=== You Should Know note ' | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
     if [ -n "$new" ]; then
       { cat "$blocked_backlog" 2>/dev/null; printf '%s\n' "$new"; } |
         sort -u > "$blocked_backlog.tmp" && mv -f "$blocked_backlog.tmp" "$blocked_backlog"
@@ -812,7 +821,15 @@ while still_holds_role; do
     continue
   fi
   now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
-  new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
+  new=$( { printf '%s\n' "$now" | grep -v '^=== You Should Know note '; cat "$blocked_backlog" 2>/dev/null; } |
+    grep -vxF -f "$reported" | sort -u | grep .)
+  # A note wakes the holder only once this watch has claimed it: another watch may be telling it.
+  heads=$(note_heads "$now")
+  if [ -n "$heads" ]; then
+    # shellcheck disable=SC2086 # one id per word
+    for id in $(notes_claim "$record" $heads); do new="$new$(printf '\n=== You Should Know note %s' "$id")"; done
+    new=$(printf '%s\n' "$new" | grep .)
+  fi
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
   probe_news="" probe_alert="" probe_run=""
@@ -877,6 +894,7 @@ EOF
       fi
       message >&2
       commit_blocked
+      commit_notes "$new"
       commit_probe
       exit 2
     fi
