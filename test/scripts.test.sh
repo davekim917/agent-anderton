@@ -2722,13 +2722,25 @@ store="$CLAUDE_CONFIG_DIR/plugins/store"
 mkdir -p "$store"
 ysk="$store/cc-plugin-you-should-know_builtin-abc123.json"
 waiting() { (cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" "$@"); }
+waiting_as() { local p=$1; shift; (cd "$watched" && env CLAUDE_PID="$p" "$scripts/waiting.sh" "$@"); }
+note_id() { # note_id <note text>: the id waiting.sh printed under that note in $out
+  awk -v line="- $1" 'found { sub(/^  note /, ""); sub(/,.*/, ""); print; exit } $0 == line { found = 1 }' <<EOF
+$out
+EOF
+}
 printf '{"seen":["Old note.","New\\nnote."],"known":["Old note."]}' > "$ysk"
 out=$(waiting)
 check "prints a You Should Know note not yet reported" contains "- New note."
 check "under its own heading" contains "=== You Should Know, not yet reported"
 check "and not one already reported" eval '! contains "Old note."'
+check "a note whose source the store does not name says so" contains "source unknown"
+unknown_id=$(note_id "New note.")
+check "  and is given an id" [ -n "$unknown_id" ]
+# The contract changed: --blocked carried no notes, so the watch never woke anyone for one. It now prints one header per
+# note, which the watch tells once.
 out=$(waiting --blocked)
-check "--blocked leaves the notes out" eval '! contains "You Should Know"'
+check "--blocked prints one header per note, for the watch" contains "=== You Should Know note $unknown_id"
+check "  and none of its text" eval '! contains "New note."'
 for bad in 'not json' '{"seen":["A note."]}' '{"seen":["A note."],"known":{"a":1}}' '["A note."]'; do
   printf '%s' "$bad" > "$ysk"
   set +e; out=$(waiting 2>&1); status=$?; set -e
@@ -2738,6 +2750,116 @@ done
 rm -f "$ysk"
 out=$(waiting)
 check "no store prints no notes" eval '! contains "You Should Know"'
+
+# Each note goes to one Anderton. A worker's goes to the Anderton it reports to, here the project lead's; a tab's goes to
+# its repository's Anderton. The store ties a note to its session only while that session shows it.
+watched_root=$(cd "$watched" && pwd -P)
+mkdir -p "$watched/wt-ysk-worker"
+jq -nc --arg d "$watched/wt-ysk-worker" --arg r "$watched_root" \
+  '{name: "ysk-worker", dir: $d, root: $r, spawnerScope: "lead", worktree: true, claudeSession: {id: "yw-1"}}' \
+  > "$CLAUDE_CONFIG_DIR/anderton/workers/ysk-worker.json"
+spawn; p_yw=$pid; session "$p_yw" yw-1 "$watched/wt-ysk-worker" ysk-worker "$(date +%s)000"
+spawn; p_yt=$pid; session "$p_yt" yt-1 "$watched" ysk-tab "$(date +%s)000"
+three_hours_ago=$((($(date +%s) - 3 * 3600) * 1000))
+jq -nc --argjson at "$three_hours_ago" '{seen: ["A note from a worker.", "A note from a tab.", "A note from nowhere."], known: [],
+  sessions: [{id: "yw-1", view: {kind: "offer", line: "A note from a worker.", shownAt: $at}},
+             {id: "yt-1", view: {kind: "offer", line: "A note from a tab.", shownAt: $at}}, {id: "gone-1"}]}' > "$ysk"
+store_sum=$(cksum < "$ysk")
+out=$(waiting_as "$p_wb")
+check "a project Anderton lists its worker's note" contains "- A note from a worker."
+check "  with its source session, worker and repository" contains "from session ysk-worker, worker ysk-worker, in $watched_root"
+check "  and its age" contains "shown 3h ago"
+check "  and whose it is" contains "for project lead's Anderton"
+check "  but not a tab's note, which is the repository's" eval '! contains "A note from a tab."'
+check "  nor one whose source is unknown" eval '! contains "A note from nowhere."'
+worker_note=$(note_id "A note from a worker.")
+out=$(waiting)
+check "the repository's Anderton does not list a project Anderton's worker's note" eval '! contains "A note from a worker."'
+check "  but lists a tab's note in its repository" contains "- A note from a tab."
+check "  naming the tab" contains "from session ysk-tab, a tab no Anderton started, in $watched_root"
+check "  and the note whose source is unknown" contains "- A note from nowhere."
+tab_note=$(note_id "A note from a tab.")
+nowhere_note=$(note_id "A note from nowhere.")
+out=$(waiting_as "$p_wb" --blocked)
+check "--blocked gives the project Anderton its worker's note" contains "=== You Should Know note $worker_note"
+check "  alone" eval '! contains "=== You Should Know note $tab_note" && ! contains "=== You Should Know note $nowhere_note"'
+out=$(waiting --blocked)
+check "--blocked gives the repository's Anderton the tab's note" contains "=== You Should Know note $tab_note"
+check "  and not the worker's" eval '! contains "=== You Should Know note $worker_note"'
+
+# A note whose source is unknown is listed for every repository Anderton; the first to list it is the one woken.
+ysk_repo="$work/ysk-repo"
+mkdir -p "$ysk_repo"
+git -C "$ysk_repo" init -q
+spawn; p_yr=$pid; session "$p_yr" yr-1 "$ysk_repo" ysk-repo-holder "$(date +%s)000"
+set +e; out=$(cd "$ysk_repo" && env CLAUDE_PID="$p_yr" CLAUDE_CODE_SESSION_ID=yr-1 "$scripts/claim.sh" 2>&1); status=$?; set -e
+check "another repository has an Anderton of its own" [ "$status" -eq 0 ]
+out=$(cd "$ysk_repo" && env CLAUDE_PID="$p_yr" "$scripts/waiting.sh")
+check "another repository's Anderton also lists a note whose source is unknown" contains "- A note from nowhere."
+check "  and not another repository's tab's note" eval '! contains "A note from a tab."'
+out=$(cd "$ysk_repo" && env CLAUDE_PID="$p_yr" "$scripts/waiting.sh" --blocked)
+check "  but is not woken for it once an Anderton listed it first" eval '! contains "=== You Should Know note $nowhere_note"'
+
+# The ledger keeps a note's source once the store forgets it.
+jq -c '.sessions = [{id: "yw-1"}, {id: "yt-1"}]' "$ysk" > "$ysk.tmp" && mv "$ysk.tmp" "$ysk"
+store_sum=$(cksum < "$ysk")
+out=$(waiting_as "$p_wb")
+check "a worker's note keeps its source after its session stops showing it" contains "from session ysk-worker, worker ysk-worker"
+check "  and stays its Anderton's" contains "for project lead's Anderton"
+
+# The watch wakes the Anderton once for each new note.
+# Bounded, so a watch that never wakes fails here instead of hanging the suite.
+watch_in wb-1 "$watched" | "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+watcher_pid=$!
+sleepers="$sleepers $watcher_pid"
+for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+kill "$watcher_pid" 2>/dev/null || true
+set +e; wait "$watcher_pid"; status=$?; set -e
+out=$(cat "$work/watch.out")
+check "a new note wakes its Anderton's watch" eval '[ "$status" -eq 2 ] && contains "a new You Should Know note is yours to triage"'
+check "  naming the note" contains "=== You Should Know note $worker_note"
+check "  and not as a session blocked on a person" eval '! contains "blocked on a person"'
+lead_claim=$(grep -l '"scope":"lead"' "$CLAUDE_CONFIG_DIR"/anderton/*.json | head -n 1)
+watch_in wb-1 "$watched" | "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+watcher_pid=$!
+sleepers="$sleepers $watcher_pid"
+sleep 1
+check "a note already told does not wake it again" kill -0 "$watcher_pid"
+check "  and its watch keeps running" [ -s "${lead_claim%.json}.watch" ]
+kill "$watcher_pid" 2>/dev/null || true
+wait "$watcher_pid" 2>/dev/null || true
+
+# note.sh records what was done with a note, and the note leaves every list. The store is never written.
+note() { local p=$1; shift; set +e; out=$(cd "$watched" && env CLAUDE_PID="$p" "$scripts/note.sh" "$@" 2>&1); status=$?; set -e; }
+note "$p_wh" "$tab_note" routed "The tab owns it."
+check "note.sh refuses routed without --to" [ "$status" -eq 2 ]
+note "$p_wh" "$tab_note" handled ""
+check "  and a disposition with no reason" [ "$status" -eq 2 ]
+note "$p_wh" "$tab_note" closed "Done."
+check "  and a disposition it does not know" [ "$status" -eq 2 ]
+note "$p_wh" 0000000000ff handled "Done."
+check "  and an id no note has" [ "$status" -eq 1 ]
+note "$p_wh" "$tab_note" routed --to ysk-tab "Its tab is working on it."
+check "note.sh records a routed note" eval '[ "$status" -eq 0 ] && contains "Recorded note $tab_note as routed to ysk-tab"'
+check "  with who recorded it, to whom and why" [ "$(jq -r '"\(.disposition) \(.to) \(.reason)"' "$CLAUDE_CONFIG_DIR/anderton/notes/$tab_note.disposition.json")" = "routed ysk-tab Its tab is working on it." ]
+note "$p_yr" "$(printf '%s' "$nowhere_note" | cut -c1-6)" obsolete "No longer true."
+check "  and takes a short id" [ "$status" -eq 0 ]
+out=$(waiting)
+check "a note with a disposition no longer lists" eval '! contains "A note from a tab."'
+check "  nor one another Anderton recorded" eval '! contains "A note from nowhere."'
+out=$(cd "$ysk_repo" && env CLAUDE_PID="$p_yr" "$scripts/waiting.sh")
+check "  for any Anderton" eval '! contains "A note from nowhere."'
+out=$(waiting --blocked)
+check "  and wakes no one" eval '! contains "=== You Should Know note $tab_note"'
+check "recording leaves the You Should Know store as it was" [ "$(cksum < "$ysk")" = "$store_sum" ]
+
+# A note dismissed in the tab that showed it leaves the list as before, ledger or not.
+jq -c '.known = ["A note from a worker."]' "$ysk" > "$ysk.tmp" && mv "$ysk.tmp" "$ysk"
+out=$(waiting_as "$p_wb")
+check "a dismissed note no longer lists" eval '! contains "A note from a worker."'
+out=$(waiting_as "$p_wb" --blocked)
+check "  and wakes no one" eval '! contains "You Should Know"'
+rm -rf "$ysk" "$CLAUDE_CONFIG_DIR/anderton/notes" "$CLAUDE_CONFIG_DIR/anderton/workers/ysk-worker.json"
 
 # prompt.sh: the holder inspects a blocked session's prompt.
 screen="$work/screen"

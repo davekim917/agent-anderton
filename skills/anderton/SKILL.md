@@ -175,6 +175,18 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    user asks one to adopt it. Run `scripts/waiting.sh` to see what it asks, then tell the user. The
    hook reports and nothing more: an alert is never a reason to answer a prompt yourself.
 
+   **Triage every You Should Know note the turn it appears.** `waiting.sh` lists each
+   one not yet dismissed or triaged, with its id, age, source session, worker or role and
+   repository, and the watch wakes you once for each new one that is yours: a note from a
+   worker goes to the Anderton it reports to, one from a tab to its repository's Anderton,
+   and one whose source is unknown to every repository Anderton. The same turn, resolve it
+   yourself or route it to the session or Anderton that owns it (`role-message.sh` for
+   another Anderton). Bring the user only what needs their decision: spending, client
+   data, credentials, product direction, anything irreversible. Then record it, with a
+   short reason: `scripts/note.sh <id> handled|routed --to <whom>|operator|obsolete
+   '<reason>'`. A recorded note leaves every Anderton's list, so the list never grows
+   stale. Never edit the You Should Know store.
+
    **Sources outside Claude Code wake you the same way, through a probe, never a cron.**
    A probe is a plain script, with no model, that reads your sources from bookmarks and
    prints one line per new item, or nothing. Set it with

@@ -6,7 +6,8 @@
 # unless one is blocked on a prompt: a session held there cannot send a report. Called from a session holding
 # a role, it lists only the sessions that role answers for. With --blocked, for watch.sh,
 # it prints one header line per session blocked on a person. Then come the You Should Know notes not yet
-# reported.
+# triaged, each for the one Anderton it goes to; with --blocked, one header line per note, so the watch wakes that
+# Anderton once for each new note.
 # Portable to macOS's bash 3.2 and BSD userland: jq does the date arithmetic, not date -d.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
@@ -451,17 +452,160 @@ $("$anderton_scripts/waiting.sh" --codex-workers)
 EOF
 fi
 
-# The You Should Know plugin's notes it has seen and not marked known. Its store is a private format, so a store
-# of any other shape makes jq fail, and prints nothing.
+# The You Should Know plugin's notes it has seen and not marked known: a person dismissed the rest in the tab that showed
+# them. Its store is a private format, only read, so a store of any other shape makes jq fail, and prints nothing. A note
+# also leaves the list once someone records with note.sh what was done with it, in this plugin's ledger: one file per
+# note under $notes_dir, keyed by its text, since the store gives notes no id. The store ties a note to its session only
+# while that session shows it, so the ledger keeps where it came from as first seen.
+# Each note goes to one Anderton: the one its session reports to, else that session's own role, else its repository's.
+# A note whose source or repository is unknown is listed for every repository Anderton, and the first to list it is the
+# one woken: one header per note under --blocked, which the watch tells once.
+note_snapshot() { # note_snapshot <ledger entry> <id> <session id> <shown at, epoch seconds> <text>
+  local entry=$1 sid=$3 f fields pid="" start="" cwd="" name="" pstart="" t worker="" role="" root="" answering="" tmp old
+  if [ -n "$sid" ]; then
+    for f in $(grep -lF "\"$sid\"" "$sessions"/*.json 2>/dev/null || true); do
+      fields=$(jq -r --arg s "$sid" 'select(.sessionId == $s)
+        | [(.pid // "" | tostring), (.startedAt // "" | if type == "number" then floor | tostring else . end), .cwd // "", .name // "", .procStart // ""]
+        | join("\u001f")' "$f" 2>/dev/null) || continue
+      [ -n "$fields" ] || continue
+      IFS=$'\x1f' read -r pid start cwd name pstart <<EOF
+$fields
+EOF
+      break
+    done
+    if [ -z "$cwd" ]; then
+      for t in "$home"/projects/*/"$sid".jsonl; do
+        [ -e "$t" ] || continue
+        cwd=$(head -n 50 "$t" | jq -rR 'fromjson? | .cwd? // empty | strings' 2>/dev/null | head -n 1 || true)
+        break
+      done
+    fi
+    worker=$(worker_record "$name" "$cwd" "$sid" "$pid" "$start" 2>/dev/null || true)
+    role=$(jq -r --arg s "$sid" 'select(.sessionId? == $s) | input_filename' "$holders"/*.json 2>/dev/null | head -n 1 || true)
+    if [ -n "$worker" ]; then root=$(jq -r '.root // empty' "$worker" 2>/dev/null || true)
+    elif [ -n "$role" ]; then root=$(jq -r '.root // empty' "$role" 2>/dev/null || true); fi
+    # A directory already gone names no repository: project_root would answer with the path itself.
+    if [ -z "$root" ] && [ -n "$cwd" ] && [ -d "$cwd" ]; then root=$(project_root "$cwd"); fi
+    if [ -n "$worker" ] && [ -n "$root" ]; then answering=$(answering_claim "$worker" "$root" 2>/dev/null || true); fi
+  fi
+  mkdir -p "$notes_dir" 2>/dev/null || return 0
+  old=$(jq -r '.firstListedAt // empty' "$entry" 2>/dev/null || true)
+  [ -n "$old" ] || old=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  tmp=$(mktemp "$notes_dir/.entry.XXXXXX" 2>/dev/null) || return 0
+  if jq -n --arg id "$2" --arg note "$5" --arg sid "$sid" --arg shown "$4" --arg name "$name" --arg cwd "$cwd" \
+    --arg root "$root" --arg worker "$worker" --arg role "$role" --arg answering "$answering" --arg first "$old" '
+    def blank: if . == "" then null else . end;
+    {id: $id, note: $note, firstListedAt: $first,
+     shownAt: ($shown | blank | if . then tonumber | todate else null end),
+     session: (if $sid == "" then null else
+       {id: $sid, name: ($name | blank), cwd: ($cwd | blank), root: ($root | blank), role: ($role | blank),
+        workerRecord: ($worker | blank), workerName: ($worker | blank | if . then sub(".*/"; "") | sub("[.]json$"; "") else null end),
+        answering: ($answering | blank)} end)}' > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$entry"
+  else
+    rm -f "$tmp"
+  fi
+}
+# The claim file of the one Anderton a ledger entry's note goes to, or nothing when its source or repository is unknown.
+note_owner() { # note_owner <worker record> <answering claim at first sight> <role> <root>
+  local r
+  if [ -n "$1" ] && [ -f "$1" ] && [ -n "$4" ]; then answering_claim "$1" "$4"; return; fi
+  for r in "$2" "$3"; do
+    if [ -n "$r" ] && [ -f "$r" ] && [ "$(claim_state "$r")" != gone ]; then printf '%s\n' "$r"; return; fi
+  done
+  if [ -n "$4" ]; then holder_record "$4"; fi
+}
+role_label() { # role_label <claim file>
+  local scope name
+  scope=$(jq -r '.scope // empty' "$1" 2>/dev/null || true)
+  name=$(claim_name "$1" 2>/dev/null || true)
+  if [ -n "$scope" ]; then printf "project %s's Anderton" "$scope"; else printf "the repository's Anderton"; fi
+  if [ -n "$name" ]; then printf ' (%s)' "$name"; fi
+}
 you_should_know() {
-  local f notes=""
+  local f open="" sid shown text id entry fields wrec answering role nroot name worker shown_s first_s src owner by listed
+  local mine_repo="" out="" from who
   for f in "$home"/plugins/store/cc-plugin-you-should-know_builtin-*.json; do
     [ -f "$f" ] || continue
-    notes="$notes$(jq -r '(.seen - .known)[] | strings | "- " + gsub("\\s+"; " ")' "$f" 2>/dev/null || true)"
+    open="$open$(jq -r '
+      (.seen - .known) as $open
+      | (try [.sessions[]? | objects | select((.view | type) == "object" and (.view.line | type) == "string")
+          | {line: .view.line, id: (if (.id | type) == "string" then .id else "" end),
+             at: (if (.view.shownAt | type) == "number" then .view.shownAt / 1000 | floor | tostring else "" end)}]
+         catch []) as $views
+      | $open[] | strings | . as $n
+      | (first($views[] | select(.line == $n)) // {id: "", at: ""}) as $s
+      | [$s.id, $s.at, ($n | gsub("\\s+"; " "))] | join("\u001f")' "$f" 2>/dev/null || true)
+"
   done
-  if [ -n "$notes" ]; then printf '=== You Should Know, not yet reported\n%s\n' "$notes"; fi
+  [ -n "$(printf '%s' "$open" | tr -d '[:space:]')" ] || return 0
+  if [ -n "$mine" ] && [ -z "$(jq -r '.scope // empty' "$mine" 2>/dev/null || true)" ]; then mine_repo=1; fi
+  while IFS=$'\x1f' read -r sid shown text; do
+    [ -n "$text" ] || continue
+    id=$(printf '%s' "$text" | sha256_stdin | cut -c1-12)
+    [ ! -e "$notes_dir/$id.disposition.json" ] || continue
+    entry="$notes_dir/$id.json"
+    if [ ! -f "$entry" ] || { [ -n "$sid" ] && [ "$(jq -r '.session.id // empty' "$entry" 2>/dev/null)" != "$sid" ]; }; then
+      note_snapshot "$entry" "$id" "$sid" "$shown" "$text"
+    fi
+    fields=$(jq -r '[.session.workerRecord, .session.answering, .session.role, .session.root, .session.name,
+        .session.workerName, (.shownAt | fromdateiso8601? // null), (.firstListedAt | fromdateiso8601? // null), .session.id]
+        | map(if . == null then "" else tostring end) | join("\u001f")' "$entry" 2>/dev/null) || fields=""
+    wrec="" answering="" role="" nroot="" name="" worker="" shown_s="" first_s="" src=""
+    if [ -n "$fields" ]; then
+      IFS=$'\x1f' read -r wrec answering role nroot name worker shown_s first_s src <<EOF
+$fields
+EOF
+    fi
+    owner=$(note_owner "$wrec" "$answering" "$role" "$nroot")
+    if [ -n "$owner" ]; then
+      if [ -n "$mine" ]; then [ "$owner" = "$mine" ] || continue
+      elif [ -z "$all" ] && [ "$nroot" != "$root" ]; then continue; fi
+    else
+      # No Anderton is known to answer for it, so every repository Anderton lists it, and the first to do so is woken.
+      [ -z "$mine" ] || [ -n "$mine_repo" ] || continue
+      if [ -n "$mine" ]; then
+        by="$notes_dir/$id.listed-by"
+        listed=$(cat "$by" 2>/dev/null || true)
+        if [ -z "$listed" ] || [ ! -f "$listed" ]; then
+          rm -f "$by" 2>/dev/null || true
+          (set -C; printf '%s\n' "$mine" > "$by") 2>/dev/null || true
+          listed=$(cat "$by" 2>/dev/null || true)
+        fi
+        if [ -n "$blocked" ] && [ "$listed" != "$mine" ]; then continue; fi
+      fi
+    fi
+    if [ -n "$blocked" ]; then
+      printf '=== You Should Know note %s\n' "$id"
+      continue
+    fi
+    if [ -n "$shown_s" ]; then from="shown $(ago "$shown_s")"
+    elif [ -n "$first_s" ]; then from="first listed $(ago "$first_s") (when it was shown is unknown)"
+    else from="when it was shown is unknown"; fi
+    if [ -z "$src" ]; then from="$from; source unknown"
+    else
+      who=$name
+      [ -n "$who" ] || who=$(printf '%s' "$src" | cut -c1-8)
+      from="$from; from session $who"
+      if [ -n "$worker" ]; then from="$from, worker $worker"
+      elif [ -n "$role" ]; then from="$from, itself $(role_label "$role")"
+      else from="$from, a tab no Anderton started"; fi
+      from="$from, in ${nroot:-an unknown repository}"
+    fi
+    if [ -n "$owner" ]; then from="$from; for $(role_label "$owner")"
+    else from="$from; no Anderton is known to answer for it, so every repository Anderton sees it"; fi
+    out="$out- $text
+  note $id, $from
+"
+  done <<EOF
+$open
+EOF
+  if [ -n "$out" ]; then
+    printf '=== You Should Know, not yet reported\n%s' "$out"
+    printf "Triage each now, then record what you did: note.sh <id> handled|routed --to <whom>|operator|obsolete '<reason>'\n"
+  fi
 }
-[ -n "$blocked" ] || you_should_know
+you_should_know
 
 # A background session can have no registry entry; `claude agents --json` reports each with a state. A blocked
 # one waits on a person however long ago it stopped; a done one is listed while its turn is recent.

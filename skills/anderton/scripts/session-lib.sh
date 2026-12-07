@@ -72,6 +72,9 @@ require_tools() {
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 sessions="$home/sessions"
 holders="$home/anderton"
+# The ledger of what was done with each You Should Know note (note.sh), which waiting.sh leaves out of its list.
+# shellcheck disable=SC2034 # read by the scripts that source this file
+notes_dir="$holders/notes"
 legacy_holder="$home/anderton.json"
 anderton_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

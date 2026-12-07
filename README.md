@@ -631,6 +631,21 @@ that may be it, else from when it was started. A line notes uncommitted work, or
 would keep. `--blocked` leaves this section out. `--handoff` prints only the caller's role's handoff file and when it last
 changed.
 
+Last come Claude Code's **You Should Know** notes that are still open: not dismissed in the tab that showed them, and
+not triaged. Each line gives the note's id, when it was shown, its source session with its worker or role, and its
+repository. Each note goes to one Anderton: the one its session's worker reports to, else that session's own role,
+else its repository's. The You Should Know store names a note's session only while that session shows it, so
+`waiting.sh` keeps the source it first saw in a ledger, `~/.claude/anderton/notes/<id>.json`; a note seen with no
+session is listed as `source unknown` for every repository Anderton. With `--blocked` it prints one header per note,
+so the watch wakes that Anderton once for each new one (for a note whose source is unknown, the first repository
+Anderton to list it).
+
+**`note.sh <id> handled|routed|operator|obsolete [--to <whom>] '<reason>'`** records what was done with a note:
+resolved, routed to whoever owns it, brought to you, or no longer true. It writes
+`~/.claude/anderton/notes/<id>.disposition.json` (who, when, why) and never the You Should Know store, whose format is
+that plugin's own. The note then leaves every Anderton's list; dismissing it in its tab still removes it too. An id
+prefix that names one note is enough.
+
 **`spawn.sh --effort LEVEL [--provider claude|codex|agy] [--model M] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at
 `$ANDERTON_WORKTREES/wt-<name>` (default: the folder that holds the repository). The base is
@@ -735,7 +750,8 @@ about 0.8 seconds of work on a repository of a dozen sessions. When a session it
 blocks on a permission prompt or `AskUserQuestion`,
 sub-agents included, it exits 2 and Claude Code's `asyncRewake` wakes the holder with the session's
 name, even when the holder is idle. The next `Stop` starts it again. The alert carries none of the
-blocked session's text. The hook can't answer a prompt: a background hook can't return a decision.
+blocked session's text. A new You Should Know note that is the holder's wakes it the same way, once, with the note's id.
+The hook can't answer a prompt: a background hook can't return a decision.
 While a woken holder is mid-turn no watch runs, so a block in that turn is reported when the turn ends.
 A Claude holder's watch also reads its own sub-agents' transcripts, beside the holder's, once a minute: a sub-agent
 still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes the holder once per turn, to let it

@@ -596,10 +596,18 @@ message() {
         "$(jq -r '.fromScope // empty | " --project \(@sh)"' "$peer_file")" "$(jq -r '.fromRoot' "$peer_file")"
     fi
   fi
-  if [ -n "$new" ]; then
+  local blocks notes
+  blocks=$(printf '%s\n' "$new" | cut -f1 | grep -v '^=== You Should Know note ' | grep . || true)
+  notes=$(printf '%s\n' "$new" | cut -f1 | grep '^=== You Should Know note ' || true)
+  if [ -n "$blocks" ]; then
     echo "Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved."
-    printf '%s\n' "$new" | cut -f1
+    printf '%s\n' "$blocks"
     echo "Run waiting.sh to see what each one is asking."
+  fi
+  if [ -n "$notes" ]; then
+    echo "Anderton watch: a new You Should Know note is yours to triage. Nothing has been answered or approved."
+    printf '%s\n' "$notes"
+    echo "Run waiting.sh to read it, resolve or route it this turn, and record what you did with note.sh."
   fi
   if [ -n "$probe_news" ]; then
     echo "Anderton watch: your probe found something new. Nothing has been answered or approved."
