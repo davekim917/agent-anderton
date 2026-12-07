@@ -215,7 +215,7 @@ EOF
         tail -n 200 "$f"
       done
     fi
-  } | jq -nrR --slurpfile reg "$src" --arg name "${name:-${sid%%-*}}${tag}" --arg cwd "$cwd" --arg blocked "$blocked" '
+  } | jq -nrR --slurpfile reg "$src" --arg name "${name:-${sid%%-*}}${tag}" --arg named "${name:-}" --arg cwd "$cwd" --arg blocked "$blocked" '
     def blocks: .message.content | if type == "string" then [{type: "text", text: .}] elif type == "array" then . else [] end;
     def human: .type == "user" and (.isMeta | not)
       and (blocks | all(.[]; .type != "tool_result"))
@@ -254,7 +254,8 @@ EOF
         | (if $r.statusUpdatedAt then ", since \($r.statusUpdatedAt / 1000 | floor | todate)" else "" end) as $when
         | "=== \($name)  \($cwd)  (waiting: \($r.waitingFor // "input")\($when))"
           + (if $blocked != "" then "" elif $ask != "" then "\n\($ask)\n"
-             else "\n" + ([($open | calls), .said[-900:]] | map(select(. != "")) | join("\n")) + "\n" end)
+             else "\n" + ([(if $r.waitingFor == "permission prompt" and $named != "" then "Read it with prompt.sh \($named) and put it to the user." else "" end),
+                ($open | calls), .said[-900:]] | map(select(. != "")) | join("\n")) + "\n" end)
       elif $r.status != "busy" and ($stuck | length) > 0 then
         "=== \($name)  \($cwd)  PERMISSION PROMPT? (pending \($stuck[0].pending)s)\n\($stuck | calls)\n"
       elif $r.status != "busy" and .last.type == "assistant" and (.last | said) != ""

@@ -816,17 +816,26 @@ before, and no other session is judged. It is a habit guard, not a boundary: an 
 (the watch's 10-minute check covers that one), and it allows whenever it can't tell the session is an Anderton, a
 crash included. Like `report-gate.sh` it only blocks and prints no decision.
 
-**`prompt.sh <name>`** reads a Claude Code permission prompt from the session's herdr tab or tmux pane.
-Approve or deny the request directly in that pane. A dialog taller than its screen has lost its top,
+**`prompt.sh <name> [yes|no <fingerprint>]`** lets you answer a Claude Code permission prompt from the Anderton
+session, whether the Anderton runs on Claude Code, Codex or agy. It reads the prompt from the session's herdr tab or
+tmux pane and prints it with a fingerprint. On your answer it re-reads the screen, refuses unless the prompt is
+unchanged, presses Enter (`yes`, this one call) or Esc (`no`), and confirms from the screen that the prompt
+closed. It refuses a `yes` while the cursor is off a plain "1. Yes", so it can't pick "always allow". Every refusal
+presses nothing. Only the Anderton that answers for the session can answer it: the one that started or adopted it,
+or the repository's Anderton for a session no Anderton answers for. Another Claude Code Anderton in the repository
+can still read it. A dialog taller than its screen has lost its top,
 and neither herdr nor tmux can bring it back, so for a Bash command the script reads
 the full text from the transcripts of the session and its sub-agents and workflow agents. It does so
 only if exactly one waiting Bash call ends with the lines still on screen, and no call of another
 kind is waiting, since a clipped dialog hides its title. It shows the reason a permission rule or hook
 gave, from the screen. A hook that rewrites a command above those lines
-wouldn't show. Any other dialog taller than its screen is refused. Only a session holding an Anderton
-role in the target's repository can inspect it. Codex Anderton can inspect its own Claude workers.
-The script only sees what the terminal draws. Use `claude attach` to handle an existing background
-session. Answer `AskUserQuestion` directly in its session.
+wouldn't show. Any other dialog taller than its screen is refused, and so is one a session raised through Claude
+Code's REPL tool, whose transcript holds the script rather than the command. That your word triggers an answer is an
+instruction to the Anderton, not something the script can prove, and a session running without permission checks
+can press keys by other means: this prevents mistakes and isn't a security boundary. It sees what the terminal
+draws, so what a terminal doesn't draw, such as a control character, it can't show you either. Background sessions
+have no tab (`claude attach`), and `AskUserQuestion` isn't covered. `test/live-prompt.test.sh` answers real
+prompts in a private tmux server, with sessions that load none of your settings, hooks or plugins.
 
 All six honour `CLAUDE_CONFIG_DIR` and need `jq`, `git` and a POSIX `ps`.
 

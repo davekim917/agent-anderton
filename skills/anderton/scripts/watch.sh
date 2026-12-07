@@ -599,7 +599,7 @@ message() {
   if [ -n "$new" ]; then
     echo "Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved."
     printf '%s\n' "$new" | cut -f1
-    echo "Run waiting.sh to see what each one is asking."
+    echo "Run waiting.sh to see what each one is asking. Read a Claude permission prompt with prompt.sh <name> and put it to the user, who answers it in your tab."
   fi
   if [ -n "$probe_news" ]; then
     echo "Anderton watch: your probe found something new. Nothing has been answered or approved."

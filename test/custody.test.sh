@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
-  for scenario in clear codex-route claude-route renamed-owner fallback-route prefix rename-steer rename-adopt upgrade; do
+  for scenario in clear codex-route claude-route renamed-owner fallback-route prefix rename-steer rename-adopt upgrade codex-answer; do
     "$BASH" "$0" "$scenario"
   done
   exit 0
@@ -225,6 +225,36 @@ case "$1" in
     wait "$watcher" || code=$?
     [ "$code" -eq 2 ]
     grep -q 'Directions still reach this worker.' "$work/stop"
+    ;;
+  codex-answer)
+    # A Codex Anderton answers its Claude worker's permission prompt in the worker's tmux pane.
+    codex_claim; write_worker; child; target=$pid
+    register "$target" original-id original "$dir"
+    jq -c '.status = "waiting" | .waitingFor = "permission prompt" | .statusUpdatedAt = 1' "$sessions/$target.json" > "$work/reg"
+    mv "$work/reg" "$sessions/$target.json"
+    : > "$projects/fixture/original-id.jsonl"
+    bind original-id "$target"
+    export FIXTURE_TARGET=$target FIXTURE_SCREEN="$work/screen" FIXTURE_KEYS="$work/keys"
+    printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$work/bin/herdr"
+    cat > "$work/bin/tmux" <<'TMUX'
+#!/usr/bin/env bash
+case $1 in
+  list-panes) echo "$FIXTURE_TARGET %5" ;;
+  capture-pane) cat "$FIXTURE_SCREEN" ;;
+  send-keys) echo "$3 $4" >> "$FIXTURE_KEYS"; : > "$FIXTURE_SCREEN" ;;
+  *) exit 1 ;;
+esac
+TMUX
+    chmod +x "$work/bin/herdr" "$work/bin/tmux"
+    rule="──────────────────────────────"
+    printf '%s\n Bash command\n pnpm test\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n%s\n' "$rule" "$rule" > "$FIXTURE_SCREEN"
+    out=$(env CODEX_THREAD_ID=fixture-codex TMUX=/tmp/fixture.sock,539,0 "$scripts/prompt.sh" original)
+    fp=$(printf '%s\n' "$out" | sed -n 's/^Fingerprint: //p')
+    [ -n "$fp" ] || { echo "A Codex Anderton got no fingerprint for its worker's prompt: $out"; exit 1; }
+    [ ! -e "$FIXTURE_KEYS" ] || { echo "Reading pressed a key"; exit 1; }
+    env CODEX_THREAD_ID=fixture-codex TMUX=/tmp/fixture.sock,539,0 "$scripts/prompt.sh" original yes "$fp" > "$work/answer"
+    [ "$(cat "$FIXTURE_KEYS")" = "%5 Enter" ] || { echo "yes did not press Enter in the worker's pane"; exit 1; }
+    grep -q 'Answered yes' "$work/answer"
     ;;
   *) exit 2 ;;
 esac
