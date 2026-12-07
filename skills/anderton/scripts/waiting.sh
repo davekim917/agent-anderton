@@ -37,7 +37,7 @@ records=$(project_holders "$root")
 
 # The role the caller holds, if any. Each Anderton answers only for the workers it started, and the repository's also
 # for a project's workers once that project's Anderton is gone. A session nobody started is a tab the user opened and
-# reads, so no Anderton answers for it.
+# reads, so it reports to no Anderton; only its permission prompt reaches the repository's, under --blocked.
 anderton_watch_reads=1
 mine=$(caller_claim "$root")
 answering_role() {
@@ -56,6 +56,13 @@ EOF
 }
 answers_for() { # answers_for <name> <cwd> [session id] [pid] [start]: true when the caller's role answers for that session
   [ -z "$mine" ] || [ "$(answering_role "$@")" = "$mine" ]
+}
+# With --blocked, the repository's Anderton also hears about a session in its repository that is blocked on a
+# permission prompt and that no Anderton answers for: prompt.sh lets it answer that one. Reads the entry in $src.
+unanswered_prompt() { # unanswered_prompt <name> <cwd> [session id] [pid] [start]
+  if [ -z "$blocked" ] || [ -z "$mine" ] || [ "$mine" != "$(holder_record "$root")" ]; then return 1; fi
+  if [ "$(project_root "$2")" != "$root" ] || [ -n "$(answering_role "$@")" ]; then return 1; fi
+  [ "$(jq -r '.waitingFor // empty' "$src" 2>/dev/null)" = "permission prompt" ]
 }
 
 # The handoff file of the role the caller holds, and nothing else.
@@ -189,7 +196,7 @@ EOF
   fi
   registered_alive "$pid" "$start" "$pstart" || continue
   judged="$judged $sid"
-  answers_for "$name" "$cwd" "$sid" "$pid" "$start" || continue
+  answers_for "$name" "$cwd" "$sid" "$pid" "$start" || unanswered_prompt "$name" "$cwd" "$sid" "$pid" "$start" || continue
 
   transcript=""
   for t in "$home"/projects/*/"$sid".jsonl; do

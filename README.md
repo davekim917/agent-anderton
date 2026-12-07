@@ -600,8 +600,9 @@ Changing the worker's Claude display name leaves that claim restriction in place
 wait on a person, leaving out every Anderton in the caller's repository, the repository's and each
 project's: each is a tab the user reads directly. Run by an Anderton, it lists only the sessions that
 role answers for: the workers it started or adopted, and, for the repository's, a project's workers
-once that project's Anderton is gone. A session nobody started is the user's own tab, which no
-Anderton hears about until the user asks one to adopt it. Verified Claude workers keep their recorded
+once that project's Anderton is gone. A session nobody started is the user's own tab, which reports to no
+Anderton until the user asks one to adopt it; only its permission prompts reach the repository's Anderton, through
+`--blocked` and so its watch, since `prompt.sh` lets that Anderton answer them. Verified Claude workers keep their recorded
 worker name for Anderton commands after a display rename. It lists a
 session when:
 

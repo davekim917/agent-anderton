@@ -2005,13 +2005,18 @@ check "and carries none of the session's text" eval '! contains "Ship it today?"
 check "it leaves the blocked session's registry entry as it was" [ "$snapshot" = "$(cat "$CLAUDE_CONFIG_DIR/sessions/$p_wa.json")" ]
 check "it removes its watch file when it exits" [ ! -e "$watcher_file" ]
 
-# A session no Anderton started is a tab the user opened and reads, so no Anderton hears about it.
+# A session no Anderton started is a tab the user opened and reads: it reports to no Anderton, and only the repository's
+# Anderton hears when it blocks on a permission prompt, which prompt.sh lets that Anderton answer.
 spawn; p_wt=$pid
 session "$p_wt" wt-1 "$watched" hand-tab "$(date +%s)000"
 transcript wt-1 "$recent" asking "A question in a tab the user opened."
 registry "$p_wt" waiting "permission prompt"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
-check "the repository's Anderton never lists a blocked session it did not start" eval '! contains "=== hand-tab"'
+check "the repository's Anderton lists a session it did not start only as one no Anderton answers for" \
+  eval 'contains "=== hand-tab  $watched  (waiting: permission prompt" && ! contains "=== hand-tab (worker)"'
+out=$(cd "$watched" && env CLAUDE_PID="$p_wb" "$scripts/waiting.sh" --blocked)
+check "and a project's Anderton does not hear of it" eval '! contains "=== hand-tab"'
+out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
 check "while still listing its own blocked worker" contains "=== other (worker)  $watched  (waiting: permission prompt"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh")
 check "nor one whose turn ended with a question" eval '! contains "A question in a tab the user opened."'
@@ -2048,7 +2053,7 @@ cp "$wt_reg" "$work/wt-reg.bak"
 jq -c '.sessionId = "wt-reuse" | .startedAt = (.startedAt + 5000)' "$work/wt-reg.bak" > "$wt_reg"
 transcript wt-reuse "$recent" asking "A later process given the same pid."
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
-check "a later process given the adopted session's pid is not adopted" eval '! contains "=== hand-tab"'
+check "a later process given the adopted session's pid is not adopted" eval '! contains "=== hand-tab (worker)"'
 out=$(cd "$watched" && env CLAUDE_PID="$p_wa" "$scripts/waiting.sh" --blocked)
 check "while it is still a live session" contains "=== hand-tab  $watched"
 mv "$work/wt-reg.bak" "$wt_reg"
@@ -2057,7 +2062,7 @@ spawn; p_im=$pid; session "$p_im" im-1 "$watched" hand-tab "$(date +%s)000"
 transcript im-1 "$recent" asking "A new session reusing the name."
 registry "$p_im" waiting "permission prompt"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
-check "a new session reusing an adopted session's name is not adopted with it" eval '! contains "=== hand-tab"'
+check "a new session reusing an adopted session's name is not adopted with it" eval '! contains "=== hand-tab (worker)"'
 out=$(cd "$watched" && env CLAUDE_PID="$p_wa" "$scripts/waiting.sh" --blocked)
 check "it is an ordinary session to a caller holding no role" contains "=== hand-tab  $watched"
 kill "$p_im" 2>/dev/null || true
@@ -2070,7 +2075,10 @@ set -e
 check "retire.sh releases an adopted session" eval '[ "$status" -eq 0 ] && contains "keeps running and no longer reports to holder"'
 check "removing only its record" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/hand-tab.json" ]
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
-check "after which no Anderton hears about it" eval '! contains "=== hand-tab"'
+check "after which it reports to no Anderton, and its permission prompt reaches only the repository's" \
+  eval '! contains "=== hand-tab (worker)" && contains "=== hand-tab  $watched  (waiting: permission prompt"'
+out=$(cd "$watched" && env CLAUDE_PID="$p_wb" "$scripts/waiting.sh" --blocked)
+check "  and not the Anderton that adopted it" eval '! contains "=== hand-tab"'
 registry "$p_wt" idle
 
 # A block already reported wakes no one: the watch keeps running, and a second copy leaves at once.
@@ -2723,7 +2731,7 @@ spawn; p_rn=$pid; session "$p_rn" rn-1 "$watched/wt-renamed/src" second-name "$(
 transcript rn-1 "$recent" asking "A question from a session in a worker's worktree."
 registry "$p_rn" waiting "permission prompt"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
-check "a session in a worker's worktree under another name is not that worker" eval '! contains "second-name"'
+check "a session in a worker's worktree under another name is not that worker" eval '! contains "second-name (worker)"'
 adopt "$p_wb" wb-1 second-name
 check "an Anderton can adopt it" [ "$status" -eq 0 ]
 out=$(cd "$watched" && env CLAUDE_PID="$p_wb" "$scripts/waiting.sh" --blocked)
@@ -3159,6 +3167,23 @@ as_scope() { # as_scope [args...]: runs prompt.sh as the project's Anderton; set
 prompt blocked-one
 fp=$(fingerprint_of)
 check "the repository's Anderton answers for a session no Anderton started or adopted" [ -n "$fp" ]
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/unadopted"
+echo '{"type":"user","message":{"content":"run the checks"}}' > "$CLAUDE_CONFIG_DIR/projects/unadopted/blocked-1.jsonl"
+blocked_list() { # blocked_list <pid> <session id> [args...]: waiting.sh as that session; sets $out
+  local p=$1 s=$2
+  shift 2
+  out=$(cd "$watched" && env CLAUDE_PID="$p" CLAUDE_CODE_SESSION_ID="$s" "$scripts/waiting.sh" "$@" 2>&1)
+}
+blocked_list "$p_wh" wh-1 --blocked
+check "  and its watch hears when that session blocks on a permission prompt" contains "=== blocked-one  $watched  (waiting: permission prompt"
+blocked_list "$p_wb" wb-1 --blocked
+check "  which a project's Anderton does not" eval '! contains "=== blocked-one "'
+blocked_list "$p_wh" wh-1
+check "  and its waiting list still leaves that session out" eval '! contains "=== blocked-one "'
+registry "$p_blocked" waiting "input needed"
+blocked_list "$p_wh" wh-1 --blocked
+check "  as its watch does when the session waits on anything but a permission prompt" eval '! contains "=== blocked-one "'
+registry "$p_blocked" waiting "permission prompt"
 as_scope blocked-one yes "$fp"
 check "  and a project's Anderton may not answer it" eval '[ "$status" -eq 3 ] && contains "does not answer for blocked-one" && [ -z "$(pressed)" ]'
 (cd "$watched" && env CLAUDE_PID="$p_wb" CLAUDE_CODE_SESSION_ID=wb-1 "$scripts/adopt.sh" blocked-one >/dev/null)
@@ -3170,6 +3195,11 @@ rm -f "$FAKE_LOG.keys"
 dialog "pnpm test --filter api"
 prompt blocked-one yes "$fp"
 check "  and the repository's Anderton no longer may" eval '[ "$status" -eq 3 ] && contains "does not answer for blocked-one" && [ -z "$(pressed)" ]'
+blocked_list "$p_wh" wh-1 --blocked
+check "  nor does its watch hear of it" eval '! contains "=== blocked-one "'
+blocked_list "$p_wb" wb-1 --blocked
+check "  while the adopting Anderton's watch does" contains "=== blocked-one"
+rm -rf "$CLAUDE_CONFIG_DIR/projects/unadopted"
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/blocked-one.json"
 registry "$p_wb" waiting "permission prompt"
 echo '{"result":{"agents":[{"pane_id":"w9:p7","agent_session":{"value":"blocked-1"}},{"pane_id":"w9:p8","agent_session":{"value":"wb-1"}}]}}' > "$FAKE_LOG.herdr-agents"
