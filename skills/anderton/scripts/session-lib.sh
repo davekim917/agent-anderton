@@ -718,6 +718,66 @@ holds_process() {
   [ -n "$p" ] && [ "$p" = "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ] && [ -n "$(proc_age "$p")" ]
 }
 
+# The claim of the Anderton that started or adopted worker record $1 in repository $2 while that Anderton's process is
+# still alive, though its claim reads as gone (/restart): it still holds the worker until its Stop hook rebinds it.
+spawner_holding() {
+  local worker=$1 root=$2 main r scope c
+  main=$(holder_record "$root")
+  if jq -e 'has("spawnerScope")' "$worker" >/dev/null 2>&1; then
+    scope=$(jq -r '.spawnerScope // empty' "$worker")
+    [ -n "$scope" ] || return 0
+    r=$(holder_record "$root" "$scope")
+  else
+    r=""
+    while IFS= read -r c; do
+      [ -n "$c" ] && [ "$c" != "$main" ] || continue
+      if [ "$(jq -r '.sessionId // empty' "$c" 2>/dev/null)" = "$(jq -r '.spawnerSession // empty' "$worker")" ] ||
+        [ "$(claim_name "$c")" = "$(jq -r '.spawner // empty' "$worker")" ]; then r=$c; fi
+    done <<EOF
+$(project_holders "$root")
+EOF
+  fi
+  if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] && [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ]; then
+    printf '%s\n' "$r"
+  fi
+}
+
+# The claim that answers the permission requests of the Claude Code session whose registry entry is $1: the Anderton that
+# started or adopted it, the repository's Anderton for a session no Anderton answers for, or nothing, for an Anderton's
+# own session or when no live Anderton answers. The relay hook and prompt.sh both decide by it.
+request_owner() {
+  local reg=$1 name cwd sid pid start root records r worker named owner main held
+  name=$(jq -r '.name // empty' "$reg" 2>/dev/null) && cwd=$(jq -r '.cwd // empty' "$reg" 2>/dev/null) &&
+    sid=$(jq -r '.sessionId // empty' "$reg" 2>/dev/null) && pid=$(jq -r '.pid // empty' "$reg" 2>/dev/null) &&
+    start=$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null) || return 0
+  [ -n "$cwd" ] && [ -n "$pid" ] || return 0
+  root=$(project_root "$cwd")
+  records=$(project_holders "$root")
+  [ -n "$records" ] || return 0
+  while IFS= read -r r; do
+    if [ -n "$r" ] && { is_holder "$reg" "$r" || holds_process "$reg" "$r"; }; then return 0; fi
+  done <<EOF
+$records
+EOF
+  main=$(holder_record "$root")
+  worker=$(worker_record "$name" "$cwd" "$sid" "$pid" "$start")
+  named="$holders/workers/$name.json"
+  case $name in '' | -* | *[!a-z0-9-]*) ;; *)
+    if [ -z "$worker" ] && [ -f "$named" ] && [ "$(live_claude_worker "$named")" = "$reg" ]; then worker=$named; fi ;;
+  esac
+  if [ -n "$worker" ]; then
+    jq -e --arg root "$root" '.root == $root' "$worker" >/dev/null 2>&1 || return 0
+    owner=$(answering_claim "$worker" "$root")
+    if [ "$owner" = "$main" ]; then
+      held=$(spawner_holding "$worker" "$root")
+      if [ -n "$held" ]; then printf '%s\n' "$held"; return 0; fi
+    fi
+  else
+    owner=$main
+  fi
+  if [ -n "$owner" ] && [ "$(claim_state "$owner")" != gone ]; then printf '%s\n' "$owner"; fi
+}
+
 has_ancestor() {
   local p=$1
   while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do

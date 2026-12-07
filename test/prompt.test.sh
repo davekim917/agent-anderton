@@ -79,8 +79,9 @@ run_in() { # run_in <host> <command...>: runs it as the host's child; sets $out 
 }
 ask() { # ask <host> <label> <tool input JSON> [agent id]: the session's PermissionRequest hook gets a request, in the background
   local payload
-  payload=$(jq -nc --arg sid "$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/sessions/$(pid_of "$1").json")" --argjson input "$3" --arg agent "${4:-}" '
-    {session_id: $sid, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: $input,
+  printf '%s' "$3" > "$work/input.$2"
+  payload=$(jq -nc --arg sid "$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/sessions/$(pid_of "$1").json")" --slurpfile input "$work/input.$2" --arg agent "${4:-}" '
+    {session_id: $sid, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: $input[0],
      permission_suggestions: [{type: "addRules", destination: "localSettings"}]}
     + (if $agent != "" then {agent_id: $agent, agent_type: "general-purpose"} else {} end)')
   printf '%s' "$payload" > "$work/payload.$2"
@@ -175,10 +176,10 @@ check "an identical later request reads a new fingerprint" eval '[ -n "$req_agai
 prompt_as lead lead-worker yes "$fp_short"
 check "  and the old one answers nothing" eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.again.rc" ]'
 id_again=$(jq -r .id "$req_again")
-printf 'allow %s\n' "$fp_short" > "$requests/$id_again.decision"
+printf 'allow %s 0a0a\n' "$fp_short" > "$requests/$id_again.decision"
 sleep 2
-check "a decision whose fingerprint isn't its request's is refused by the hook itself" eval '[ ! -s "$work/hook.again.rc" ] && grep -q refused "$requests/$id_again.taken"'
-rm -f "$requests/$id_again.taken"
+check "a decision whose fingerprint isn't its request's is refused by the hook itself" eval '[ ! -s "$work/hook.again.rc" ] && [ "$(cat "$requests/$id_again.receipt.0a0a")" = refused ]'
+rm -f "$requests/$id_again.receipt.0a0a"
 prompt_as lead lead-worker yes "$(sha "$req_again")"
 check "  and the right one still answers it" eval '[ "$status" -eq 0 ] && hook_done again && allowed again'
 
@@ -203,17 +204,34 @@ check "  and an answer after that answers nothing" eval '[ "$status" -eq 3 ]'
 blocked lead-worker
 ask lead-worker next '{"command":"touch the-next-one"}'
 req_next=$(request_for "touch the-next-one")
-printf 'allow %s\n' "$fp_tab" > "$requests/$id_tab.decision"
+printf 'allow %s 0b0b\n' "$fp_tab" > "$requests/$id_tab.decision"
 sleep 2
 check "  nor does a late decision ever reach a later request" eval '[ ! -s "$work/hook.next.rc" ] && [ -f "$req_next" ]'
 rm -f "$requests/$id_tab.decision"
-# A decision taken after the tab answered is late: it is reported, not applied.
+# A decision the hook takes after the tab answered is late: it is reported, not applied.
 id_next=$(jq -r .id "$req_next")
 sleep 1.5
+printf 'allow %s 0c0c\n' "$(sha "$req_next")" > "$requests/$id_next.decision"
 blocked lead-worker idle
-printf 'allow %s\n' "$(sha "$req_next")" > "$requests/$id_next.decision"
-check "  and a request whose prompt was answered in its tab is never allowed" no_decision next
+check "  and a decision the hook takes once the tab has answered is reported late, never applied" \
+  eval 'no_decision next && [ "$(cat "$requests/$id_next.receipt.0c0c" 2>/dev/null)" = late ]'
+rm -f "$requests/$id_next.receipt.0c0c"
 blocked lead-worker
+
+# Two answers at once: exactly one reaches the hook, and the one that reports success is the one it applied.
+ask lead-worker race '{"command":"touch raced"}'
+req_race=$(request_for "touch raced")
+fp_race=$(sha "$req_race")
+for a in yes no; do
+  send lead "(env CLAUDE_PID=$pid_lead CLAUDE_CODE_SESSION_ID=lead-1 $(printf '%q' "$scripts/prompt.sh") lead-worker $a $fp_race > $(printf '%q' "$work/race.$a.out") 2>&1; echo \$? > $(printf '%q' "$work/race.$a.rc")) &"
+done
+for _ in $(seq 1 200); do [ -s "$work/race.yes.rc" ] && [ -s "$work/race.no.rc" ] && break; sleep 0.1; done
+hook_done race || true
+won=""
+if [ "$(cat "$work/race.yes.rc")" = 0 ]; then won=yes; fi
+if [ "$(cat "$work/race.no.rc")" = 0 ]; then won="$won${won:+,}no"; fi
+check "two answers at once: exactly one succeeds" eval '[ "$won" = yes ] || [ "$won" = no ]'
+check "  and it is the one the hook applied" eval '{ [ "$won" = yes ] && allowed race; } || { [ "$won" = no ] && denied race; }'
 
 # Waiting runs out: no decision, so the session's own prompt stands.
 relay_wait=2 ask lead-worker wait '{"command":"touch nobody-answers"}'
@@ -239,6 +257,13 @@ jq -c '.startedAt += 7000' "$work/side.bak" > "$side_reg"
 prompt_as lead side-worker yes "$fp_sw"
 check "while its Anderton restarts in place, the repository's Anderton still may not answer its worker" \
   eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.sw.rc" ]'
+sw_record="$CLAUDE_CONFIG_DIR/anderton/workers/side-worker.json"
+cp "$sw_record" "$work/sw.bak"
+jq -c 'del(.spawnerScope)' "$work/sw.bak" > "$sw_record"
+prompt_as lead side-worker yes "$fp_sw"
+check "  nor when the worker's record names its Anderton the older way, by name and session" \
+  eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.sw.rc" ]'
+cp "$work/sw.bak" "$sw_record"
 blocked side
 ask side sideown '{"command":"touch the-anderton-itself"}'
 sleep 1
@@ -281,6 +306,8 @@ ask far far '{"command":"touch far-work"}'
 req_far=$(request_for "touch far-work")
 prompt_as lead far yes "$(sha "$req_far")"
 check "a session in another repository is never this Anderton's to answer" eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.far.rc" ]'
+run_in lead env GIT_DIR="$repo/.git" "$scripts/prompt.sh" far yes "$(sha "$req_far")"
+check "  even with GIT_DIR naming this repository" eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.far.rc" ]'
 prompt_as far-lead far no "$(sha "$req_far")"
 hook_done far || true
 
@@ -289,7 +316,47 @@ solo="$work/solo"
 git init -q "$solo"
 host solo "$solo" solo-1
 ask solo solo '{"command":"touch solo"}'
-check "a session no Anderton answers for gets no decision, at once" eval 'hook_done solo && [ -z "$(hook_says solo)" ] && [ "$(cat "$work/hook.solo.rc")" = 0 ]'
+check "a session no Anderton answers for gets no decision, at once, and hands nothing over" \
+  eval 'ends_soon solo && [ "$(cat "$work/hook.solo.rc")" = 0 ] && ! request_for "touch solo" >/dev/null 2>&1'
+# A repository with only a project's Anderton: a session nobody started has no one to answer it.
+proj="$work/proj"
+git init -q "$proj"
+host proj-lead "$proj" proj-lead-1
+run_in proj-lead env CLAUDE_PID="$last_pid" CLAUDE_CODE_SESSION_ID=proj-lead-1 "$scripts/claim.sh" --project only
+host proj-tab "$proj" proj-tab-1
+ask proj-tab projtab '{"command":"touch nobody-owns-this"}'
+check "a session nobody started, where the repository has no Anderton, hands nothing over" \
+  eval 'ends_soon projtab && ! request_for "touch nobody-owns-this" >/dev/null 2>&1'
+
+# A tool input larger than any one argument may be still reaches the Anderton whole.
+big=$(head -c 200000 /dev/zero | tr '\0' x)
+printf '{"file_path":"big.txt","command":"write big.txt","content":"%s"}' "$big" > "$work/big.json"
+ask lead-worker big "$(cat "$work/big.json")"
+req_big=$(request_for "write big.txt")
+check "a 200 KB tool input is recorded whole" eval '[ -n "$req_big" ] && [ "$(jq -r ".toolInput.content | length" "$req_big")" = 200000 ]'
+prompt_as lead lead-worker no "$(sha "$req_big")"
+check "  and answered" eval '[ "$status" -eq 0 ] && hook_done big && denied big'
+
+# What a hook that ended without cleaning up left behind goes the next time requests are read.
+jq -nc '{id: "deadbeef", sessionId: "gone-1", pid: 1, root: "/nowhere", hookPid: 1, hookStart: "0", createdAt: "2000-01-01T00:00:00Z"}' > "$requests/deadbeef.json"
+echo applied > "$requests/feedface.receipt.0d0d"
+touch -t 200001010000 "$requests/feedface.receipt.0d0d"
+prompt_as lead lead-worker
+check "a request whose hook is gone, and an old receipt with no request, are removed" \
+  eval '[ ! -e "$requests/deadbeef.json" ] && [ ! -e "$requests/feedface.receipt.0d0d" ]'
+
+# A sub-agent's request can wait while its session reads busy: the watch hears of it all the same.
+lw_reg="$CLAUDE_CONFIG_DIR/sessions/$(pid_of lead-worker).json"
+jq -c '.status = "busy" | .waitingFor = null' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
+ask lead-worker busysub '{"command":"touch busy-sub"}' agent-b2
+req_busysub=$(request_for "touch busy-sub")
+out=$(cd "$repo" && env CLAUDE_PID="$pid_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/waiting.sh" --blocked 2>&1 || true)
+check "the watch hears of a sub-agent's request while its session reads busy" \
+  contains "=== lead-worker  $repo  (permission request $(jq -r '.id[0:8]' "$req_busysub") from its sub-agent general-purpose"
+out=$(cd "$repo" && env CLAUDE_PID="$pid_side" CLAUDE_CODE_SESSION_ID=side-1 "$scripts/waiting.sh" --blocked 2>&1 || true)
+check "  and only the Anderton that answers for it does" eval '! contains "permission request"'
+prompt_as lead lead-worker no "$(sha "$req_busysub")"
+hook_done busysub || true
 
 # A Codex Anderton answers its Claude worker; its identity is its claim's thread.
 codex_root="$work/codex-repo"

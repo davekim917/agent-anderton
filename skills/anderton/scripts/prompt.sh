@@ -9,9 +9,12 @@
 # usage: prompt.sh <name>                         prints each pending request, with its fingerprint when this Anderton
 #                                                 may answer it
 #        prompt.sh <name> yes|no <fingerprint>    answers that exact request: yes allows this one call, no refuses it
-# Exit 0: done. 2: bad usage. 3: refused, or nothing was answered.
+# Exit 0: the request's hook took the answer and handed it to the session. 2: bad usage. 3: refused, or nothing was
+# answered. 4: the hook took the answer and did not say what became of it.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
+# A repository named by an inherited variable would decide whose session this is.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
@@ -64,52 +67,27 @@ caller_identity() {
   fi
 }
 
-# True when the caller's role answers for the session: one it started or adopted, as waiting.sh decides, or, for the
-# repository's Anderton, one no Anderton answers for. Never an Anderton's own session, and never a worker whose
-# Anderton's process is still alive while its claim reads as gone, as after /restart: that one stays its Anderton's.
-answers_for_session() {
-  local mine main worker="" named r scope owner
-  mine=$(caller_claim "$root")
-  [ -n "$mine" ] || return 1
-  main=$(holder_record "$root")
-  while IFS= read -r r; do
-    if [ -n "$r" ] && { is_holder "$reg" "$r" || holds_process "$reg" "$r"; }; then return 1; fi
-  done <<EOF
-$(project_holders "$root")
-EOF
-  worker=$(worker_record "$name" "$cwd" "$sid" "$spid" "$started")
-  named="$holders/workers/$name.json"
-  case $name in -* | *[!a-z0-9-]*) ;; *)
-    if [ -z "$worker" ] && [ -f "$named" ] && [ "$(live_claude_worker "$named")" = "$reg" ]; then worker=$named; fi ;;
-  esac
-  if [ -z "$worker" ]; then
-    [ "$mine" = "$main" ]
-    return
-  fi
-  owner=$(answering_claim "$worker" "$root")
-  if [ "$owner" = "$main" ] && [ "$mine" = "$main" ]; then
-    scope=$(jq -r '.spawnerScope // empty' "$worker" 2>/dev/null)
-    if [ -n "$scope" ]; then
-      r=$(holder_record "$root" "$scope")
-      if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] && [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ]; then
-        return 1
-      fi
-    fi
-  fi
-  worker_belongs "$worker" "$root" "$mine"
+# Drops what a hook that ended without cleaning up left behind: a request whose hook is gone, wherever it came from, and
+# any decision, receipt or withdrawn answer with no request, ten minutes after it was written.
+reap_requests() {
+  local f
+  for f in "$holders"/requests/*.json; do
+    [ -f "$f" ] || continue
+    process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" ||
+      rm -f "$f"
+  done
+  find "$holders/requests" -type f ! -name '*.json' -mmin +10 2>/dev/null | while IFS= read -r f; do
+    [ -f "$holders/requests/$(basename "$f" | cut -d. -f1).json" ] || rm -f "$f"
+  done
 }
 
-# The requests the session's hook is waiting on, one file path a line, oldest first. A request whose hook is gone is
-# stale and dropped.
+# The requests the session's hook is waiting on, in this repository, one file path a line, oldest first.
 pending_requests() {
   local f
   for f in "$holders"/requests/*.json; do
     [ -f "$f" ] || continue
-    jq -e --arg sid "$sid" --argjson pid "$spid" '.sessionId == $sid and .pid == $pid' "$f" >/dev/null 2>&1 || continue
-    if ! process_start_matches "$(jq -r '.hookPid' "$f")" "$(jq -r '.hookStart // empty' "$f")"; then
-      rm -f "$f"
-      continue
-    fi
+    jq -e --arg sid "$sid" --argjson pid "$spid" --arg root "$root" '.sessionId == $sid and .pid == $pid and .root == $root' \
+      "$f" >/dev/null 2>&1 || continue
     printf '%s %s\n' "$(jq -r '.createdAt // ""' "$f")" "$f"
   done | sort | cut -d' ' -f2-
 }
@@ -124,12 +102,14 @@ if [ -n "${CLAUDE_PID:-}" ] && { [ "$CLAUDE_PID" = "$spid" ] || has_ancestor "$$
   refuse "prompt.sh runs inside $name itself, and a session never answers its own request."
 fi
 owner=""
-if answers_for_session; then owner=1; fi
+mine=$(caller_claim "$root")
+if [ -n "$mine" ] && [ "$(request_owner "$reg")" = "$mine" ]; then owner=1; fi
 # A Claude Code Anderton may read any session in its project; answering, and reading from any other runtime, needs one
 # it answers for.
 if [ -z "$owner" ] && { [ -n "$answer" ] || [ "$(invoking_provider)" != claude ]; }; then
   refuse "This Anderton does not answer for $name: only the Anderton that started or adopted it, or the repository's Anderton when none did, may answer its requests."
 fi
+reap_requests
 requests=$(pending_requests)
 if [ -z "$requests" ]; then
   if [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null)" = "waiting permission prompt" ]; then
@@ -166,33 +146,40 @@ EOF
 id=$(jq -r '.id' "$request")
 dir="$holders/requests"
 case $answer in yes) decision=allow ;; *) decision=deny ;; esac
-printf '%s %s\n' "$decision" "$expected" > "$dir/$id.offer"
-# A link fails when a decision is already there, so only one answer can ever be handed to this request.
-if ! ln "$dir/$id.offer" "$dir/$id.decision" 2>/dev/null; then
-  rm -f "$dir/$id.offer"
+nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+offer="$dir/$id.offer.$nonce"
+receipt="$dir/$id.receipt.$nonce"
+printf '%s %s %s\n' "$decision" "$expected" "$nonce" > "$offer"
+# A link fails when a decision is already there, so only one answer at a time can be handed to this request, and the
+# receipt names the nonce of the one the hook took.
+if ! ln "$offer" "$dir/$id.decision" 2>/dev/null; then
+  rm -f "$offer"
   refuse "Another answer to this request is already on its way."
 fi
-rm -f "$dir/$id.offer"
+rm -f "$offer"
+verdict=""
 for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
-  if [ -f "$dir/$id.taken" ]; then
-    # The hook writes its verdict after the decision it took; wait for it.
-    for _ in 1 2 3 4 5; do
-      verdict=$(sed -n 2p "$dir/$id.taken" 2>/dev/null)
-      [ -z "$verdict" ] || break
-      sleep 1
-    done
-    rm -f "$dir/$id.taken"
-    case $verdict in
-      applied) echo "Answered $answer: $name's request has its decision."; exit 0 ;;
-      late) refuse "$name's prompt was answered in its tab first." ;;
-      *) refuse "$name's hook did not take the answer." ;;
-    esac
-  fi
+  if [ -f "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
   sleep 1
 done
-# Withdrawn by the same atomic rename the hook takes it by: exactly one of the two gets it.
-if mv "$dir/$id.decision" "$dir/$id.withdrawn" 2>/dev/null; then
-  rm -f "$dir/$id.withdrawn"
-  refuse "$name's hook did not take the answer in time, and it was withdrawn: open its tab."
+if [ -z "$verdict" ]; then
+  # Withdrawn by the same atomic rename the hook takes it by: exactly one of the two gets it.
+  if mv "$dir/$id.decision" "$dir/$id.withdrawn.$nonce" 2>/dev/null; then
+    rm -f "$dir/$id.withdrawn.$nonce"
+    refuse "$name's hook did not take the answer in time, and it was withdrawn: open its tab."
+  fi
+  for _ in 1 2 3 4 5; do
+    if [ -f "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
+    sleep 1
+  done
 fi
-refuse "$name's request ended before its hook confirmed the answer: open its tab."
+rm -f "$receipt"
+case $verdict in
+  applied) echo "Answered $answer: $name's hook handed the decision to that request." ;;
+  late) refuse "$name's prompt was answered in its tab first." ;;
+  refused) refuse "$name's hook refused the answer." ;;
+  *)
+    echo "prompt.sh: $name's hook took the answer and did not say what became of it: open its tab." >&2
+    exit 4
+    ;;
+esac
