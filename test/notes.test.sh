@@ -136,6 +136,11 @@ watch_for() { # watch_for <session id> <dir> <seconds> [env...]: runs the watch 
 }
 woke_for() { [ "$status" -eq 2 ] && contains "=== You Should Know note $1"; } # woke_for <note id>: the last watch woke its holder for it
 logged() { jq -c "select(.type == \"$1\")" "$notes/events.jsonl" 2>/dev/null | grep -c . || true; } # logged <type>: events of that type
+delivered_to() { # delivered_to <session id>: note-delivered events recorded for the role that session holds
+  local f
+  f=$(grep -lF "\"$1\"" "$CLAUDE_CONFIG_DIR/anderton/"*.json 2>/dev/null | head -n 1)
+  jq -c --arg r "$(basename "$f" .json)" 'select(.type == "note-delivered" and .role == $r)' "$notes/events.jsonl" 2>/dev/null | grep -c . || true
+}
 
 # Two repositories, each with a repository Anderton; in alpha, project lead's Anderton and its worker, and a tab no one
 # started.
@@ -385,7 +390,7 @@ check "b5: and one of them takes it over and is woken" woke_for "$delta_note"
 received "$(fallback_sid)" "$delta_note"
 sleep 1.2
 watch_for "$(fallback_sid)" "$(fallback_dir)" 5 ANDERTON_NOTE_RETRY=1
-check "  once" eval '! woke_for "$delta_note"'
+check "  once: its transcript shows the wake, which is recorded delivered" eval '! woke_for "$delta_note" && [ "$(delivered_to "$(fallback_sid)")" -ge 1 ]'
 waiting_as "$(fallback_pid)" "$(fallback_dir)"
 check "  and lists it as its own" contains "for the repository's Anderton ($first-holder)"
 fresh
@@ -427,6 +432,8 @@ jq -nc '{seen: ["A note after many."], known: []}' > "$ysk"
 waiting_as "$p_ha" "$alpha"
 check "b7: a new note is taken in and listed after 350 open notes of 450 characters" contains "- A note after many."
 check "  with the first of them still listed" contains "- Note 0 of batch 1, "
+watch_for "$(fallback_sid)" "$(fallback_dir)" 10 ANDERTON_NOTE_GRACE=0
+check "  and a watch is woken for ten of them at a time" eval 'woke_for "" && [ "$(grep -c "^=== You Should Know note " "$work/watch.out")" -eq 10 ]'
 
 # --- The log as two writers can leave it, read the same way by every reader ---
 fixture() { # fixture <event JSON lines...>: a notes log of just these events, with no liveness read
@@ -460,9 +467,13 @@ check "  and one's note-departed read before it returned ends nothing" [ "$(fold
 fixture "$seen" '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:01Z","t":"x","prev":null}' \
   '{"type":"note-attributed","id":"s1","at":"2026-01-01T00:00:02Z","o":"n2","s":"src","rk":"rk1","ans":"lead","role":null}'
 check "a source two scans recorded under the second's id belongs to the note" [ "$(fold_fixture '.o.n1.src.ans' 2>/dev/null)" = lead ]
-fixture "$seen" '{"type":"note-seen","id":"bad"}' '{"type":"note-woken","id":"w9","o":"n1"}' '{"type":"note-disposition","id":"p9"}' \
-  "$(woken 1 ra)"
-check "events missing their fields are skipped, not fatal" [ "$(fold_fixture '.o.n1.owner' 2>/dev/null)" = ra ]
+fixture "$seen" '{"type":"note-seen","t":"y","at":"2026-01-01T00:00:01Z"}' '{"type":"note-departed","id":"z","at":"2026-01-01T00:00:02Z","t":"x","o":5}' \
+  '{"type":"note-seen","id":"bad"}' '{"type":"note-woken","id":"w9","o":"n1"}' '{"type":"note-disposition","id":"p9"}' "$(woken 1 ra)"
+check "events missing their fields are skipped, not fatal" eval '[ "$(fold_fixture '"'"'"\(.o.n1.owner) \(.o.n1.in) \(.o | length)"'"'"' 2>/dev/null)" = "ra true 1" ]'
+fixture "$seen" "$handled" "$gone" '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:04Z","t":"x","prev":"n1"}' \
+  '{"type":"note-seen","id":"n3","at":"2026-01-01T00:00:05Z","t":"x","prev":null}' \
+  '{"type":"note-attributed","id":"s3","at":"2026-01-01T00:00:06Z","o":"n3","s":"old","rk":"rk1","ans":null,"role":null}'
+check "a delayed scan's note-seen and source land on no later note" [ "$(fold_fixture '.o.n2.src' 2>/dev/null)" = null ]
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"

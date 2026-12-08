@@ -245,14 +245,16 @@ def transcript_contains_notice(worker, marker):
 
 
 def wakes_received(worker, lines):
-    """Those of the lines that reached the session, each a whole line of a Stop hook's output Claude Code queued for it,
-    the way asyncRewake delivers the watch's wake. A message another session sent is no receipt, whatever it quotes."""
+    """Those of the lines that reached the session, each a whole line of the watch's note wake, a Stop hook's output
+    Claude Code queued for it the way asyncRewake delivers it. A message another session sent is no receipt, whatever it
+    quotes."""
     wanted, found = set(lines), set()
     for event in transcript_events(worker):
         if event.get("type") != "queue-operation" or event.get("operation") != "enqueue":
             continue
         content = str(event.get("content", ""))
-        if "Stop hook" not in content or "<cross-session-message" in content:
+        if ("Stop hook" not in content or "Anderton watch: a new You Should Know note is yours to triage." not in content
+                or "<cross-session-message" in content):
             continue
         found.update(wanted.intersection(content.splitlines()))
         if found == wanted:

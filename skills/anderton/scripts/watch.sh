@@ -842,7 +842,7 @@ $(probe_last "$holders/$key.subagent-probe") subagents"
   while read -r _ source; do sources+=("$source"); done <<EOF
 $(printf '%s\n' "$order" | sort -s -n -k1,1)
 EOF
-  [ -z "$new$notes_new$peer" ] || sources=()
+  [ -z "$new$peer" ] || sources=()
   for source in ${sources[@]+"${sources[@]}"}; do
     if [ "$source" = subagents ]; then
       probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
@@ -875,6 +875,12 @@ EOF
       probe_run=""
     fi
   done
+  # A note another role took over since, or one closed since, is not told: a probe can have run for minutes.
+  if [ "$runtime" = claude ] && [ -n "$notes_new" ]; then
+    # shellcheck disable=SC2046 # one note id per word
+    if still_holds_role; then notes_new=$(notes_owned "$record" $(printf '%s\n' "$notes_new" | sed -n 's/^=== You Should Know note //p') |
+      sed 's/^/=== You Should Know note /'); else notes_new=""; fi
+  fi
   if [ -n "$new$notes_new$peer$probe_news$probe_alert" ]; then
     if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
       # Staged once, then committed under the repository lock for the claim this watch serves once it has the notice;
@@ -884,13 +890,6 @@ EOF
         deliver_pending
       fi
     else
-      # A note another role took over since, or one closed since, is not told.
-      if [ -n "$notes_new" ]; then
-        # shellcheck disable=SC2046 # one note id per word
-        if still_holds_role; then notes_new=$(notes_owned "$record" $(printf '%s\n' "$notes_new" | sed -n 's/^=== You Should Know note //p') |
-          sed 's/^/=== You Should Know note /'); else notes_new=""; fi
-        [ -n "$new$notes_new$peer$probe_news$probe_alert" ] || { sleep "$tick"; continue; }
-      fi
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
       if [ -n "$peer" ]; then
         still_holds_role || exit 0

@@ -769,7 +769,7 @@ sub-agents included, it exits 2 and Claude Code's `asyncRewake` wakes the holder
 name, even when the holder is idle. The next `Stop` starts it again. The alert carries none of the
 blocked session's text. A new You Should Know note that goes to the holder wakes it the same way, with the note's id. A
 wake counts as delivered once the holder's transcript shows it (for Codex and agy, once the notice is handed over);
-until then it is sent again a minute later, three times at most.
+until then it is sent again a minute later, and after three tries once an hour.
 The hook can't answer a prompt: a background hook can't return a decision.
 While a woken holder is mid-turn no watch runs, so a block in that turn is reported when the turn ends.
 A Claude holder's watch also reads its own sub-agents' transcripts, beside the holder's, once a minute: a sub-agent

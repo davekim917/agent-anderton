@@ -1399,23 +1399,30 @@ notes_attempts=3
 
 # shellcheck disable=SC2016 # jq expands these variables
 notes_fold='def note_event:
-  if .type == "note-seen" or .type == "note-departed" then (.t | type) == "string"
-  elif .type == "note-woken" or .type == "note-delivered" then (.o | type) == "string" and (.role | type) == "string"
-  elif .type == "note-attributed" then (.o | type) == "string" and (.s | type) == "string"
-  elif .type == "note-dismissed" or .type == "note-disposition" then (.o | type) == "string"
+  def text($k): (.[$k] | type) == "string";
+  def text_or_null($k): (.[$k] | type) == "string" or .[$k] == null;
+  text("id") and text("at") and (.at | fromdateiso8601? != null) and
+  if .type == "note-seen" then text("t") and text_or_null("prev")
+  elif .type == "note-departed" then text("t") and text_or_null("o")
+  elif .type == "note-woken" then text("o") and text("role") and text_or_null("over")
+  elif .type == "note-delivered" then text("o") and text("role")
+  elif .type == "note-attributed" then text("o") and text("s") and text_or_null("rk") and text_or_null("ans") and text_or_null("role")
+  elif .type == "note-dismissed" or .type == "note-disposition" then text("o")
   else false end;
 # p: the texts in the store'"'"'s seen list; c: each text'"'"'s current note; l: each text'"'"'s last note, ended or not; a: the id
-# of a note-seen that found its text current, for the note it names; o: the current notes. A scan records what it
-# read: a note-seen names the text'"'"'s last note then (prev), a note-departed its current one (o). One read from a log
-# that has moved on since changes nothing, so two scans at once, or one delayed, never start or end a note twice.
+# of a note-seen that found its text current, read from the same log as the note-seen that started it, for that note;
+# o: the current notes. A scan records what it read: a note-seen names the text'"'"'s last note then (prev), a note-departed
+# its current one (o). One read from a log that has moved on since changes nothing, so two scans at once, or one
+# delayed, never start or end a note twice, and a delayed one'"'"'s source never lands on a later note.
 def notes_fold: reduce (events | select(note_event)) as $e ({p: {}, c: {}, l: {}, a: {}, o: {}};
   (if $e.o == null then null else .a[$e.o] // $e.o end) as $o
   | if $e.type == "note-seen" then
-    if .c[$e.t] != null then .p[$e.t] = true | .o[.c[$e.t]].in = true | .a[$e.id] = .c[$e.t]
+    if .c[$e.t] != null then
+      if ($e.prev // null) == .o[.c[$e.t]].prev then .p[$e.t] = true | .o[.c[$e.t]].in = true | .a[$e.id] = .c[$e.t] else . end
     elif ($e.prev // null) != (.l[$e.t] // null) then .
     else
       .p[$e.t] = true | .c[$e.t] = $e.id | .l[$e.t] = $e.id
-      | .o[$e.id] = {id: $e.id, t: $e.t, at: $e.at, in: true, tries: 0, attempts: 0, delivered: {}, src: null, owner: null,
+      | .o[$e.id] = {id: $e.id, t: $e.t, at: $e.at, prev: ($e.prev // null), in: true, tries: 0, attempts: 0, delivered: {}, src: null, owner: null,
           closed: (if $e.dismissed == true then {kind: "dismissed", at: $e.at} else null end)}
     end
   elif $e.type == "note-departed" then
@@ -1561,14 +1568,51 @@ role_label() { # role_label <claim file>
   if [ -n "$name" ]; then printf ' (%s)' "$name"; fi
 }
 
+# notes_timed <output file> <command...>: starts the command in the background, in a process group of its own, its output
+# in the file; notes_timed_wait gives every one started 10 seconds in all and then stops each still running, with
+# whatever it waits on. Liveness and a session's Anderton can wait on a Codex daemon or herdr that never answers. Each is
+# listed in $notes_dir/timed, so a refresh stopped before it could stop them has the next stop them.
+notes_timed_pids=""
+notes_timed() {
+  local out=$1 p
+  shift
+  set -m
+  ("$@" > "$out" 2>/dev/null) </dev/null &
+  p=$!
+  set +m
+  notes_timed_pids="$notes_timed_pids $p"
+  printf '%s %s %s\n' "$p" "$(date +%s)" "$(proc_start "$p")" >> "$notes_dir/timed" 2>/dev/null || true
+}
+notes_timed_wait() {
+  local n=0 p running=1
+  while [ -n "$running" ] && [ "$n" -lt 100 ]; do
+    running=""
+    for p in $notes_timed_pids; do if kill -0 "$p" 2>/dev/null; then running=1; fi; done
+    if [ -n "$running" ]; then sleep 0.1; n=$((n + 1)); fi
+  done
+  for p in $notes_timed_pids; do kill -TERM -- "-$p" 2>/dev/null || true; done
+  notes_timed_pids=""
+}
+notes_timed_sweep() { # stops what an earlier refresh left running past its time
+  local pid at start
+  [ -f "$notes_dir/timed" ] || return 0
+  while read -r pid at start; do
+    case $at in '' | *[!0-9]*) continue ;; esac
+    if [ "$(($(date +%s) - at))" -gt 20 ] && process_start_matches "$pid" "$start"; then kill -TERM -- "-$pid" 2>/dev/null || true; fi
+  done < "$notes_dir/timed" 2>/dev/null || true
+}
+
 # notes_refresh: brings the log up to date with the You Should Know store, then reads liveness for the open notes into
-# $notes_claims. A store that is missing or not in the shape expected changes nothing. Two refreshes at once can each
-# record the same change; notes_fold reads the second as none.
+# $notes_claims. A store that is missing or not in the shape expected changes nothing. The log is read before the store,
+# so what a refresh records only ever moves the log toward a store newer than what it read of the log; with the guards
+# in notes_fold, two refreshes at once, or one delayed, change nothing twice.
 notes_refresh() {
   local files sum store snapshot="" kind text sid shown t rows o s
   mkdir -p "$notes_dir" || return 1
+  notes_timed_sweep
   files=$(notes_store_files)
   sum=$(notes_store_sum)
+  notes_query "" false 'notes_fold' > "$notes_dir/.state.$$" || { rm -f "$notes_dir/.state.$$"; return 1; }
   # One line per text, its whitespace normalized: seen or known, the text, and for seen the session showing it and since
   # when.
   # shellcheck disable=SC2046 # one store file per line
@@ -1589,9 +1633,10 @@ notes_refresh() {
 $store
 EOF
     printf '%s' "$snapshot" > "$notes_dir/.store.$$" || return 1
-    notes_store_events "$notes_dir/.store.$$"
+    notes_store_events "$notes_dir/.state.$$" "$notes_dir/.store.$$"
     rm -f "$notes_dir/.store.$$"
   fi
+  rm -f "$notes_dir/.state.$$"
   # A source whose repository was not found is looked up again, three times in all.
   rows=$(notes_query "" false 'open_notes | select(.src != null and .src.rk == null and .tries < 3) | "\(.id) \(.src.s)"' -r) || rows=""
   while read -r o s; do
@@ -1605,9 +1650,10 @@ EOF
   if [ -n "$sum" ]; then printf '%s\n' "$sum" > "$notes_dir/.sum.$$" && mv -f "$notes_dir/.sum.$$" "$notes_dir/store.sum"; fi
 }
 
-# notes_store_events <store snapshot>: appends what the store says that the log does not yet: texts that entered or left
-# its seen list, dismissals, and the session it names for an open note with none. The snapshot has one JSON line per
-# text: kind seen or known, t, and for seen the session showing it (sid) and since when (shown), or "".
+# notes_store_events <log state> <store snapshot>: appends what the store says that the log, as read before it, does
+# not yet: texts that entered or left its seen list, dismissals, and the session it names for an open note with none.
+# The snapshot has one JSON line per text: kind seen or known, t, and for seen the session showing it (sid) and since
+# when (shown), or "".
 notes_store_events() {
   local type fields sid shown o
   # shellcheck disable=SC2016 # jq expands these variables
@@ -1621,9 +1667,8 @@ notes_store_events() {
     # Attributed at once, so a reader waits on a new note's source only as long as this takes.
     if [ "$type" = note-seen ] && [ -n "$sid" ]; then notes_attribute "$o" "$sid" "$shown"; fi
   done <<EOF
-$(notes_query "" false '
-  ([$store[] | select(.kind == "seen")]) as $seen | ([$store[] | select(.kind == "known") | .t]) as $known
-  | notes_fold as $s
+$(jq -nr --slurpfile state "$1" --slurpfile store "$2" '
+  $state[0] as $s | ([$store[] | select(.kind == "seen")]) as $seen | ([$store[] | select(.kind == "known") | .t]) as $known
   | ($seen[] | select($s.p[.t] | not) | (.t as $t | any($known[]; . == $t)) as $dismissed
       | ["note-seen", ({t, prev: ($s.l[.t] // null)} + (if $dismissed then {dismissed: true} else {} end) | tojson),
           (if $dismissed then "" else .sid end), .shown]),
@@ -1631,13 +1676,17 @@ $(notes_query "" false '
     ($s.o[] | select(.closed == null and (.t as $t | any($known[]; . == $t))) | ["note-dismissed", ({o: .id} | tojson), "", ""]),
     ($s.o[] | select(.closed == null and .src == null) | . as $n | $seen[] | select(.t == $n.t and .sid != "")
       | ["attribute", $n.id, .sid, .shown])
-  | join("\t")' -r --slurpfile store "$1")
+  | join("\t")')
 EOF
 }
 
 notes_attribute() { # notes_attribute <note id> <session id> <shown, in epoch seconds, or nothing>
   local src s root rk=""
-  src=$(note_source "$2" | jq -c --arg shown "$3" '. + {shown: (if $shown == "" then null else ($shown | tonumber) end)}') || return 0
+  notes_timed "$notes_dir/.source.$$" note_source "$2"
+  notes_timed_wait
+  src=$(jq -c --arg shown "$3" '. + {shown: (if $shown == "" then null else ($shown | tonumber) end)}' "$notes_dir/.source.$$" 2>/dev/null) || src=""
+  rm -f "$notes_dir/.source.$$"
+  [ -n "$src" ] || return 0
   root=$(printf '%s' "$src" | jq -r '.root // empty')
   if [ -n "$root" ]; then rk=$(role_key "$(holder_path "$root")"); fi
   s=$(event_blob_put "$notes_log" "$src") || return 1
@@ -1647,42 +1696,48 @@ notes_attribute() { # notes_attribute <note id> <session id> <shown, in epoch se
 }
 
 # notes_claims_refresh: every role's liveness, and the role each open note's worker reports to now, into $notes_claims,
-# while any note is open; with none open, no liveness is read. Each is asked at once and all are given 10 seconds: one
-# that cannot answer in time, which a hung Codex or herdr can cause, is unknown.
+# while any note is open; with none open, no liveness is read. All are asked at once (notes_timed): one that cannot
+# answer in time is unknown. The file's time is when liveness was read, so a claim written after that is newer.
 notes_claims_refresh() {
-  local f open o s src worker root dir key n=0 p roles answering
+  local f open o s src worker root dir key w
   open=$(notes_query "" false 'open_notes | "\(.id) \(.src.s // "")"' -r) || return 1
   dir=$(mktemp -d "$notes_dir/.liveness.XXXXXX") || return 1
+  : > "$dir/started"
   if [ -n "$open" ]; then
     for f in "$holders"/*.json; do
-      if [ -f "$f" ]; then (claim_state "$f" > "$dir/state-$(role_key "$f")" 2>/dev/null) & fi
+      if [ -f "$f" ]; then notes_timed "$dir/state-$(role_key "$f")" claim_state "$f"; fi
     done
+    # One question per worker, whatever number of notes it raised.
     while read -r o s; do
       [ -n "$s" ] || continue
       src=$(event_blob_get "$notes_log" "$s") || continue
       worker=$(printf '%s' "$src" | jq -r '.workerRecord // empty') root=$(printf '%s' "$src" | jq -r '.root // empty')
       if [ -n "$worker" ] && [ -f "$worker" ] && [ -n "$root" ]; then
-        (answering_claim "$worker" "$root" > "$dir/answering-$o" 2>/dev/null) &
+        w=$(printf '%s\n%s' "$worker" "$root" | sha256_stdin | cut -c1-16)
+        printf '%s\n' "$o" >> "$dir/notes-$w"
+        if [ ! -e "$dir/answering-$w" ]; then notes_timed "$dir/answering-$w" answering_claim "$worker" "$root"; fi
       fi
     done <<EOF
 $open
 EOF
-    while [ -n "$(jobs -pr)" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-    for p in $(jobs -pr); do kill "$p" 2>/dev/null || true; done
+    notes_timed_wait
   fi
-  roles=$(for f in "$holders"/*.json; do
+  for f in "$holders"/*.json; do
     [ -f "$f" ] || continue
     key=$(role_key "$f")
     jq -c --arg key "$key" --arg state "$(cat "$dir/state-$key" 2>/dev/null || true)" \
       '{key: $key, value: {state: (if $state == "" then "unknown" else $state end), scope: (.scope // null)}}' "$f" 2>/dev/null || true
-  done | jq -cs 'from_entries')
-  answering=$(for f in "$dir"/answering-*; do
-    [ -s "$f" ] || continue
-    jq -nc --arg o "${f##*/answering-}" --arg k "$(role_key "$(head -n 1 "$f")")" '{key: $o, value: $k}'
-  done | jq -cs 'from_entries')
+  done > "$dir/roles"
+  for f in "$dir"/notes-*; do
+    [ -f "$f" ] || continue
+    key=$(role_key "$(head -n 1 "$dir/answering-${f##*/notes-}" 2>/dev/null)")
+    [ -n "$key" ] || continue
+    while read -r o; do jq -nc --arg o "$o" --arg k "$key" '{key: $o, value: $k}'; done < "$f"
+  done > "$dir/answering"
+  jq -nc --argjson at "$(date +%s)" --slurpfile roles "$dir/roles" --slurpfile answering "$dir/answering" \
+    '{at: $at, roles: ($roles | from_entries), answering: ($answering | from_entries)}' > "$dir/claims.json" &&
+    touch -r "$dir/started" "$dir/claims.json" && mv -f "$dir/claims.json" "$notes_claims"
   rm -rf "$dir"
-  jq -nc --argjson at "$(date +%s)" --argjson roles "$roles" --argjson answering "$answering" '{at: $at, roles: $roles, answering: $answering}' \
-    > "$notes_claims.$$" && mv -f "$notes_claims.$$" "$notes_claims"
 }
 
 # notes_kick: starts notes_refresh in the background when the store changed or liveness is old, one at a time on this
@@ -1712,7 +1767,7 @@ notes_kick() {
 }
 
 # notes_wake <claim file> [<Claude transcript> <session id> [all]]: the ids of the notes that role's holder is to be
-# woken for now, ten at most. Each is recorded note-woken first, and only the notes this role then owns are printed: the
+# woken for now, ten at most, and fifty sent ones' receipts looked for. Each is recorded note-woken first, and only the notes this role then owns are printed: the
 # first watch to record one owns it. A note this role owns with no note-delivered is sent again notes_retry after it was
 # last sent, or an hour after once it was sent notes_attempts times. For a Claude holder the wake showing in its
 # transcript records the delivery instead: checked for every note sent with all, and otherwise for those due again.
@@ -1729,7 +1784,8 @@ notes_wake() {
         elif ($now - ($n.last | fromdate)) >= (if $n.attempts < $most then $retry else 3600 end) then "\($n.id) retry"
         elif $all then "\($n.id) sent" else empty end
       elif $n.owner == null then "\($n.id) claim"
-      else "\($n.id) takeover \($n.owner)" end] | .[:10][]' -r --argjson retry "$notes_retry" --argjson most "$notes_attempts" \
+      else "\($n.id) takeover \($n.owner)" end]
+    | (map(select(endswith(" sent"))) | .[:50][]), (map(select(endswith(" sent") | not)) | .[:10][])' -r --argjson retry "$notes_retry" --argjson most "$notes_attempts" \
     --argjson all "$(if [ "${4:-}" = all ]; then echo true; else echo false; fi)" 2>/dev/null) || return 0
   [ -n "$rows" ] || return 0
   while read -r id act _; do

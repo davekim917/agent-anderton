@@ -3182,7 +3182,7 @@ done
 
 scheduler="$work/scheduler"
 mkdir -p "$scheduler" "${probe_record%.json}.codex-probe" "$probe_dir"
-cp "$scripts/watch.sh" "$scripts/session-lib.sh" "$scheduler/"
+cp "$scripts/watch.sh" "$scripts/session-lib.sh" "$scripts/events-lib.sh" "$scheduler/"
 cat >"$scheduler/waiting.sh" <<'FAKE'
 #!/usr/bin/env bash
 if [ "$1" = --codex-workers ]; then echo worker.json; fi
@@ -3314,7 +3314,7 @@ rm -f "$cx_record"
 # the title check and the worktree checks are retire.sh's own.
 codexdir="$work/codex-scripts"
 mkdir -p "$codexdir"
-cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$codexdir/"
+cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/events-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$codexdir/"
 cat >"$codexdir/waiting.sh" <<FAKE
 #!/usr/bin/env bash
 # The owned record first and another after a pause, as the real lister writes them one by one.
@@ -3494,7 +3494,7 @@ cxs="$work/codex-spawn"
 # A Unix socket path is capped near 104 bytes, which macOS's TMPDIR can exceed.
 cxhome=$(mktemp -d /tmp/anderton-cx.XXXXXX)
 mkdir -p "$cxs" "$cxhome/app-server-control"
-cp "$scripts/spawn.sh" "$scripts/session-lib.sh" "$cxs/"
+cp "$scripts/spawn.sh" "$scripts/session-lib.sh" "$scripts/events-lib.sh" "$cxs/"
 cat >"$cxs/codex-worker.py" <<FAKE
 #!/usr/bin/env bash
 echo "\$*" >>"$FAKE_LOG.codex-worker"
@@ -3595,7 +3595,7 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json" "$work/bin/codex"
 # worker to continue. The daemon's answers are faked.
 fodir="$work/codex-failover"
 mkdir -p "$fodir"
-cp "$scripts/codex-workers.sh" "$scripts/session-lib.sh" "$fodir/"
+cp "$scripts/codex-workers.sh" "$scripts/session-lib.sh" "$scripts/events-lib.sh" "$fodir/"
 cat >"$fodir/waiting.sh" <<FAKE
 #!/usr/bin/env bash
 for f in "$CLAUDE_CONFIG_DIR/anderton/workers/cx-fail.json" "$CLAUDE_CONFIG_DIR/anderton/workers/cx-fail2.json"; do
