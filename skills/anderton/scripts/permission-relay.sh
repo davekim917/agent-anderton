@@ -96,7 +96,7 @@ take() {
   # take-over since the answer was offered wins.
   take_repository_lock "$root"
   trap 'release_repository_lock; rm -f "$request" "$request.tmp"' EXIT
-  # The lock can take seconds: the tab may have answered, or the wait run out, meanwhile.
+  # The lock can take seconds: the tab may have answered meanwhile.
   if answered_elsewhere; then
     receipt "$nonce" late
     exit 0

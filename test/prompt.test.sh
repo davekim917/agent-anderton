@@ -281,7 +281,10 @@ rm -f "$work/lock-held" "$work/lock-release"
 locker=$!
 for _ in $(seq 1 100); do [ -e "$work/lock-held" ] && break; sleep 0.1; done
 offer "$req_locked" allow 0a2d "$claim_lead"
-for _ in $(seq 1 100); do [ -e "$requests/$id_locked.decision.0a2d" ] || break; sleep 0.1; done
+# The tab answers only once the hook is waiting for the lock: its flock, or on BSD its retry between mkdirs, is running.
+hook_locked=$(jq -r .hookPid "$req_locked")
+for _ in $(seq 1 150); do pgrep -P "$hook_locked" -f 'flock -w|sleep 0.2' >/dev/null 2>&1 && break; sleep 0.1; done
+check "fixture: the hook waits for the repository lock" eval 'pgrep -P "$hook_locked" -f "flock -w|sleep 0.2" >/dev/null 2>&1'
 blocked lead-worker idle
 sleep 1
 : > "$work/lock-release"
@@ -343,17 +346,18 @@ check "an answer that arrives too near the end of the wait is withdrawn, never h
 # The last reads before a decision goes out can be slow: when they outlast the wait, nothing goes out. A jq that stalls
 # on claim_stands' read stands in for a slow disk.
 mkdir -p "$work/slow-bin"
-printf '%s\n' '#!/usr/bin/env bash' 'case "$*" in *'"'"'$c[0] as $c'"'"'*) sleep 20 ;; esac' "exec $(printf '%q' "$(command -v jq)") \"\$@\"" \
+printf '%s\n' '#!/usr/bin/env bash' 'case "$*" in *'"'"'$c[0] as $c'"'"'*) sleep 30 ;; esac' "exec $(printf '%q' "$(command -v jq)") \"\$@\"" \
   > "$work/slow-bin/jq"
 chmod +x "$work/slow-bin/jq"
-relay_path="$work/slow-bin:$PATH" relay_wait=20 take_margin=3 ask lead-worker slow '{"command":"touch decided-too-late"}'
+relay_path="$work/slow-bin:$PATH" relay_wait=30 take_margin=3 ask lead-worker slow '{"command":"touch decided-too-late"}'
 req_slow=$(request_for "touch decided-too-late")
 # shellcheck disable=SC2034 # read by the check's eval
 id_slow=$(jq -r .id "$req_slow")
 offer "$req_slow" allow 0f2a "$claim_lead"
-for _ in $(seq 1 600); do [ -s "$work/hook.slow.rc" ] && break; sleep 0.1; done
+for _ in $(seq 1 1200); do [ -s "$work/hook.slow.rc" ] && break; sleep 0.1; done
 check "an answer whose last checks outlast the wait goes out as no decision, reported expired" \
-  eval 'no_decision slow && [ "$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)" = expired ]'
+  eval 'no_decision slow && [ "$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)" = expired ]' ||
+  echo "  hook said [$(hook_says slow)], exit $(cat "$work/hook.slow.rc" 2>/dev/null), receipt [$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)]"
 
 # Waiting runs out: no decision, so the session's own prompt stands.
 relay_wait=2 ask lead-worker wait '{"command":"touch nobody-answers"}'
