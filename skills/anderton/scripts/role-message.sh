@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Queues a message for another live Anderton on this host, of any provider, in any repository: by its name or scope
-# (--to), by scope (--project), or the repository Anderton of --root or of the caller's own repository. The recipient's
+# Queues a message for another Anderton on this host, of any provider: by its name or scope (--to), by scope
+# (--project), or as the repository Anderton, in --root's repository or, without it, the repository of the sender's
+# own claim only. The recipient's
 # watch delivers it, oldest first, from the role's mailbox (mailbox_dir): into a Codex thread's queue, an agy Anderton's
 # inbox listener, or a Claude session's Stop hook. A message is addressed to the role, so a successor holder receives what its predecessor
 # had not yet been given.
@@ -48,6 +49,15 @@ if [ -z "$source" ]; then
   echo "This session holds no Anderton role, so there is no claim to send from." >&2
   exit 1
 fi
+# The sender's repository is its claim's, wherever the command runs from; a claim whose repository cannot be read sends
+# nothing. Only the machine-wide claim of earlier versions names none, and is the repository it runs in.
+if [ "$source" != "$legacy_holder" ]; then
+  if ! claim_root=$(jq -er '.root | select(type == "string" and . != "")' "$source" 2>/dev/null); then
+    echo "Not sent: the repository of this session's claim ($source) cannot be read. Send it again; if it persists, re-claim the role." >&2
+    exit 1
+  fi
+  root=$claim_root
+fi
 
 # The claims that match the address, the sender's own excepted: name, scope, root and provider, one per line.
 describe() {
@@ -73,14 +83,15 @@ matches() {
     printf '%s\n' "$r"
   done
 }
-# resolve [root]: sets target to the one live match, found to the live matches and gone to the gone ones.
+# resolve [root]: sets target to the one live match, found to the live matches, gone to the gone ones and gone_target to
+# the last of those.
 resolve() {
   local r
-  target="" found=0 gone=0
+  target="" found=0 gone=0 gone_target=""
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    if [ "$(claim_state "$r")" = gone ]; then
-      gone=$((gone + 1))
+    if [ "$(role_liveness_locked "$r")" = vacant ]; then
+      gone=$((gone + 1)) gone_target=$r
       continue
     fi
     found=$((found + 1))
@@ -89,15 +100,43 @@ resolve() {
 $(matches "${1:-}")
 EOF
 }
-# A name or scope is looked up in --root, else in the caller's own repository first and, when no live Anderton there
-# matches, on the whole machine.
-resolve "${target_root:-$root}"
-if [ -z "$target_root" ] && [ -n "$to$scope" ] && [ "$found" -eq 0 ]; then resolve; fi
+# A project's role in --root's repository, else the caller's own, is its claim there whenever one exists, held or not:
+# never another repository's, and never a claim there that does not name that project, which is refused.
+local_claim=""
+if [ -n "$scope" ]; then
+  local_claim=$(holder_path "${target_root:-$root}" "$scope")
+  if [ -e "$local_claim" ] && [ "$local_claim" != "$source" ]; then
+    if ! jq -e --arg root "${target_root:-$root}" --arg scope "$scope" '.root == $root and .scope == $scope' "$local_claim" >/dev/null 2>&1; then
+      echo "Not sent: the claim of project $scope's role in ${target_root:-$root} cannot be read or does not name that project ($local_claim). Send nothing elsewhere; re-claim or release that role first." >&2
+      exit 1
+    fi
+  else
+    local_claim=""
+  fi
+fi
+# Else a name or scope is looked up in --root's repository, or the caller's own: never on the whole machine, where the
+# same name can be another repository's role.
+if [ -n "$local_claim" ]; then
+  target=$local_claim found=1 gone=0 gone_target=""
+  if [ "$(role_liveness_locked "$local_claim")" = vacant ]; then found=0 gone=1 gone_target=$local_claim target=""; fi
+else
+  resolve "${target_root:-$root}"
+fi
+# A role whose holder is gone keeps what is sent to it, in its mailbox, for whoever holds it next.
+orphaned=""
+if [ "$found" -eq 0 ] && [ "$gone" -eq 1 ]; then
+  target=$gone_target found=1 orphaned=1
+fi
 if [ "$found" -ne 1 ]; then
-  if [ "$found" -eq 0 ] && [ "$gone" -gt 0 ]; then
-    echo "The destination Anderton no longer holds this role." >&2
+  if [ "$found" -eq 0 ] && [ "$gone" -gt 1 ]; then
+    echo "More than one Anderton role that matches that address has no live holder; narrow it with --root or --project:" >&2
+    while IFS= read -r r; do
+      if [ -n "$r" ] && [ "$(role_liveness_locked "$r")" = vacant ]; then describe "$r" >&2; fi
+    done <<EOF
+$(matches "${target_root:-$root}")
+EOF
   elif [ "$found" -eq 0 ]; then
-    echo "No live Anderton matches that address. The Anderton claims on this host:" >&2
+    echo "No such role here (${target_root:-$root}); pass --root <path> to reach another repository. The Anderton claims on this host:" >&2
   else
     echo "More than one live Anderton matches that address; narrow it with --root or --to <name>. The matches and the rest:" >&2
   fi
@@ -109,8 +148,21 @@ if [ "$found" -ne 1 ]; then
   exit 1
 fi
 
-troot=$(jq -r '.root // empty' "$target")
+# The address's claim, read once: one released or replaced since it was resolved must not send its message to another
+# role's mailbox.
+if ! tfields=$(jq -ec '{root: (.root // ""), scope: (.scope // "")}' "$target" 2>/dev/null); then
+  echo "Not sent: the claim of the role addressed changed while this ran (released or replaced). Send it again." >&2
+  exit 1
+fi
+troot=$(printf '%s' "$tfields" | jq -r '.root')
+tscope=$(printf '%s' "$tfields" | jq -r '.scope')
 troot=${troot:-${target_root:-$root}}
+# Only the mailbox of the role this claim is: a claim whose fields do not name its own path sends nothing, so a project's
+# message can never fall through to the repository's mailbox.
+if [ "$target" != "$legacy_holder" ] && [ "$(holder_path "$troot" "$tscope")" != "$target" ]; then
+  echo "Not sent: the claim of the role addressed does not name its own role (root '$troot', project '$tscope'). Send it again." >&2
+  exit 1
+fi
 tname=$(claim_name "$target")
 tsid=$(jq -r '.sessionId // empty' "$target")
 ssid=$(jq -r '.sessionId // empty' "$source")
@@ -134,7 +186,7 @@ message=$(jq -nc --arg id "$token" --arg from "$(claim_name "$source")" --arg sc
   {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body, sentAt: $at}')
 # A claim made by this version or later names its inbox. One without it is held by an earlier version, whose watch reads
 # only the claim's single peerMessage, so the message goes there, under the repository lock, or not at all.
-if ! jq -e '.inbox == "mailbox-1"' "$target" >/dev/null 2>&1; then
+if [ -z "$orphaned" ] && ! jq -e '.inbox == "mailbox-1"' "$target" >/dev/null 2>&1; then
   take_repository_lock "$troot"
   if ! jq -e '.peerMessage == null' "$target" >/dev/null 2>&1; then
     echo "Not sent: $tname runs an older agent-anderton with a message already pending; it needs /reload-plugins." >&2
@@ -151,7 +203,7 @@ if ! jq -e '.inbox == "mailbox-1"' "$target" >/dev/null 2>&1; then
   echo "Sent peer message $token to Anderton $tname, which runs an older agent-anderton. Its watch delivers it when $tname is idle."
   exit 0
 fi
-mailbox=$(mailbox_dir "$troot" "$(jq -r '.scope // empty' "$target")")
+mailbox=$(mailbox_dir "$troot" "$tscope")
 staged=""
 if ! mkdir -p "$mailbox" || ! staged=$(mktemp "$mailbox/.incoming.XXXXXX") || ! printf '%s\n' "$message" > "$staged" ||
   ! mv -f "$staged" "$mailbox/$ns-$token.json"; then
@@ -164,4 +216,8 @@ ahead=0
 for f in "$mailbox"/[0-9]*.json; do
   if [ -f "$f" ] && [ "$f" != "$mailbox/$ns-$token.json" ]; then ahead=$((ahead + 1)); fi
 done
-echo "Queued peer message $token for Anderton $tname ($(jq -r '.scope // "repository"' "$target") in $troot), $ahead ahead of it. Its watch delivers it when $tname is idle."
+if [ -n "$orphaned" ]; then
+  echo "Queued peer message $token for the $(jq -r '.scope // "repository"' "$target") role in $troot, $ahead ahead of it. That role has no live holder (${tname:-its last holder} is gone): whoever claims it next receives it, and waiting.sh lists the role until then."
+else
+  echo "Queued peer message $token for Anderton $tname ($(jq -r '.scope // "repository"' "$target") in $troot), $ahead ahead of it. Its watch delivers it when $tname is idle."
+fi

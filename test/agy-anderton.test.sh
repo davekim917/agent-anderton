@@ -4,21 +4,59 @@
 # pane, and the workers it starts.
 # Runs under macOS's bash 3.2 as well as Linux: bash test/agy-anderton.test.sh
 set -euo pipefail
+# A session and process group of its own, so every process this test starts is found at its end: by its process group,
+# which a process left running when its parent ends keeps, or, for a watch, which starts a session of its own, by the
+# test's folder in its command line.
+if [ "$(python3 -c 'import os; print(os.getsid(0))')" != "$$" ] && [ -z "${ANDERTON_TEST_SETSID:-}" ]; then
+  exec env ANDERTON_TEST_SETSID=1 python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+fi
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agy-anderton-test.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 agy_procs=""
+# Process groups a fixture starts in a session of its own, whose members' command lines need not name the test's folder.
+fixture_groups=""
+# The processes this test started that still run: those in its process group, those in a fixture's (fixture_groups), and
+# those whose command line names its folder. The folder comes in through the environment, so the search does not find
+# itself; what the search itself starts has ended by the time each is checked.
+test_processes() {
+  local found p me
+  # The shell this runs in, a subshell when its output is captured; bash 3.2 has no BASHPID.
+  me=$(exec sh -c 'echo $PPID')
+  found=$(ps -eo pid=,pgid=,stat=,args= | T="$tmp/" S="$$" G=" $fixture_groups " awk '
+    $3 !~ /^Z/ && ($2 == ENVIRON["S"] || index(ENVIRON["G"], " " $2 " ") || index($0, ENVIRON["T"])) { print $1 }')
+  for p in $found; do
+    if [ "$p" != "$$" ] && [ "$p" != "$me" ] && kill -0 "$p" 2>/dev/null; then printf '%s\n' "$p"; fi
+  done
+}
 cleanup() {
+  local status=$? left _
   for pid in $agy_procs; do kill "$pid" 2>/dev/null || true; done
+  for pid in $fixture_groups; do kill -TERM -- "-$pid" 2>/dev/null || true; done
   rm -f "$tmp"/claude/anderton/*.json 2>/dev/null || true
-  # A watch leaves within a pass once its claim is gone, but a pass in flight still writes under $tmp: wait for every
-  # watch on this run's claims to end, and stop any that has not, before the directory goes.
-  for _ in $(seq 1 100); do pgrep -f "watch.sh .*$tmp" >/dev/null 2>&1 || break; sleep 0.1; done
-  pkill -f "watch.sh .*$tmp" 2>/dev/null || true
+  # With its agy stand-ins ended and its claims gone, every watch this test started ends within seconds, on every way out
+  # of it. One still running ten seconds on is a leak: the test fails, and the leak is ended here.
+  for _ in $(seq 1 100); do
+    left=$(test_processes)
+    [ -n "$left" ] || break
+    sleep 0.1
+  done
+  if [ -n "$left" ]; then
+    # shellcheck disable=SC2086 # one pid per word
+    echo "FAIL processes this test started outlived it: $(ps -o pid=,args= -p "$(printf '%s,' $left | sed 's/,$//')" 2>/dev/null | cut -c1-160)"
+    # shellcheck disable=SC2086 # one pid per word
+    kill $left 2>/dev/null || true
+    sleep 1
+    # shellcheck disable=SC2046 # one pid per word
+    kill -KILL $(test_processes) 2>/dev/null || true
+    status=1
+  fi
   sleep 0.5
   chmod -R u+w "$tmp" 2>/dev/null || true
-  rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp"; }
+  # A watch or a sweep in the background can still be writing there for a moment after its claim is gone.
+  rm -rf "$tmp" 2>/dev/null || { sleep 2; rm -rf "$tmp" 2>/dev/null; } || { sleep 5; rm -rf "$tmp"; }
+  exit "$status"
 }
 trap cleanup EXIT
 failures=0
@@ -41,7 +79,7 @@ export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" ANDERTON_WORKTREES="$tmp
 export FAKE="$tmp/fake"
 unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX ANDERTON_AGY_SESSION ANDERTON_AGY_NAME ANDERTON_AGY_DIR ANDERTON_AGY_PID \
   ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SANDBOXED
-mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli" "$tmp/bin" "$FAKE" "$CLAUDE_CONFIG_DIR/sessions" \
+mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli/presence" "$tmp/bin" "$FAKE" "$CLAUDE_CONFIG_DIR/sessions" \
   "$tmp/guard/plugins/workflow-agents/hooks" "$tmp/repo"
 export PATH="$tmp/bin:$PATH"
 
@@ -112,11 +150,13 @@ herdr_env=(HERDR_ENV=1 HERDR_WORKSPACE_ID=w9 "HERDR_SOCKET_PATH=$tmp/herdr.sock"
 # stands in for the rest.
 mkdir -p "$tmp/plainbin"
 cp "$(command -v bash)" "$tmp/plainbin/agy"
-start_agy() { # start_agy: starts one; sets $agy_pid and $agy_jobs
+start_agy() { # start_agy [conversation]: starts one, holding that conversation open as agy does, by a lock in agy's
+  # presence folder named by its id; sets $agy_pid and $agy_jobs
   agy_jobs=$(mktemp -d "$tmp/agy-jobs.XXXXXX")
   mkfifo "$agy_jobs/fifo"
-  "$tmp/plainbin/agy" -c 'while read -r job < "$1/fifo"; do
-    bash "$job" > "$job.out" 2>&1 < "$job.in"; echo $? > "$job.st"; mv "$job.st" "$job.status"; done' agy "$agy_jobs" &
+  "$tmp/plainbin/agy" -c 'if [ -n "$2" ]; then exec 7> "$HOME/.gemini/antigravity-cli/presence/$2.lock"; fi
+    while read -r job < "$1/fifo"; do
+    bash "$job" > "$job.out" 2>&1 < "$job.in"; echo $? > "$job.st"; mv "$job.st" "$job.status"; done' agy "$agy_jobs" "${1:-}" &
   agy_pid=$!
   agy_procs="$agy_procs $agy_pid"
 }
@@ -175,6 +215,11 @@ plain_agy() { # plain_agy <pane> [--dangerously-skip-permissions] [VAR=value...]
   as "${herdr_env[@]}" "HERDR_PANE_ID=$pane" ANTIGRAVITY_CONVERSATION_ID=conv-plain CLAUDE_CODE_SESSION_ID=parent-9 CLAUDE_PID=1 \
     ${envs[@]+"${envs[@]}"} -- "$tmp/plainbin/agy" -c 'echo "agy-pid=$$"; echo $$ > "$FAKE/pid.$1"; shift 2; "$@"; exit $?' agy "$pane" "$flag" "$@"
 }
+start_agy_in() { # start_agy_in <dir> [conversation]: start_agy, in <dir>
+  (cd "$1" && start_agy "${2:-}" && echo "$agy_pid $agy_jobs" > "$tmp/started")
+  read -r agy_pid agy_jobs < "$tmp/started"
+  agy_procs="$agy_procs $agy_pid"
+}
 session_agy() { # session_agy <pane> [dir]: a long-lived agy in <pane>, started in <dir>; sets $agy_pid and $agy_jobs
   (cd "${2:-$PWD}" && start_agy && echo "$agy_pid $agy_jobs" > "$tmp/started")
   read -r agy_pid agy_jobs < "$tmp/started"
@@ -226,7 +271,7 @@ check "nor act as the Anderton" eval '[ "$status" -ne 0 ] && [ ! -e "$CLAUDE_CON
 # output to the conversation without touching the input box, and nothing is typed into the holder's pane.
 lead_pending="${record%.json}.$(agy_id "$record").pending"
 listen() { # listen: the holder's agy runs its inbox listener, here; sets $out, $status and $notice, the id it printed
-  in_agy "$lead_jobs" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77 -- "$scripts/watch.sh" --agy-listen "$record"
+  in_agy "$lead_jobs" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID="${listen_conv:-conv-w9:p77}" -- "$scripts/watch.sh" --agy-listen "$record"
   notice=$(printf '%s\n' "$out" | sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' | head -n 1)
 }
 ack() { # ack <id>: the holder's agy starts its next listener as the last one's output says, with that id; the test stops
@@ -236,7 +281,7 @@ ack() { # ack <id>: the holder's agy starts its next listener as the last one's 
   job=$(mktemp "$lead_jobs/job.XXXXXX")
   {
     printf 'cd %q || exit 1\nexec env' "$(pwd -P)"
-    printf ' %q' "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77 "$scripts/watch.sh" --agy-listen "$record" --ack "$1"
+    printf ' %q' "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID="${listen_conv:-conv-w9:p77}" "$scripts/watch.sh" --agy-listen "$record" --ack "$1"
     printf '\n'
   } > "$job"
   : > "$job.in"
@@ -246,6 +291,30 @@ ack() { # ack <id>: the holder's agy starts its next listener as the last one's 
     if [ -f "$f" ]; then kill "$(head -n 1 "$f")" 2>/dev/null || true; fi
   done
   while [ ! -e "$job.status" ]; do sleep 0.1; done
+}
+listener_job() { # listener_job <jobs> <claim> <id or ""> <env...>: starts that agy's inbox listener, with --ack <id> when one is
+  # given, as its background task; sets $bg_job
+  local jobs=$1 claim=$2 id=$3
+  shift 3
+  bg_job=$(mktemp "$jobs/job.XXXXXX")
+  {
+    printf 'cd %q || exit 1\nexec env' "$(pwd -P)"
+    printf ' %q' "$@" "$scripts/watch.sh" --agy-listen "$claim"
+    if [ -n "$id" ]; then printf ' --ack %q' "$id"; fi
+    printf '\n'
+  } > "$bg_job"
+  : > "$bg_job.in"
+  echo "$bg_job" > "$jobs/fifo"
+}
+stop_listeners() { # stop_listeners <claim> <job>: cancels its listeners, as agy cancels a background task, and waits for the job
+  local f _
+  for _ in $(seq 1 50); do
+    for f in "${1%.json}".listener.*; do
+      if [ -f "$f" ]; then kill "$(head -n 1 "$f")" 2>/dev/null || true; fi
+    done
+    if [ -e "$2.status" ]; then return 0; fi
+    sleep 0.1
+  done
 }
 drain() { # drain: every staged notice heard and acknowledged
   while [ -f "$lead_pending/message" ]; do
@@ -293,6 +362,8 @@ check "the watch commits nothing on the offer alone" eval '[ "$(cat "$lead_pendi
 : > "$lead_pending/received-0000-example"
 sleep 1
 check "nor on the receipt of another notice" eval '[ "$(cat "$lead_pending/id")" = "$first" ]'
+# Only the notice's id counts as its receipt: a listener started without it offers the notice again, since agy may never
+# have read what the last one printed. A duplicate to the same Anderton can be; a lost notice cannot.
 listen
 check "a listener started without the id offers the notice again: delivery is at least once" eval '[ "$status" -eq 0 ] && [ "$notice" = "$first" ]'
 send_peer peer-a "DIRECTION: example one."
@@ -368,6 +439,7 @@ chmod +x "$tmp/earlier-watch/watch.sh"
 python3 -c 'import subprocess, sys; print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$tmp/earlier-watch/watch.sh" --agy "$record" > "$tmp/earlier-watch/pid"
 earlier_watch=$(cat "$tmp/earlier-watch/pid")
+fixture_groups="$fixture_groups $earlier_watch"
 eventually eval 'pgrep -P "$earlier_watch" > /dev/null'
 earlier_child=$(pgrep -P "$earlier_watch" | head -n 1)
 printf '%s %s 0 %s\n' "$earlier_watch" "$(agy_id "$record")" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$earlier_watch")" \
@@ -480,13 +552,20 @@ check "after /clear in the holder's pane, another session cannot take the role" 
   contains "held by agy session agy-$lead_agy-"'
 sleep 1
 check "and its watch still runs" eval '[ "$(cat "${record%.json}.watch")" = "$lead_watch" ] && kill -0 "${lead_watch%% *}"'
-# A relaunch in that pane is another agy process: the old holder is gone, and the new one claims without --take-over.
+# A relaunch in that pane is another agy process. The claim records no conversation (its agy held no presence lock when
+# it claimed), so nothing tells whether the new one resumed it: the role's holder is unknown, never gone, and the new
+# agy takes it only with --take-over.
 kill "$lead_agy"
 start_agy
 lead_agy=$agy_pid lead_jobs=$agy_jobs
 agent_in w9:p77 agy idle conv-relaunched "$repo" "$lead_agy"
 in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh"
-check "an agy relaunched in the holder's pane claims the role without taking it over" eval '[ "$status" -eq 0 ] &&
+check "an agy relaunched in the pane of a claim that records no conversation cannot claim without taking it over" eval '
+  [ "$status" -eq 3 ] && contains "liveness: unknown" && [ "$(jq -r .agyPid "$record")" != "$lead_agy" ]'
+in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/release.sh" --root "$repo" --repository 'Example: relaunched.'
+check "nor can release.sh retire it" eval '[ "$status" -eq 3 ] && [ -f "$record" ]'
+in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh" --take-over
+check "and claims it with --take-over" eval '[ "$status" -eq 0 ] &&
   contains "claimed by agy session agy-$lead_agy-" && [ "$(jq -r .agyPid "$record")" = "$lead_agy" ]'
 
 # Once herdr no longer shows the holder in its pane, the role is free, and its watch leaves.
@@ -693,16 +772,19 @@ watch_start=$(
   proc_start "$watch_sim"
 )
 printf '%s %s 0 %s\n' "$watch_sim" "$(agy_id "$watched_record")" "$watch_start" > "${watched_record%.json}.watch"
-watched_id=$(jq -r .claimId "$watched_record")
+watched_id=$(jq -r .claimId "$watched_record") watched_holder=$(jq -r '"\(.agyPid):\(.agyStart)"' "$watched_record")
 in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" ANDERTON_AGY_WATCH_CLAIM_ID=earlier-claim -- "$scripts/waiting.sh" --workers
 check "a shell under a watch that served an earlier claim of the role lists nothing" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
-in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/waiting.sh" --workers
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/waiting.sh" --workers
 check "a shell under the role's watch lists the role's workers" eval '[ "$status" -eq 0 ] && contains "workers/watched-worker.json"'
-in_agy "$watch_jobs" --stdin "$tmp/brief.md" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/spawn.sh" --provider claude --effort low watch-spawned
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" ANDERTON_AGY_WATCH_HOLDER=1:1 -- \
+  "$scripts/waiting.sh" --workers
+check "and a shell under a watch started for an agy process the claim no longer names lists nothing" eval '! contains "workers/watched-worker.json"'
+in_agy "$watch_jobs" --stdin "$tmp/brief.md" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/spawn.sh" --provider claude --effort low watch-spawned
 check "but cannot start one" eval '[ "$status" -ne 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/watch-spawned.json" ]'
-in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/claim.sh" --project watched
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/claim.sh" --project watched
 check "nor claim as the holder" eval '[ "$status" -ne 0 ] && [ "$(jq -r .agyPid "$watched_record")" = "$watched_agy" ]'
-as "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/waiting.sh" --workers
+as "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/waiting.sh" --workers
 check "and a shell not under the watch, naming the claim, lists nothing" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 # A watch an earlier version started, which records no start time, is named for a restart.
 printf '%s %s 0\n' "$watch_sim" "$(agy_id "$watched_record")" > "${watched_record%.json}.watch"
@@ -776,7 +858,244 @@ check "and starts an agy worker when no provider is named" eval '[ "$status" -eq
   [ "$(jq -r "\"\(.provider) \(.spawnerProvider) \(.spawnerScope)\"" "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.json")" = "agy agy mixed" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.json" "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.agy-config"
 [ ! -d "$ANDERTON_WORKTREES/wt-mixed-default" ] || git -C "$mixed" worktree remove --force "$ANDERTON_WORKTREES/wt-mixed-default"
+# A Claude holder restarted in place (/restart) has a new registry start time and reads as gone until its next turn's
+# end rebinds the claim, while its process runs on under the same session: release.sh does not retire it.
+mixed_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2"' path "$scripts" "$mixed")
+jq '.startedAt = 1000000' "$mixed_record" > "$tmp/claim.tmp" && mv "$tmp/claim.tmp" "$mixed_record"
+jq '.startedAt = 2000000' "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json" > "$tmp/reg.tmp" && mv "$tmp/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json"
+as HOME="$HOME" -- "$scripts/release.sh" --root "$mixed" --repository 'Example: its session ended.'
+check "release.sh refuses a Claude holder restarted in place" eval '[ "$status" -eq 3 ] && contains "has a holder" && [ -f "$mixed_record" ]'
+# A watch reads only the mailbox of the role its claim is: a project's claim that has lost its scope, at a path its root
+# and scope do not name, reads none, not the repository role's.
+mixed_mailbox=$(bash -c '. "$1/session-lib.sh" && mailbox_dir "$2" ""' path "$scripts" "$mixed")
+mkdir -p "$mixed_mailbox"
+mixed_mail="$mixed_mailbox/$(printf '%019d' 1)-mixed-0001.json"
+printf '{"id":"mixed-0001","from":"example-peer","text":"QUESTION: Example for the repository role only."}\n' \
+  > "$mixed_mail"
+stray="$CLAUDE_CONFIG_DIR/anderton/stray-example.json"
+jq 'del(.scope)' "$(grep -l '"scope":"mixed"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)" > "$stray"
+"$scripts/watch.sh" --agy "$stray" >/dev/null 2>&1 &
+stray_watch=$!
+status=running
+for _ in $(seq 1 150); do
+  if ! kill -0 "$stray_watch" 2>/dev/null; then
+    status=0
+    wait "$stray_watch" || status=$?
+    break
+  fi
+  sleep 0.1
+done
+if [ "$status" = running ]; then
+  kill "$stray_watch" 2>/dev/null || true
+  wait "$stray_watch" 2>/dev/null || true
+fi
+check "the watch of a project claim that names no project ends at once, reading no mailbox" eval '[ "$status" = 0 ] &&
+  ! grep -qsF "Example for the repository role only." "$CLAUDE_CONFIG_DIR"/anderton/stray-example.*.pending/message &&
+  [ -f "$mixed_mail" ]'
+rm -f "$stray" "$CLAUDE_CONFIG_DIR"/anderton/stray-example.* "$mixed_mail"
+rm -rf "$CLAUDE_CONFIG_DIR"/anderton/stray-example.*
 cd "$repo"
+
+# An agy Anderton's conversation resumed in its pane (agy -c, or --conversation) by a new agy process keeps the role, as a
+# Claude session resumed in place does; another conversation in that pane does not.
+start_agy conv-resume
+resume_agy=$agy_pid resume_jobs=$agy_jobs
+agent_in w9:p70 agy idle conv-w9:p70 "$repo" "$resume_agy"
+resume_env=(ANTIGRAVITY_CONVERSATION_ID=conv-resume ANDERTON_AGY_NAME=agy-resume "${herdr_env[@]}" HERDR_PANE_ID=w9:p70)
+in_agy "$resume_jobs" "${resume_env[@]}" -- "$scripts/claim.sh" --project resumed
+resume_record=$(grep -l '"scope":"resumed"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
+resume_claim=$(jq -r .claimId "$resume_record") resume_sid=$(agy_id "$resume_record")
+check "an agy claim records the conversation its agy process has open" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .agyConversation "$resume_record")" = conv-resume ]'
+kill "$resume_agy"
+wait "$resume_agy" 2>/dev/null || true
+start_agy conv-resume
+resumed_agy=$agy_pid resumed_jobs=$agy_jobs
+agent_in w9:p70 agy idle conv-w9:p70 "$repo" "$resumed_agy"
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/claim.sh" --project resumed
+check "its conversation resumed in its pane by a new agy process keeps the role from another session" eval '[ "$status" -eq 3 ] &&
+  contains "held by agy session"'
+printf '{"conversationId":"conv-resume","hookEventName":"Stop","executionNum":0}' > "$tmp/stop.json"
+in_agy "$resumed_jobs" --stdin "$tmp/stop.json" "${resume_env[@]}" -- "$scripts/watch.sh" --agy-stop
+check "whose turn's end moves the claim to the resumed process, with its claim id and session, and asks for its inbox listener" eval '
+  [ "$(jq -r "\"\(.agyPid) \(.claimId)\"" "$resume_record")" = "$resumed_agy $resume_claim" ] &&
+  [ "$(agy_id "$resume_record")" = "$resume_sid" ] && contains "Start it now"'
+rewatched=""
+for _ in $(seq 1 150); do
+  if grep -qsF " $(agy_id "$resume_record")@$resumed_agy " "${resume_record%.json}.watch"; then rewatched=1; break; fi
+  sleep 0.2
+done
+check "and a watch runs for it, once the ended process's watch has left" [ -n "$rewatched" ]
+in_agy "$resumed_jobs" "${resume_env[@]}" -- "$scripts/claim.sh" --project resumed
+check "and it acts as the holder, keeping the claim's id" eval '[ "$status" -eq 0 ] && [ "$(jq -r .claimId "$resume_record")" = "$resume_claim" ]'
+# With no turn ended, a resumed agy holds the role all the same, and its inbox listener moves the claim to it.
+kill "$resumed_agy"
+wait "$resumed_agy" 2>/dev/null || true
+start_agy conv-resume
+idle_agy=$agy_pid idle_jobs=$agy_jobs
+agent_in w9:p70 agy idle conv-w9:p70 "$repo" "$idle_agy"
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/claim.sh" --project resumed
+check "an idle resumed agy holds the role before any turn of its ends" eval '[ "$status" -eq 3 ] && contains "held by agy session"'
+listener_job "$idle_jobs" "$resume_record" "" "${resume_env[@]}"
+moved=""
+for _ in $(seq 1 150); do
+  if [ "$(jq -r .agyPid "$resume_record")" = "$idle_agy" ]; then moved=1; break; fi
+  sleep 0.2
+done
+check "and its inbox listener moves the claim to it, with its claim id" eval '[ -n "$moved" ] && [ "$(jq -r .claimId "$resume_record")" = "$resume_claim" ]'
+stop_listeners "$resume_record" "$bg_job"
+# An agy in the pane whose open conversation cannot yet be read could be that resume: the holder is unknown, not gone.
+kill "$idle_agy"
+wait "$idle_agy" 2>/dev/null || true
+start_agy
+unread_agy=$agy_pid
+agent_in w9:p70 agy idle conv-w9:p70 "$repo" "$unread_agy"
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/claim.sh" --project resumed
+check "an agy in the holder's pane whose conversation cannot be read leaves the role unknown: another session cannot claim it" eval '
+  [ "$status" -eq 3 ] && contains "liveness: unknown" && [ "$(jq -r .claimId "$resume_record")" = "$resume_claim" ]'
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/release.sh" --root "$repo" --project resumed 'Example: ended.'
+check "nor release.sh retire it" eval '[ "$status" -eq 3 ] && [ -f "$resume_record" ]'
+kill "$unread_agy"
+wait "$unread_agy" 2>/dev/null || true
+# An agy on another home is another agy, whatever it has open: the role is vacant, and another session claims it.
+mkdir -p "$tmp/other-agy-home"
+HOME="$tmp/other-agy-home" start_agy
+other_home_agy=$agy_pid
+agent_in w9:p70 agy idle conv-w9:p70 "$repo" "$other_home_agy"
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/release.sh" --root "$repo" --project resumed 'Example: ended.'
+check "an agy on another home in the holder's pane leaves the role vacant: release.sh retires it" eval '
+  [ "$status" -eq 0 ] && [ ! -e "$resume_record" ]'
+kill "$other_home_agy"
+wait "$other_home_agy" 2>/dev/null || true
+# Resumed below the directory whose workspace hooks the claim checked, agy could load hooks nothing checked.
+mkdir -p "$repo/below"
+start_agy_in "$repo/below" conv-resume
+agent_in w9:p70 agy idle conv-w9:p70 "$repo/below" "$agy_pid"
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/claim.sh" --project resumed
+check "an agy resuming the conversation below the directory the claim checked does not inherit it" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .claimId "$resume_record")" != "$resume_claim" ]'
+# Nor does another conversation in the pane.
+start_agy conv-first
+agent_in w9:p75 agy idle conv-w9:p75 "$repo" "$agy_pid"
+first_agy=$agy_pid
+in_agy "$agy_jobs" ANTIGRAVITY_CONVERSATION_ID=conv-first ANDERTON_AGY_NAME=agy-first "${herdr_env[@]}" HERDR_PANE_ID=w9:p75 -- \
+  "$scripts/claim.sh" --project relaunched
+relaunch_record=$(grep -l '"scope":"relaunched"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
+relaunch_claim=$(jq -r .claimId "$relaunch_record")
+kill "$first_agy"
+wait "$first_agy" 2>/dev/null || true
+start_agy conv-another
+agent_in w9:p75 agy idle conv-w9:p75 "$repo" "$agy_pid"
+plain_agy w9:p71 ANDERTON_AGY_NAME=agy-other -- "$scripts/claim.sh" --project relaunched
+check "an agy on another conversation in that pane does not inherit it: another session claims it anew" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .claimId "$relaunch_record")" != "$relaunch_claim" ] && ! contains "Took it over"'
+
+# A role whose holder is gone is listed by waiting.sh until it is held again or released, and wakes no watch: the
+# repository Anderton's probe tells of it. What is sent to it waits for its next holder, who receives it.
+start_agy conv-sender
+sender_jobs=$agy_jobs
+agent_in w9:p72 agy idle conv-w9:p72 "$repo" "$agy_pid"
+sender_env=(ANTIGRAVITY_CONVERSATION_ID=conv-sender ANDERTON_AGY_NAME=agy-sender "${herdr_env[@]}" HERDR_PANE_ID=w9:p72)
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/claim.sh" --project sender
+sender_record=$(grep -l '"scope":"sender"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
+start_agy conv-orphan
+orphan_agy=$agy_pid orphan_jobs=$agy_jobs
+agent_in w9:p73 agy idle conv-w9:p73 "$repo" "$orphan_agy"
+in_agy "$orphan_jobs" ANTIGRAVITY_CONVERSATION_ID=conv-orphan ANDERTON_AGY_NAME=agy-orphan "${herdr_env[@]}" HERDR_PANE_ID=w9:p73 -- \
+  "$scripts/claim.sh" --project orphan
+orphan_record=$(grep -l '"scope":"orphan"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
+check "a role is claimed" eval '[ "$status" -eq 0 ] && [ -f "$orphan_record" ]'
+kill "$orphan_agy"
+wait "$orphan_agy" 2>/dev/null || true
+rm -f "$FAKE/agent-get.w9:p73" "$FAKE/pid.w9:p73"
+grep -vx w9:p73 "$FAKE/panes" > "$FAKE/panes.tmp" || true
+mv "$FAKE/panes.tmp" "$FAKE/panes"
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/role-message.sh" --project orphan 'QUESTION: Example question for its next holder.'
+orphan_mailbox=$(bash -c '. "$1/session-lib.sh" && mailbox_dir "$2" orphan' mailbox "$scripts" "$repo")
+check "its holder gone, a message to it is kept in its mailbox for its next holder" eval '[ "$status" -eq 0 ] && contains "no live holder" &&
+  grep -qF "Example question for its next holder." "$orphan_mailbox"/[0-9]*.json'
+vacant_line="Anderton role for project orphan in $repo has no live holder; re-claim with $scripts/claim.sh --project orphan, from a session in $repo"
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/waiting.sh"
+check "waiting.sh lists the role, with what waits for it and how to re-claim or retire it" eval 'contains "$vacant_line" &&
+  contains "1 message(s) to it wait" && contains "Or retire it on purpose: $scripts/release.sh --root $repo --project orphan"'
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/waiting.sh" --blocked
+check "and no watch is woken for it" eval '[ "$status" -eq 0 ] && ! contains "project orphan"'
+start_agy conv-reclaim
+reclaim_jobs=$agy_jobs
+agent_in w9:p73 agy idle conv-w9:p73 "$repo" "$agy_pid"
+reclaim_env=(ANTIGRAVITY_CONVERSATION_ID=conv-w9:p73 ANDERTON_AGY_NAME=agy-orphan "${herdr_env[@]}" HERDR_PANE_ID=w9:p73)
+in_agy "$reclaim_jobs" "${reclaim_env[@]}" -- "$scripts/claim.sh" --project orphan
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/waiting.sh"
+check "until it is claimed again" eval '! contains "$vacant_line"'
+reclaim_pending="${orphan_record%.json}.$(agy_id "$orphan_record").pending"
+heard=""
+for _ in $(seq 1 150); do
+  if grep -qsF "Example question for its next holder." "$reclaim_pending/message"; then heard=1; break; fi
+  sleep 0.2
+done
+check "and its next holder's watch hands it the message kept for it" [ -n "$heard" ]
+
+# release.sh retires a vacant role on purpose, never one with a live holder.
+legacy_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2" legacy-role' path "$scripts" "$repo")
+jq -nc --arg root "$repo" --arg socket "$tmp/herdr.sock" '{root: $root, scope: "legacy-role", provider: "agy", sessionId: "agy-1-legacy",
+  claimId: "fixture-legacy", dir: $root, name: "agy-legacy", pane: "w9:p40", socket: $socket, agyPid: 1, agyStart: "1"}' > "$legacy_record"
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/release.sh" --root "$repo" --project sender 'Example: no longer needed.'
+check "release.sh refuses a role whose holder is live" eval '[ "$status" -eq 3 ] && contains "has a holder" && [ -f "$sender_record" ]'
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/release.sh" --root "$repo" --project legacy-role 'Example: its project ended.'
+check "and retires a vacant one on purpose, recording why" eval '[ "$status" -eq 0 ] && [ ! -e "$legacy_record" ] &&
+  [ "$(jq -r .released.reason "$CLAUDE_CONFIG_DIR/anderton/released/$(basename "$legacy_record" .json).fixture-legacy.json")" = "Example: its project ended." ]'
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/waiting.sh"
+check "after which it is no longer listed" eval '! contains "legacy-role"'
+# A project may be named "repository": --project names it, and the repository's own role is not touched.
+plain_agy w9:p41 ANDERTON_AGY_NAME=agy-named -- "$scripts/claim.sh" --project repository
+named_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2" repository' path "$scripts" "$repo")
+repo_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2"' path "$scripts" "$repo")
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/release.sh" --root "$repo" --project repository 'Example: a project named repository.'
+check "release.sh --project repository retires that project's role, not the repository's" eval '[ "$status" -eq 0 ] &&
+  [ ! -e "$named_record" ] && [ -f "$repo_record" ]'
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/release.sh" --root "$repo" repository 'Example.'
+check "and a role named without --project or --repository is refused" eval '[ "$status" -eq 2 ] && [ -f "$repo_record" ]'
+
+# A message staged for an agy Anderton and offered by its listener is acknowledged once, though agy was resumed on the same
+# conversation in its pane, and the role re-claimed, before the receipt came.
+start_agy conv-acked
+acked_agy=$agy_pid acked_jobs=$agy_jobs
+agent_in w9:p80 agy idle conv-acked "$repo" "$acked_agy"
+acked_env=(ANTIGRAVITY_CONVERSATION_ID=conv-acked ANDERTON_AGY_NAME=agy-acked "${herdr_env[@]}" HERDR_PANE_ID=w9:p80)
+in_agy "$acked_jobs" "${acked_env[@]}" -- "$scripts/claim.sh" --project acked
+acked_record=$(grep -l '"scope":"acked"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
+acked_claim=$(jq -r .claimId "$acked_record")
+acked_mailbox=$(bash -c '. "$1/session-lib.sh" && mailbox_dir "$2" acked' mailbox "$scripts" "$repo")
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/role-message.sh" --project acked 'QUESTION: Example question to hear once.'
+acked_pending="${acked_record%.json}.$(agy_id "$acked_record").pending"
+staged=""
+for _ in $(seq 1 150); do
+  if grep -qsF "Example question to hear once." "$acked_pending/message"; then staged=1; break; fi
+  sleep 0.2
+done
+check "a message to an agy Anderton is staged for it" [ -n "$staged" ]
+in_agy "$acked_jobs" "${acked_env[@]}" -- "$scripts/watch.sh" --agy-listen "$acked_record"
+# shellcheck disable=SC2031 # in_agy sets out in this shell
+acked_notice=$(printf '%s\n' "$out" | sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' | head -n 1)
+check "and its listener offers it" eval '[ -n "$acked_notice" ] && contains "Example question to hear once."'
+kill "$acked_agy"
+wait "$acked_agy" 2>/dev/null || true
+start_agy conv-acked
+acked_agy=$agy_pid acked_jobs=$agy_jobs
+agent_in w9:p80 agy idle conv-acked "$repo" "$acked_agy"
+in_agy "$acked_jobs" "${acked_env[@]}" -- "$scripts/claim.sh" --project acked
+check "agy resumed on that conversation in that pane re-claims the role, keeping its claim id" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .claimId "$acked_record")" = "$acked_claim" ]'
+listener_job "$acked_jobs" "$acked_record" "$acked_notice" "${acked_env[@]}"
+committed=""
+for _ in $(seq 1 150); do
+  if ! grep -qsF "Example question to hear once." "$acked_mailbox"/[0-9]*.json; then committed=1; break; fi
+  sleep 0.2
+done
+check "its next listener, started with that notice's id, is the receipt: the message leaves the role's mailbox" [ -n "$committed" ]
+sleep 1
+check "and it is not offered again" eval '! grep -qsF "Example question to hear once." "$bg_job.out" "${acked_record%.json}".*.pending/message'
+stop_listeners "$acked_record" "$bg_job"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures agy-anderton check(s) failed"

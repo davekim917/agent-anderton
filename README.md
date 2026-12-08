@@ -217,8 +217,18 @@ an agy worker's session, by the pane `spawn.sh` recorded for it. The claim recor
 the watch reports a change in any of them. The claim is named `agy-<checkout>`, plus `-<project>` for a named project.
 It claims with `claim.sh`, or `claim.sh --project <name>`, as any Anderton does. The role is live while herdr shows that
 agy process in that pane, in that checkout, so it survives `/clear`, which starts a new conversation in the same
-process, as a Claude Anderton's role does. It is free once herdr says the pane is gone or shows any other process there,
-or agy was quit and relaunched there. An answer from herdr that is incomplete or that it cannot read is no evidence either
+process, as a Claude Anderton's role does. The claim also records the conversation that agy process has open, read from
+the lock agy holds for it in `~/.gemini/antigravity-cli/presence/`, and moves to whatever conversation that lock names
+later, at the holder's own turn's end. An agy that resumes that conversation in the same pane (`agy -c`, or
+`--conversation=<id>`) after the recorded process ended, from a directory whose workspace hooks the claim checked,
+holds the role at once, with its claim id, session id, probe and mailbox, so a notice staged before the resume is
+acknowledged once: its turn's end, its inbox listener or `claim.sh` moves the claim to the new process, under the
+repository lock, and starts its watch again. Until then its inbox listener has not started, and what is sent to it
+waits. A turn's end also starts the
+holder's watch again when it has ended. It is free once herdr says the pane is
+gone or shows any other process there, or agy was quit and relaunched there on another conversation, or on one whose
+lock cannot be read. A claim made before this version records no conversation, so a resume frees it until it is
+claimed again. An answer from herdr that is incomplete or that it cannot read is no evidence either
 way: the role stays held and its watch keeps running. After an update of these scripts, an agy Anderton's running watch
 cannot list its workers: run `claim.sh` again, which replaces it, and `waiting.sh` says so until then.
 
@@ -423,6 +433,25 @@ The workers keep running. Start a new session, give it the same name, and run `/
 the role once the old session has exited. Then ask the workers where they stand, since a report
 sent while no session had that name may not have arrived.
 
+Whether a role has a holder is one judgment, `role_liveness` in `session-lib.sh`: live, vacant, or unknown.
+`claim.sh` (without `--take-over`), `release.sh`, `role-message.sh` and nanoclaw's probe all ask it, under the
+repository lock. Only a confirmed end is vacant. A read that fails or cannot be resolved is unknown: a registry entry
+that cannot be read, a Claude session registered under a new process, an agy process in the holder's pane whose open
+conversation cannot be read, or an agy claim that records no conversation. Unknown is never released, claimed over or
+reported vacant.
+
+A role with no live holder is not left silent. What is sent to it waits in its mailbox for its next holder, and
+`waiting.sh` lists it, with the messages waiting and the commands that re-claim or retire it, until it is held again or
+released. The repository Anderton hears of a role newly vacant once, through its probe (nanoclaw's
+`scripts/anderton-probe`, its `roles` source); roles already vacant when that source first ran are named in one line.
+
+**`release.sh [--root <path>] (--project <name> | --repository) ['<reason>']`** retires a role that has no live
+holder, on purpose. `--project` names a project's role and `--repository` the repository's own, so a project named
+"repository" is never taken for it. It refuses any role `role_liveness` does not find vacant (exit 3). A message an
+earlier version left in the claim itself goes to the role's mailbox first; the claim then records who released it, when
+and why, and one rename moves it to `~/.claude/anderton/released/`. The role's mailbox stays, so whoever claims it next
+still receives what was sent to it. Claiming the role again brings it back.
+
 For Codex, resume its exact thread. Closing a pane or restarting the daemon
 leaves the claim in place. Archive the thread to release its claim, or have
 the replacement session use `--take-over` after you authorize it.
@@ -540,18 +569,20 @@ another's tab or workers, relays a worker's progress, reports routine status upw
 to approve anything: your approvals come from you. This is the skill's instruction, not a guardrail; no
 script checks whether a message is warranted.
 
-`role-message.sh --to <name or scope> '<message>'` reaches any live Anderton on the machine, in any
-repository or project, whatever runtime either end runs (`--root <path>` narrows it to one
-repository; with no `--to` it goes to the repository's Anderton). A name or scope is looked up in your own
-repository first, and on the whole machine when no live Anderton there matches. Each message is its own file
+`role-message.sh --to <name or scope> '<message>'` reaches an Anderton in your own claim's repository, wherever
+you run it from, whatever runtime either end runs; `--root <path>` reaches one in another repository, and with no `--to` it goes to the
+repository's Anderton. A name or scope is never looked up machine-wide, where the same name can be another
+repository's role: one with no match in the repository fails, saying to pass `--root`. Each message is its own file
 in the role's mailbox, `~/.claude/anderton/mailbox/<role key>/`, keyed by repository and scope as the claim file is,
 written whole and then renamed into place, so senders need no lock and never overwrite each other. The recipient's watch delivers the oldest first
 when that Anderton is idle and deletes it only on the delivery's receipt; a busy lock only delays it. A claim's
 re-claim, rebind, `/clear` or take-over never touches the mailbox, and a message is addressed to the role, so
 a session that takes the role over receives what its predecessor had not. It refuses only a sender that holds
 no role, a blank message, a kind with nothing after it, a word-for-word repeat between the same two sessions within
-`ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), a claim that is gone, and an address that
-matches no live Anderton or more than one, listing the live ones. Two Claude Andertons can also use
+`ANDERTON_REPEAT_WINDOW` (never from the repository's Anderton), and an address that matches no live Anderton or more
+than one, listing the live ones. An address whose only match is a role with no live holder is not refused: the message
+waits in that role's mailbox for whoever claims it next, and the sender is told so. Two such roles are refused as
+ambiguous. Two Claude Andertons can also use
 `SendMessage`.
 
 Each message is written once, to the one place the recipient reads. A claim made by this version records its
@@ -586,7 +617,8 @@ One session holds one role per repository: a session holding the repository's ro
 project's is refused (exit 3), `--take-over` included. The record names a Claude Code process (its
 pid plus its registry start time) and the session it runs, and the watch keeps both current, so the
 role survives `/clear` (same process, new session id), `--resume` (same session, new process) and
-`/restart` (same process, new start time). The watch takes a role back only for the session that
+`/restart` (same process, new start time). An agy claim survives a resume of its conversation in its pane the same
+way (above). The watch takes a role back only for the session that
 held it, and never from a live holder; any other session still claims it explicitly, with
 `--take-over` while its holder is live.
 Codex records its daemon home, thread UUID and original directory. An unloaded

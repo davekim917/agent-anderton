@@ -64,7 +64,7 @@ fi
 
 provider=$(invoking_provider)
 pid=$(invoking_pid)
-codex_home="" codex_dir="" name="" agy_pane="" agy_socket="" agy_dir="" agy_pid="" agy_start="" agy_home="" agy_dirs=()
+codex_home="" codex_dir="" name="" agy_pane="" agy_socket="" agy_dir="" agy_pid="" agy_start="" agy_home="" agy_conv="" agy_dirs=()
 root=$(invoking_root)
 if [ "$provider" = agy ]; then
   agy_pane=${HERDR_PANE_ID:-} agy_socket=${HERDR_SOCKET_PATH:+$(resolve_path "$HERDR_SOCKET_PATH")} agy_dir=${ANDERTON_AGY_DIR:-}
@@ -95,6 +95,8 @@ if [ "$provider" = agy ]; then
     exit 1
   fi
   HOME=$agy_home require_registered_agy_copy
+  # The conversation it has open, which a resume in this pane opens again (agy_check).
+  agy_conv=$(agy_conversation "$agy_pid" "$agy_home")
   # agy loads workspace hooks from each directory between its working directory and the top of the checkout.
   agy_cwd=$(proc_cwd "$agy_pid")
   case $agy_cwd in
@@ -152,6 +154,8 @@ if [ -n "$scope" ]; then role="$role, project $scope"; fi
 state=$(holder_path "$root" "$scope")
 mkdir -p "$holders"
 take_repository_lock "$root"
+# Read again under the lock: the holder's own turn end may have recorded a newer conversation while this ran.
+if [ "$provider" = agy ]; then agy_conv=$(agy_conversation "$agy_pid" "$agy_home"); fi
 worker=$(managed_invoker "$root" "$provider" "$sid" "${codex_home:-$pid}" "$codex_dir")
 if [ -n "$worker" ]; then
   echo "This session is managed as worker '$(jq -r .name "$worker")'. Its Anderton must release it before it can claim a role."
@@ -194,19 +198,30 @@ if [ -n "$rebind" ]; then
   fi
 fi
 
-if [ -n "$record" ] && [ -z "$force" ] && ! caller_matches_claim "$record"; then
-  health=$(claim_state "$record")
-  if [ "$health" != gone ]; then
+# Its own Claude session, resumed in another process, re-claims; anyone else only a role with no holder, judged once, as
+# release.sh does: a holder that cannot be ruled out is not displaced without --take-over.
+if [ -n "$record" ] && [ -z "$force" ] && ! caller_matches_claim "$record" &&
+  ! { [ "$provider" = claude ] && [ "$(record_provider "$record")" = claude ] &&
+    [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null || true)" = "$sid" ]; }; then
+  health=$(role_liveness "$record")
+  if [ "$health" != vacant ]; then
     hname=$(claim_name "$record")
     if [ "$(record_provider "$record")" = claude ]; then
       hpid=$(jq -r '.pid // empty' "$record")
       hsid=$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null || true)
-      echo "$role is held by live session '${hname:-unknown}' (pid $hpid, session ${hsid:-unknown})."
+      if [ "$health" = live ]; then
+        echo "$role is held by live session '${hname:-unknown}' (pid $hpid, session ${hsid:-unknown})."
+      else
+        echo "$role is held by session '${hname:-unknown}' (pid $hpid, session ${hsid:-unknown}), whose end cannot be confirmed (liveness: $health)."
+      fi
     else
       hsid=$(jq -r '.sessionId // empty' "$record" 2>/dev/null || true)
       echo "$role is held by $(record_provider "$record") session ${hsid:-unknown} (${hname:-unknown}, liveness: $health)."
     fi
-    echo "Rerun with --take-over only if the user says so."
+    case $health in
+      "unknown: "*) echo "Whether that holder has ended cannot be told: ${health#unknown: }. Resolve that, then claim again; or rerun with --take-over only if the user says the holder has ended." ;;
+      *) echo "Rerun with --take-over only if the user says so." ;;
+    esac
     exit 3
   fi
 fi
@@ -252,6 +267,12 @@ if [ -n "$same_holder" ]; then
   claim_id=$(jq -r '.claimId // empty' "$record" 2>/dev/null || true)
 fi
 claim_id=${claim_id:-$(new_claim_id)} || { echo "Could not make a claim id." >&2; exit 1; }
+if [ -n "$same_holder" ] && [ -z "$agy_conv" ]; then agy_conv=$(jq -r '.agyConversation // empty' "$record" 2>/dev/null || true); fi
+# An agy that resumed the claim's conversation keeps the claim's session id too: what was staged for it is kept under it.
+if [ -n "$same_holder" ] && [ "$provider" = agy ] && [ "$(record_provider "$record")" = agy ]; then
+  sid=$(jq -r '.sessionId // empty' "$record" 2>/dev/null || true)
+  sid=${sid:-$(invoking_session)}
+fi
 # A take-over from another holder, whether or not it still runs, is logged once the claim has changed, so a mistaken
 # one is seen and handed back. The displaced holder is the one the claim names: by now the registry may give its pid
 # to another session.
@@ -272,7 +293,8 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg provider "$provider" --arg codex_home "$codex_home" --arg codex_dir "$codex_dir" --arg name "$name" \
   --arg claude_report_since "$claude_report_since" --argjson previous_claude "$previous_claude" \
   --arg agy_pane "$agy_pane" --arg agy_socket "$agy_socket" --arg agy_dir "$agy_dir" --arg agy_pid "$agy_pid" --arg agy_start "$agy_start" \
-  --arg agy_home "$agy_home" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
+  --arg agy_home "$agy_home" --arg agy_conv "$agy_conv" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
+  --arg claude_name "$(if [ "$provider" = claude ]; then jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true; fi)" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
   '{root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
     sessionId: $sid, claimId: $claim_id, claimedAt: $at, inbox: "mailbox-1"}
@@ -281,7 +303,9 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
       elif $provider == "agy" then {dir: $agy_dir, name: $name, pane: $agy_pane, socket: $agy_socket, agyPid: ($agy_pid | tonumber), agyStart: $agy_start,
                                     agyHome: $agy_home, agyWorkspaces: $agy_dirs,
                                     claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
-      else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)} end)
+                                   + (if $agy_conv == "" then {} else {agyConversation: $agy_conv} end)
+      else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)}
+           + (if $claude_name == "" then {} else {name: $claude_name} end) end)
    + (if $probe == null then {} else {probe: $probe} end)
    + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"
 mv "$state.tmp" "$state"
@@ -333,9 +357,7 @@ elif [ "$provider" = agy ]; then
         ;;
     esac
   fi
-  # agy ends a tool's processes when its command returns, so the watch runs in a session of its own.
-  python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$anderton_scripts/watch.sh" --agy "$state"
+  start_agy_watch "$state"
   echo "$role claimed by agy session $sid ($name, herdr pane $agy_pane)."
   echo "Start the role's inbox listener now: $(agy_listener_start "$state"). It ends with the watch's next message, which agy then hands you, and its output says how to start it again. Nothing is typed into this pane: while no listener runs, messages wait, and agy's Stop hook says to start one at the end of your next turn."
   if ! jq -e 'has("agent-anderton-agy-inbox")' "$agy_home/.gemini/config/hooks.json" >/dev/null 2>&1; then

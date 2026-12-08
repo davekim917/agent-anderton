@@ -249,7 +249,7 @@ record_provider() {
 }
 
 caller_matches_claim() {
-  local p codex
+  local p codex start
   [ -f "$1" ] && [ "$(record_provider "$1")" = "$(invoking_provider)" ] || return 1
   if [ "$(invoking_provider)" = agy ]; then
     # The role's watch reads and sweeps for it, and only where a script says it may (anderton_watch_reads).
@@ -257,11 +257,16 @@ caller_matches_claim() {
     # The agy process this shell runs under, verified by agy_session_env, in the claim's herdr socket and pane.
     [ -n "${ANDERTON_AGY_PID:-}" ] && [ -n "${HERDR_SOCKET_PATH:-}" ] && descends_from "$ANDERTON_AGY_PID" || return 1
     [ "$(resolve_path "$(jq -r '.socket // empty' "$1" 2>/dev/null)")" = "$(resolve_path "$HERDR_SOCKET_PATH")" ] || return 1
-    jq -e --argjson pid "$ANDERTON_AGY_PID" --arg start "$(proc_start "$ANDERTON_AGY_PID")" --arg pane "${HERDR_PANE_ID:-}" '
-      $start != "" and .agyPid == $pid and .agyStart == $start and .pane == $pane' "$1" >/dev/null 2>&1 || return 1
+    start=$(proc_start "$ANDERTON_AGY_PID")
+    jq -e --argjson pid "$ANDERTON_AGY_PID" --arg start "$start" --arg pane "${HERDR_PANE_ID:-}" '
+      $start != "" and .pane == $pane and ((.agyPid == $pid and .agyStart == $start) or (.agyConversation // "") != "")' \
+      "$1" >/dev/null 2>&1 || return 1
     # And herdr has not since shown that process gone from its pane; an answer it cannot read keeps the role.
     agy_check "$1"
     case $agy_state in gone | elsewhere) return 1 ;; esac
+    jq -e --argjson pid "$ANDERTON_AGY_PID" --arg start "$start" '.agyPid == $pid and .agyStart == $start' "$1" >/dev/null 2>&1 && return 0
+    # Or it is the claim's conversation, resumed in the claim's pane by a new agy process once the recorded one ended.
+    [ "$agy_state" = running ] && [ "$agy_resumed" = "$ANDERTON_AGY_PID" ] && [ "$agy_resumed_start" = "$start" ]
   elif [ "$(invoking_provider)" = codex ]; then
     # The claim names the conversation and the home it runs on: the same thread opened on another account's home does
     # not hold it until codex-anderton.sh --move hands the claim over.
@@ -282,8 +287,10 @@ agy_watch_bound() {
   [ -n "${ANDERTON_AGY_WATCH_CLAIM:-}" ] && [ "$ANDERTON_AGY_WATCH_CLAIM" = "$1" ] || return 1
   { read -r wpid _ _ wstart < "${1%.json}.watch"; } 2>/dev/null || return 1
   [ -n "${wstart:-}" ] && descends_from "$wpid" && process_start_matches "$wpid" "$wstart" || return 1
-  # Still the claim that watch serves, and not one herdr has since shown gone from its pane.
-  jq -e --arg id "${ANDERTON_AGY_WATCH_CLAIM_ID:-}" '$id != "" and .claimId == $id' "$1" >/dev/null 2>&1 || return 1
+  # Still the claim that watch serves, held by the agy process it was started for (a resume's process has a watch of its
+  # own), and not one herdr has since shown gone from its pane.
+  jq -e --arg id "${ANDERTON_AGY_WATCH_CLAIM_ID:-}" --arg holder "${ANDERTON_AGY_WATCH_HOLDER:-}" \
+    '$id != "" and .claimId == $id and $holder == "\(.agyPid):\(.agyStart)"' "$1" >/dev/null 2>&1 || return 1
   agy_check "$1"
   case $agy_state in gone | elsewhere) return 1 ;; esac
 }
@@ -408,8 +415,13 @@ claim_name() {
   if [ "$(record_provider "$1")" != claude ]; then
     jq -r '.name // .sessionId // empty' "$1" 2>/dev/null
   else
+    # The registry's name only while it is the holder's: a pid can go to another session. Else the name it was claimed under.
     p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
-    jq -r '.name // empty' "$sessions/$p.json" 2>/dev/null || true
+    if [ -n "$p" ] && is_holder "$sessions/$p.json" "$1"; then
+      jq -r '.name // empty' "$sessions/$p.json" 2>/dev/null || true
+    else
+      jq -r '.name // empty' "$1" 2>/dev/null || true
+    fi
   fi
 }
 
@@ -1048,13 +1060,17 @@ place_state() {
 #     herdr gave its last ended turn and its last status change, or nothing;
 #   agy_why: what "elsewhere" or "gone" means here, or that a running worker's worktree was removed under it; with it,
 #     agy_left: exited (no agy in the pane), replaced (the pane shows another agent or agy session) or moved (its own
-#     agy session, in another directory).
+#     agy session, in another directory);
+#   agy_resumed, agy_resumed_start: for a claim whose recorded agy process has ended, the new agy process in its pane that
+#     has the claim's conversation open (a resume), and its start time; otherwise nothing.
 # An agy whose directory is deleted is still where it was: Linux shows that directory as "<dir> (deleted)". Until a
 # worker's record binds its agy session, the process spawn.sh launched is its identity.
 # shellcheck disable=SC2034 # the scripts that source this file read what it sets
 agy_check() {
-  local socket pane dir instance apid astart launched="" out got_instance got_pane bound=yes
+  local socket pane dir instance apid astart launched="" out got_instance got_pane bound=yes pane_gone="" conv home next next_start
+  local next_home next_cwd next_conv agy_unresolved=""
   agy_state=unknown agy_status="" agy_agent="" agy_cwd="" agy_session="" agy_seq="" agy_change="" agy_left="" agy_why=""
+  agy_resumed="" agy_resumed_start=""
   socket=$(jq -r '.socket // empty' "$1") pane=$(jq -r '.pane // empty' "$1") dir=$(jq -r '.dir // empty' "$1")
   instance=$(jq -r '.agyInstance // empty' "$1") apid=$(jq -r '.agyPid // empty' "$1") astart=$(jq -r '.agyStart // empty' "$1")
   if [ -z "$instance$apid" ]; then
@@ -1102,6 +1118,7 @@ EOF
           else "unknown" end
       end' 2>/dev/null) || bound=unknown
     [ -n "$bound" ] || bound=unknown
+    [ "$bound" != gone ] || pane_gone=1
     if [ "$bound" != gone ]; then
       if process_gone "$apid"; then
         bound=gone
@@ -1113,10 +1130,45 @@ EOF
         esac
       fi
     fi
+    # A claim's conversation resumed in its pane (agy --conversation or -c) by a new agy process, once the recorded
+    # process has ended, still holds the claim: the pane's one agy process, on the claim's home, holding that
+    # conversation open. A conversation that cannot be read is not that one.
+    # Another agy process in the pane whose identity cannot be read, or a claim that records no conversation to match it
+    # against, may be that resume: the claim's state is unknown then, never gone.
+    conv=$(jq -r '.agyConversation // empty' "$1") home=$(jq -r '.agyHome // empty' "$1")
+    if [ "$bound" != yes ] && [ "$bound" != unknown ] && [ -z "$pane_gone" ] &&
+      ! jq -e 'has("worktree")' "$1" >/dev/null 2>&1 &&
+      { process_gone "$apid" || [ "$(proc_start "$apid")" != "$astart" ]; }; then
+      next=$(printf '%s' "$out" | jq -r '[.result.process_info.foreground_processes[]? | select(.name == "agy" and (.pid | type) == "number")
+        | .pid] | if length == 1 then .[0] | tostring else empty end' 2>/dev/null) || next=""
+      if [ -n "$next" ] && [ "$next" != "$apid" ]; then
+        next_start=$(proc_start "$next") next_home=$(proc_home "$next")
+        # On another home it is another agy, which never resumes this one's conversation: only on the claim's home is
+        # what it has open looked up.
+        if [ -n "$home" ] && [ -n "$next_home" ] && [ "$next_home" != "$home" ]; then
+          :
+        elif [ -z "$conv" ]; then
+          agy_unresolved="the agy now in its pane (pid $next) could be its resume, but the claim records no conversation to match"
+        elif [ -z "$home" ] || [ -z "$next_start" ] || [ -z "$next_home" ]; then
+          agy_unresolved="the agy now in its pane (pid $next) could be its resume, but its start or home, or the claim's, cannot be read"
+        else
+          next_conv=$(agy_conversation "$next" "$home") next_cwd=$(proc_cwd "$next")
+          if [ -z "$next_conv" ] || [ -z "$next_cwd" ]; then
+            agy_unresolved="the agy now in its pane (pid $next), on its home, could be its resume, but what it has open cannot be read"
+          # From a directory the claim checked agy's workspace hooks in: one below it could load hooks never checked.
+          elif [ "$next_conv" = "$conv" ] &&
+            jq -e --arg cwd "$next_cwd" '((.agyWorkspaces // [.dir]) | index($cwd)) != null' "$1" >/dev/null 2>&1; then
+            bound=yes agy_resumed=$next agy_resumed_start=$next_start
+          fi
+        fi
+      fi
+    fi
   fi
   # Another agy stands where the launched one did.
   if [ -n "$launched" ] && [ "$bound" = gone ]; then bound=no; fi
-  if [ "$bound" = gone ]; then
+  if [ "$bound" = gone ] && [ -n "$agy_unresolved" ]; then
+    agy_state=unknown agy_why="its agy process has ended; $agy_unresolved."
+  elif [ "$bound" = gone ]; then
     agy_state=gone agy_left=exited agy_why="its agy process has ended."
   elif [ -n "$got_pane" ] && [ "$got_pane" != "$pane" ]; then
     agy_state=unknown
@@ -1136,6 +1188,234 @@ EOF
   else
     agy_state=unknown
   fi
+}
+
+# The conversation ids of the lines of standard input that name a lock file in presence folder $1. Its own function, since
+# bash 3.2 cannot parse a case statement inside a command substitution.
+agy_lock_ids() {
+  local f
+  while IFS= read -r f; do
+    case $f in "$1"/*.lock) f=${f#"$1"/} f=${f%.lock} ;; *) continue ;; esac
+    case $f in '' | *[!A-Za-z0-9-]*) ;; *) printf '%s\n' "$f" ;; esac
+  done
+}
+
+# The conversation agy process $1, running with home $2, has open: the one lock it holds in agy's presence folder, named
+# by the conversation's id. Nothing when it holds none or several, or its open files cannot be read.
+agy_conversation() {
+  local dir ids f
+  dir=$(cd "$2/.gemini/antigravity-cli/presence" 2>/dev/null && pwd -P) || return 0
+  case ${1:-} in '' | *[!0-9]*) return 0 ;; esac
+  if [ -d "/proc/$$/fd" ]; then
+    ids=$(for f in /proc/"$1"/fd/*; do readlink "$f" 2>/dev/null || true; done)
+  else
+    ids=$(lsof -a -p "$1" -Fn 2>/dev/null | sed -n 's/^n//p')
+  fi
+  ids=$(printf '%s\n' "$ids" | agy_lock_ids "$dir" | sort -u)
+  if [ -n "$ids" ] && [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" = 1 ]; then printf '%s\n' "$ids"; fi
+  return 0
+}
+
+# Starts the watch of agy claim $1 beside agy, not under it: agy ends a tool's processes when its command returns, so the
+# watch runs in a session of its own.
+start_agy_watch() {
+  python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$anderton_scripts/watch.sh" --agy "$1"
+}
+
+# True while the watch agy claim $1's .watch file names still runs.
+agy_watch_running() {
+  local wpid wstart
+  { read -r wpid _ _ wstart < "${1%.json}.watch"; } 2>/dev/null || return 1
+  [ -n "${wstart:-}" ] && process_start_matches "$wpid" "$wstart" || return 1
+  case $(ps -ww -o command= -p "$wpid" 2>/dev/null) in *watch.sh*) return 0 ;; esac
+  return 1
+}
+
+# Points agy claim $1 at the agy process that resumed its conversation in its pane (agy_check's agy_resumed), judged and
+# written under the repository lock, and only while the claim keeps the claim id it had when this was called. The claim
+# keeps its claim id and its session id, so its probe, its mailbox and a notice staged before the resume stay its own,
+# and the notice is committed once. Starts its watch: the one before left with the process.
+agy_rebind() {
+  local root claim
+  root=$(jq -r '.root // empty' "$1" 2>/dev/null) claim=$(jq -r '.claimId // empty' "$1" 2>/dev/null)
+  [ -n "$root" ] && [ -n "$claim" ] || return 1
+  (
+    take_repository_lock "$root"
+    [ "$(jq -r '.claimId // empty' "$1" 2>/dev/null)" = "$claim" ] || exit 1
+    agy_check "$1"
+    [ "$agy_state" = running ] && [ -n "$agy_resumed" ] || exit 1
+    updated=$(mktemp "$1.XXXXXX") || exit 1
+    if ! jq --argjson pid "$agy_resumed" --arg start "$agy_resumed_start" '.agyPid = $pid | .agyStart = $start' "$1" > "$updated" ||
+      ! mv -f "$updated" "$1"; then
+      rm -f "$updated"
+      exit 1
+    fi
+  ) || return 1
+  start_agy_watch "$1"
+}
+
+# Records the conversation agy claim $1's holder has open, read from its lock under the repository lock, when it differs
+# from the one recorded: /clear can start a new conversation in the same process, and a later resume opens that one. Only
+# the holder's own turn end calls this, so what it writes is what that process has open now, never an older read.
+agy_follow_conversation() {
+  local root claim
+  root=$(jq -r '.root // empty' "$1" 2>/dev/null) claim=$(jq -r '.claimId // empty' "$1" 2>/dev/null)
+  [ -n "$root" ] && [ -n "$claim" ] || return 1
+  (
+    take_repository_lock "$root"
+    # Still the claim, and the process, the caller was judged to hold.
+    held_pid=$(jq -r '.agyPid // empty' "$1") held_start=$(jq -r '.agyStart // empty' "$1")
+    [ "$(jq -r '.claimId // empty' "$1")" = "$claim" ] && [ "$held_pid" = "${ANDERTON_AGY_PID:-}" ] || exit 1
+    [ -n "$held_pid" ] && [ -n "$held_start" ] && [ "$(proc_start "$held_pid")" = "$held_start" ] || exit 1
+    conv=$(agy_conversation "$held_pid" "$(jq -r '.agyHome // empty' "$1")")
+    [ -n "$conv" ] && [ "$conv" != "$(jq -r '.agyConversation // empty' "$1")" ] || exit 0
+    updated=$(mktemp "$1.XXXXXX") || exit 1
+    if ! jq --arg conv "$conv" '.agyConversation = $conv' "$1" > "$updated" || ! mv -f "$updated" "$1"; then
+      rm -f "$updated"
+      exit 1
+    fi
+  )
+}
+
+# registered_start <pid> <startedAt ms> <procStart>: "match" when pid's start, read once, is the one the registry entry
+# names (procStart when it has one, else startedAt within a minute, or any start when it names neither), "differs" when
+# read and not, else "unread".
+registered_start() {
+  local start age drift
+  if [ -n "$3" ]; then
+    start=$(proc_start "$1")
+    if [ -z "$start" ]; then echo unread; elif [ "$start" = "$3" ]; then echo match; else echo differs; fi
+    return 0
+  fi
+  age=$(proc_age "$1")
+  if [ -z "$age" ]; then echo unread; return 0; fi
+  if [ -z "$2" ]; then echo match; return 0; fi
+  drift=$(( $(date +%s) - age - $2 / 1000 ))
+  if [ "$drift" -ge -60 ] && [ "$drift" -le 60 ]; then echo match; else echo differs; fi
+}
+
+# role_liveness <claim>: "live", "vacant" or "unknown: <evidence>", the one judgment of whether a role has a holder, for
+# every provider. Only a confirmed end is vacant. A read that fails or cannot be resolved is unknown, naming what could
+# not be read, and unknown never releases, displaces or reports a role as vacant. Callers that act on it hold the
+# repository lock (role_liveness_locked).
+#   Claude: live while its session runs in a live registered process (its own, restarted in place, or another after
+#     claude --resume); vacant once the recorded process has ended and no registry entry that could be that session
+#     is left unread, or once its pid runs another session or a process that is not Claude Code's.
+#   Codex: the plugin's claim-state, its "gone" vacant.
+#   agy: agy_check, whose "unknown" covers an agy in the pane that could be the holder's resume.
+role_liveness() {
+  local p sid f reg_sid reg_pid reg_proc named doubt="" comm
+  if [ ! -f "$1" ] || ! jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+    echo "unknown: the claim $1 cannot be read"
+    return 0
+  fi
+  case $(record_provider "$1") in
+    claude)
+      if [ "$(claim_state "$1")" = live ]; then echo live; return 0; fi
+      p=$(jq -r '.pid // empty' "$1" 2>/dev/null) sid=$(jq -r '.sessionId // empty' "$1" 2>/dev/null)
+      case $p in '' | *[!0-9]*) echo "unknown: the claim $1 names no process"; return 0 ;; esac
+      [ -n "$sid" ] || { echo "unknown: the claim $1 names no session"; return 0; }
+      for f in "$sessions"/*.json; do
+        [ -e "$f" ] || continue
+        named=$(basename "$f" .json)
+        if ! reg_sid=$(jq -er 'if type == "object" then (.sessionId // "") else error("not an entry") end' "$f" 2>/dev/null); then
+          # Claude Code names each entry by its process: one for a process that has ended registers no one.
+          case $named in '' | *[!0-9]*) continue ;; esac
+          if ! process_gone "$named"; then
+            doubt="registry entry $f cannot be read, and its process $named still runs: if that process is not this session's, remove the file"
+          fi
+          continue
+        fi
+        [ "$reg_sid" = "$sid" ] || continue
+        reg_pid=$(jq -r '.pid // empty' "$f") reg_proc=$(jq -r '.procStart // empty' "$f")
+        case $reg_pid in '' | *[!0-9]*) continue ;; esac
+        if process_gone "$reg_pid"; then continue; fi
+        # One read of the process's start, compared with the entry: a read that fails is unknown, and only a read that
+        # matches is live. One that differs is a stale entry whose pid was reused.
+        case $(registered_start "$reg_pid" "$(jq -r '.startedAt // empty | floor' "$f")" "$reg_proc") in
+          match) echo live; return 0 ;;
+          differs) ;;
+          *) doubt="registry entry $f names this session, and its process $reg_pid runs, but that process's start cannot be read" ;;
+        esac
+      done
+      if ! process_gone "$p"; then
+        # Its process runs on. Registered again for its session since it claimed (a new registry start time), it was
+        # restarted in place and holds the role until its next turn's end rebinds the claim. Registered as when it
+        # claimed, the entry is stale (claim_state found the process is not the one registered): its pid was reused.
+        # Registered for another session, or, with no entry, running something that is not Claude Code, it is not
+        # the holder either.
+        if reg_sid=$(jq -er '.sessionId // empty' "$sessions/$p.json" 2>/dev/null) && [ -n "$reg_sid" ]; then
+          if [ "$reg_sid" = "$sid" ] &&
+            [ "$(jq -r '.startedAt // empty | floor' "$sessions/$p.json" 2>/dev/null)" != "$(jq -r '.startedAt // empty | floor' "$1" 2>/dev/null)" ]; then
+            echo live
+          elif [ -n "$doubt" ]; then
+            echo "unknown: $doubt"
+          else
+            echo vacant
+          fi
+          return 0
+        fi
+        comm=$(ps -o comm= -p "$p" 2>/dev/null) || comm=""
+        case $comm in
+          '') echo "unknown: the claim's process $p still runs, with no registry entry, and what it runs cannot be read" ;;
+          *claude*) echo "unknown: the claim's process $p still runs Claude Code, with no registry entry ($sessions/$p.json)" ;;
+          *) if [ -n "$doubt" ]; then echo "unknown: $doubt"; else echo vacant; fi ;;
+        esac
+        return 0
+      fi
+      if [ -n "$doubt" ]; then echo "unknown: $doubt"; else echo vacant; fi
+      ;;
+    agy)
+      agy_check "$1"
+      case $agy_state in
+        running) echo live ;;
+        gone | elsewhere) echo vacant ;;
+        *) echo "unknown: ${agy_why:-herdr could not say what runs in its pane}" ;;
+      esac
+      ;;
+    *)
+      f=$(claim_state "$1")
+      case $f in live) echo live ;; gone) echo vacant ;; *) echo "unknown: the plugin's claim-state answered '$f' for $1" ;; esac
+      ;;
+  esac
+}
+
+# role_liveness_locked <claim>: role_liveness under its repository's lock, or unknown when the lock cannot be had.
+role_liveness_locked() {
+  local root out
+  root=$(jq -r '.root // empty' "$1" 2>/dev/null)
+  [ -n "$root" ] || { echo unknown; return 0; }
+  out=$( (take_repository_lock "$root" && role_liveness "$1") 2>/dev/null) || out=""
+  case $out in live | vacant | "unknown: "*) echo "$out" ;; *) echo "unknown: the repository lock of $root could not be taken" ;; esac
+}
+
+# role_release_command <claim>: the release.sh command that retires it, naming a project's role by --project and the
+# repository's by --repository, so a project named "repository" is never taken for it.
+role_release_command() {
+  local scope
+  scope=$(jq -r '.scope // empty' "$1" 2>/dev/null)
+  if [ -n "$scope" ]; then
+    printf "%q --root %q --project %q '<reason>'\n" "$anderton_scripts/release.sh" "$(jq -r '.root' "$1")" "$scope"
+  else
+    printf "%q --root %q --repository '<reason>'\n" "$anderton_scripts/release.sh" "$(jq -r '.root' "$1")"
+  fi
+}
+
+# vacant_role_line <claim>: "<role> has no live holder; re-claim with <command>", on one line, with how to resume an agy
+# holder's conversation when the claim names one.
+vacant_role_line() {
+  local scope root role command
+  scope=$(jq -r '.scope // empty' "$1" 2>/dev/null)
+  root=$(jq -r '.root // empty' "$1" 2>/dev/null)
+  if [ -n "$scope" ]; then role="Anderton role for project $scope in $root"; else role="Anderton role for repository $root"; fi
+  printf -v command '%q%s' "$anderton_scripts/claim.sh" "${scope:+ --project $(printf '%q' "$scope")}"
+  printf '%s has no live holder; re-claim with %s, from a session in %s' "$role" "$command" "$root"
+  if [ "$(record_provider "$1")" = agy ] && [ -n "$(jq -r '.agyConversation // empty' "$1")" ]; then
+    printf ', or resume its agy conversation in herdr pane %s with agy --dangerously-skip-permissions --conversation=%s' \
+      "$(jq -r '.pane // empty' "$1")" "$(jq -r '.agyConversation' "$1")"
+  fi
+  printf '\n'
 }
 
 # The settings for an agy session that trusts folder $1: agy asks whether to trust each new folder, and extends the
