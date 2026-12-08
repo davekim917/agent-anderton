@@ -356,8 +356,10 @@ id_slow=$(jq -r .id "$req_slow")
 offer "$req_slow" allow 0f2a "$claim_lead"
 for _ in $(seq 1 1200); do [ -s "$work/hook.slow.rc" ] && break; sleep 0.1; done
 check "an answer whose last checks outlast the wait goes out as no decision, reported expired" \
-  eval 'no_decision slow && [ "$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)" = expired ]' ||
-  echo "  hook said [$(hook_says slow)], exit $(cat "$work/hook.slow.rc" 2>/dev/null), receipt [$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)]"
+  eval 'no_decision slow && [ "$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)" = expired ] || {
+    echo "  hook said [$(hook_says slow)], exit $(cat "$work/hook.slow.rc" 2>/dev/null), receipt [$(cat "$requests/$id_slow".receipt.* 2>/dev/null)], files [$(ls "$requests" | grep "$id_slow" | tr "\n" " ")]"
+    false
+  }'
 
 # Waiting runs out: no decision, so the session's own prompt stands.
 relay_wait=2 ask lead-worker wait '{"command":"touch nobody-answers"}'
