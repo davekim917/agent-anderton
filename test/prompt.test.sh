@@ -127,7 +127,15 @@ offer_text() { # offer_text <request file> <allow|deny> <nonce> <claim>: an answ
   printf '%s %s %s %s %s\n' "$2" "$(sha "$1")" "$3" "$binding" "$4"
 }
 offer() { # offer <request file> <allow|deny> <nonce> <claim> [suffix]: publishes that answer, under that file suffix
-  offer_text "$1" "$2" "$3" "$4" > "$requests/$(jq -r .id "$1").decision.$3${5:-}"
+  local f
+  f="$requests/$(jq -r .id "$1").decision.$3${5:-}"
+  # Whole or not at all, as prompt.sh publishes: a polling hook would take a file still being written.
+  offer_text "$1" "$2" "$3" "$4" > "$f.part"
+  mv "$f.part" "$f"
+}
+put_offer() { # put_offer <decision file> <line>: publishes one offer line whole, as prompt.sh does
+  printf '%s\n' "$2" > "$1.part"
+  mv "$1.part" "$1"
 }
 receipt_is() { [ "$(cat "$requests/$(jq -r .id "$1").receipt.$2" 2>/dev/null)" = "$3" ]; }
 
@@ -192,7 +200,7 @@ check "an identical later request reads a new fingerprint" eval '[ -n "$req_agai
 prompt_as lead lead-worker yes "$fp_short"
 check "  and the old one answers nothing" eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.again.rc" ]'
 id_again=$(jq -r .id "$req_again")
-printf 'allow %s 0a0a\n' "$fp_short" > "$requests/$id_again.decision.0a0a"
+put_offer "$requests/$id_again.decision.0a0a" "allow $fp_short 0a0a"
 sleep 2
 check "a decision whose fingerprint isn't its request's is refused by the hook itself" eval '[ ! -s "$work/hook.again.rc" ] && [ "$(cat "$requests/$id_again.receipt.0a0a")" = refused ]'
 rm -f "$requests/$id_again.receipt.0a0a"
@@ -220,7 +228,7 @@ check "  and an answer after that answers nothing" eval '[ "$status" -eq 3 ]'
 blocked lead-worker
 ask lead-worker next '{"command":"touch the-next-one"}'
 req_next=$(request_for "touch the-next-one")
-printf 'allow %s 0b0b\n' "$fp_tab" > "$requests/$id_tab.decision.0b0b"
+put_offer "$requests/$id_tab.decision.0b0b" "allow $fp_tab 0b0b"
 sleep 2
 check "  nor does a late decision ever reach a later request" eval '[ ! -s "$work/hook.next.rc" ] && [ -f "$req_next" ]'
 rm -f "$requests/$id_tab.decision.0b0b"
@@ -230,7 +238,7 @@ sleep 1.5
 # The hook is held while both land, so it finds the answer and the tab's at the same look.
 hook_next=$(jq -r .hookPid "$req_next")
 kill -STOP "$hook_next"
-printf 'allow %s 0c0c\n' "$(sha "$req_next")" > "$requests/$id_next.decision.0c0c"
+put_offer "$requests/$id_next.decision.0c0c" "allow $(sha "$req_next") 0c0c"
 blocked lead-worker idle
 kill -CONT "$hook_next"
 check "  and a decision the hook takes once the tab has answered is reported late, never applied" \
@@ -312,7 +320,7 @@ req_cid=$(request_for "touch same-path-new-claim")
 line=$(offer_text "$req_cid" allow 0c1d "$claim_lead")
 cp "$claim_lead" "$work/lead-claim.bak"
 jq -c '.claimId = "a-later-claim"' "$work/lead-claim.bak" > "$claim_lead"
-printf '%s\n' "$line" > "$requests/$(jq -r .id "$req_cid").decision.0c1d"
+put_offer "$requests/$(jq -r .id "$req_cid").decision.0c1d" "$line"
 sleep 2.5
 check "an answer offered under a claim since replaced at the same path is dropped" \
   eval 'receipt_is "$req_cid" 0c1d notyours && [ ! -s "$work/hook.cid.rc" ]'
@@ -357,8 +365,7 @@ offer "$req_slow" allow 0f2a "$claim_lead"
 for _ in $(seq 1 1200); do [ -s "$work/hook.slow.rc" ] && break; sleep 0.1; done
 check "an answer whose last checks outlast the wait goes out as no decision, reported expired" \
   eval 'no_decision slow && [ "$(cat "$requests/$id_slow.receipt.0f2a" 2>/dev/null)" = expired ] || {
-    echo "  hook said [$(hook_says slow)], exit $(cat "$work/hook.slow.rc" 2>/dev/null), receipt [$(cat "$requests/$id_slow".receipt.* 2>/dev/null)], files [$(ls "$requests" | grep "$id_slow" | tr "\n" " ")]"
-    false
+    echo "  hook said [$(hook_says slow)], exit $(cat "$work/hook.slow.rc" 2>/dev/null), receipt [$(cat "$requests/$id_slow".receipt.* 2>/dev/null)], files [$(ls "$requests" | grep "$id_slow" | tr "\n" " ")]"    false
   }'
 
 # Waiting runs out: no decision, so the session's own prompt stands.
@@ -431,12 +438,12 @@ cp "$side_reg" "$work/side-reg.bak"
 line_a=$(offer_text "$req_swb" allow 0b1a "$side_claim")
 line_b=$(offer_text "$req_swb" allow 0b1b "$side_claim")
 jq -c '.startedAt += 7000' "$work/side-reg.bak" > "$side_reg"
-printf '%s\n' "$line_a" > "$requests/$(jq -r .id "$req_swb").decision.0b1a"
+put_offer "$requests/$(jq -r .id "$req_swb").decision.0b1a" "$line_a"
 sleep 2.5
 check "an answer offered before its Anderton restarted in place is dropped" \
   eval 'receipt_is "$req_swb" 0b1a notyours && [ ! -s "$work/hook.swb.rc" ]'
 jq -c --argjson at "$(jq -r .startedAt "$side_reg")" '.startedAt = $at' "$work/side-claim.bak" > "$side_claim"
-printf '%s\n' "$line_b" > "$requests/$(jq -r .id "$req_swb").decision.0b1b"
+put_offer "$requests/$(jq -r .id "$req_swb").decision.0b1b" "$line_b"
 sleep 2.5
 check "  and so is one offered before its claim rebound" eval 'receipt_is "$req_swb" 0b1b notyours && [ ! -s "$work/hook.swb.rc" ]'
 prompt_as side side-worker yes "$(sha "$req_swb")"
