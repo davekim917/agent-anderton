@@ -231,26 +231,33 @@ def sweep_transcript(worker, claim, routes):
         stage.write_text(json.dumps(latest) + "\n")
 
 
-def notices_in_transcript(worker, markers):
-    """The markers found in a notice the session received: one queued for it, or a task notification."""
-    found = set()
+def transcript_contains_notice(worker, marker):
     for event in transcript_events(worker):
         if event.get("type") == "queue-operation" and event.get("operation") == "enqueue":
-            text = str(event.get("content", ""))
-        elif event.get("type") == "user" and (event.get("origin") or {}).get("kind") == "task-notification":
-            text = event.get("message", {}).get("content", "")
-            if not isinstance(text, str):
-                continue
-        else:
+            if marker in str(event.get("content", "")):
+                return True
+        if event.get("type") != "user" or (event.get("origin") or {}).get("kind") != "task-notification":
             continue
-        found.update(marker for marker in markers if marker in text)
-        if len(found) == len(set(markers)):
+        content = event.get("message", {}).get("content", "")
+        if isinstance(content, str) and marker in content:
+            return True
+    return False
+
+
+def wakes_received(worker, lines):
+    """Those of the lines that reached the session, each a whole line of a Stop hook's output Claude Code queued for it,
+    the way asyncRewake delivers the watch's wake. A message another session sent is no receipt, whatever it quotes."""
+    wanted, found = set(lines), set()
+    for event in transcript_events(worker):
+        if event.get("type") != "queue-operation" or event.get("operation") != "enqueue":
+            continue
+        content = str(event.get("content", ""))
+        if "Stop hook" not in content or "<cross-session-message" in content:
+            continue
+        found.update(wanted.intersection(content.splitlines()))
+        if found == wanted:
             break
-    return [marker for marker in markers if marker in found]
-
-
-def transcript_contains_notice(worker, marker):
-    return bool(notices_in_transcript(worker, [marker]))
+    return [line for line in lines if line in found]
 
 
 def acknowledged(worker):
@@ -653,10 +660,9 @@ def main():
     peer.add_argument("transcript", type=Path)
     peer.add_argument("session")
     peer.add_argument("peer")
-    notices = commands.add_parser("notices-received")
-    notices.add_argument("transcript", type=Path)
-    notices.add_argument("session")
-    notices.add_argument("markers", nargs="*")
+    wakes = commands.add_parser("wakes-received")
+    wakes.add_argument("transcript", type=Path)
+    wakes.add_argument("session")
     inbound = commands.add_parser("inbound-since-report")
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--home", type=Path, required=True)
@@ -693,10 +699,10 @@ def main():
         held = inbound_since_report(worker, args.home, through)
         print(json.dumps({"messages": held}))
         return 4 if held else 0
-    if args.command == "notices-received":
+    if args.command == "wakes-received":
         worker = {"claudeSession": {"id": args.session, "transcript": str(args.transcript)}}
-        for marker in notices_in_transcript(worker, args.markers):
-            print(marker)
+        for line in wakes_received(worker, [line for line in sys.stdin.read().splitlines() if line]):
+            print(line)
         return 0
     if args.command == "peer-received":
         worker = {"claudeSession": {"id": args.session, "transcript": str(args.transcript)}}

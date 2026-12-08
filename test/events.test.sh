@@ -46,7 +46,7 @@ for w in $(seq 1 "$writers"); do
   (for n in $(seq 1 "$each"); do event_append "$work/race.jsonl" race "{\"w\":$w,\"n\":$n,\"pad\":\"$pad\"}" > /dev/null; done) &
 done
 wait
-check "$writers writers appending at once leave one line per event" [ "$(lines "$work/race.jsonl")" -eq $((writers * each)) ]
+check "$writers writers appending at once leave one line per event" [ "$(grep -c . "$work/race.jsonl")" -eq $((writers * each)) ]
 check "  each one whole" eval '[ "$(jq -cR "fromjson? | select(.type == \"race\" and (.pad | length) == 300)" "$work/race.jsonl" | wc -l | tr -d " ")" -eq $((writers * each)) ]'
 check "  with every writer's events all there, in the order it wrote them" [ "$(event_query "$work/race.jsonl" '
     [events] | group_by(.w) | length == $w and all(.[]; map(.n) == [range(1; $each + 1)])' --argjson w "$writers" --argjson each "$each")" = true ]
@@ -66,6 +66,9 @@ check "a log of $(($(wc -c < "$work/big.jsonl") / 1024)) KiB reads whole" \
 } >> "$log"
 check "a reader skips every line that is not an event" \
   [ "$(event_query "$log" '[events | .t] | join(" ")')" = '"abc def ghi"' ]
+printf '{"type":"cut-sh' >> "$work/torn.jsonl"
+event_append "$work/torn.jsonl" note-seen '{"t":"after"}' > /dev/null
+check "an event appended after a line cut short is read whole" [ "$(event_query "$work/torn.jsonl" '[events | .t] | join(" ")')" = '"after"' ]
 check "a log that is not there yet has no events" [ "$(event_query "$work/none.jsonl" '[events] | length')" = 0 ]
 chmod 000 "$log"
 if [ ! -r "$log" ]; then

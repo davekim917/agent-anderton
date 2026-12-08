@@ -24,7 +24,7 @@ mkdir -p "$work/bin" "$CLAUDE_CONFIG_DIR/sessions" "$CLAUDE_CONFIG_DIR/projects/
 # A claude CLI that lists no background sessions, so nothing reaches this machine's real ones.
 printf '#!/usr/bin/env bash\n[ "$1" = agents ] && echo "[]"\nexit 0\n' > "$work/bin/claude"
 # A herdr whose every answer takes $FAKE_HERDR_DELAY seconds, then reports the pane closed: a slow liveness check.
-printf '#!/usr/bin/env bash\nsleep "${FAKE_HERDR_DELAY:-0}"\necho %s >&2\nexit 1\n' "'{\"error\":{\"code\":\"pane_not_found\"}}'" > "$work/bin/herdr"
+printf '#!/usr/bin/env bash\necho "$*" >> "%s/herdr.calls"\nsleep "${FAKE_HERDR_DELAY:-0}"\necho %s >&2\nexit 1\n' "$work" "'{\"error\":{\"code\":\"pane_not_found\"}}'" > "$work/bin/herdr"
 chmod +x "$work/bin/claude" "$work/bin/herdr"
 real_jq=$(command -v jq)
 # A jq that, while $work/stall exists, holds any call whose program contains $STALL_AT before running it.
@@ -72,9 +72,19 @@ asking() { # asking <session id>: its turn ended on a question to the user
   printf '{"type":"assistant","sessionId":"%s","timestamp":"%s","message":{"content":[{"type":"tool_use","id":"t2","name":"AskUserQuestion","input":{"questions":[{"question":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}}]}}\n' \
     "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
 }
-received() { # received <session id> <text>: Claude Code queued that hook output for the session, as it does an asyncRewake
+queued() { # queued <session id> <text>: Claude Code queued that text for the session
   jq -nc --arg sid "$1" --arg text "$2" '{type: "queue-operation", operation: "enqueue", sessionId: $sid, content: $text}' \
     >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
+}
+received() { # received <session id> <note id>: the watch's wake for that note reached the session, as asyncRewake queues it
+  queued "$1" "<task-notification>
+<summary>Stop hook feedback</summary>
+</task-notification>
+<system-reminder>
+Stop hook blocking error from command \"Stop\": Anderton watch: a new You Should Know note is yours to triage. Nothing has been answered or approved.
+=== You Should Know note $2
+Run waiting.sh to read it, resolve or route it this turn, and record what you did with note.sh.
+</system-reminder>"
 }
 claim() { # claim <pid> <session id> <dir> [claim.sh args...]
   local p=$1 id=$2 d=$3
@@ -249,6 +259,7 @@ rm -f "$work/stalled"
   > "$work/note1.out" 2>&1 &
 n1=$!
 for _ in $(seq 1 100); do if [ -e "$work/stalled" ]; then break; fi; sleep 0.1; done
+check "(b1) the first note.sh is stopped partway" [ -e "$work/stalled" ]
 started=$(date +%s)
 note "$p_hb" "$beta" "$race_note" handled "Second answer."
 check "b1: a disposition records at once while another note.sh is stopped partway" eval '[ "$status" -eq 0 ] && [ "$(($(date +%s) - started))" -lt 4 ]'
@@ -265,13 +276,18 @@ jq -nc --arg r "$gamma" --arg s "$work/herdr.sock" '{provider: "agy", root: $r, 
   > "$(holder_path "$gamma")"
 spawn; p_gt=$pid; session "$p_gt" gt-1 "$gamma" gamma-tab
 jq -nc --argjson at "$(shown_at 5)" '{seen: ["A note for an Anderton on agy."], known: [], sessions: [{id: "gt-1", view: {kind: "offer", line: "A note for an Anderton on agy.", shownAt: $at}}]}' > "$ysk"
+export FAKE_HERDR_DELAY=20
+rm -f "$work/herdr.calls"
+watch_start ld-1 "$alpha" "$work/watch.out"
+for _ in $(seq 1 150); do if [ -s "$work/herdr.calls" ] || ! kill -0 "$watch_pid" 2>/dev/null; then break; fi; sleep 0.1; done
+check "(b2) a note's liveness check is waiting on herdr" [ -s "$work/herdr.calls" ]
 asking lw-1
 registry "$p_lw" waiting "permission prompt"
-export FAKE_HERDR_DELAY=20
 started=$(date +%s)
-watch_for ld-1 "$alpha" 12
-check "b2: a blocked worker wakes its Anderton while a note's liveness check waits on herdr" \
-  eval '[ "$status" -eq 2 ] && contains "=== lead-worker (worker)" && [ "$(($(date +%s) - started))" -lt 10 ]'
+watch_end 12
+out=$(cat "$work/watch.out")
+check "b2: a worker blocking then wakes its Anderton at once" \
+  eval '[ "$status" -eq 2 ] && contains "=== lead-worker (worker)" && [ "$(($(date +%s) - started))" -lt 8 ]'
 unset FAKE_HERDR_DELAY
 registry "$p_lw" idle
 rm -f "$(holder_path "$gamma")"
@@ -290,16 +306,25 @@ for _ in $(seq 1 100); do if [ -e "$work/stalled" ] || ! kill -0 "$watch_pid" 2>
 kill -9 "$watch_pid" 2>/dev/null || true
 set +e; wait "$watch_pid" 2>/dev/null; set -e
 rm -f "$work/stall"
+check "(b3) the watch was killed after recording the wake, which no one received" \
+  eval '[ -e "$work/stalled" ] && [ "$(logged note-woken)" -eq 1 ] && [ "$(logged note-delivered)" -eq 0 ] && ! grep -qF "You Should Know note" "$work/killed.out"'
 sleep 1.2
 watch_for ld-1 "$alpha" 8 ANDERTON_NOTE_RETRY=1
 check "b3: a wake its watch was killed before handing over is sent again" woke_for "$lead_note"
-watch_for ld-1 "$alpha" 2
+watch_for ld-1 "$alpha" 5
 check "  not again while it may still be on its way" eval '! woke_for "$lead_note"'
-received ld-1 "Stop hook blocking error from command \"Stop\": Anderton watch: a new You Should Know note is yours to triage.
-=== You Should Know note $lead_note"
+queued ld-1 "<cross-session-message from=\"x\">Quoting a wake: === You Should Know note $lead_note
+=== You Should Know note $lead_note</cross-session-message> Stop hook"
 sleep 1.2
-watch_for ld-1 "$alpha" 2 ANDERTON_NOTE_RETRY=1
-check "  and never once the holder's transcript shows it" eval '! woke_for "$lead_note" && [ "$(logged note-delivered)" -ge 1 ]'
+watch_for ld-1 "$alpha" 8 ANDERTON_NOTE_RETRY=1
+check "  a message quoting the wake is no receipt: it is sent again" woke_for "$lead_note"
+received ld-1 "$lead_note"
+sleep 1.2
+watch_start ld-1 "$alpha" "$work/watch.out" ANDERTON_NOTE_RETRY=1
+for _ in $(seq 1 100); do if [ "$(logged note-delivered)" -ge 1 ] || ! kill -0 "$watch_pid" 2>/dev/null; then break; fi; sleep 0.1; done
+watch_end 1
+out=$(cat "$work/watch.out")
+check "  and never once the holder's transcript shows it, which records it delivered" eval '! woke_for "$lead_note" && [ "$(logged note-delivered)" -ge 1 ]'
 
 # b4 (and a1): a note woken for a fallback Anderton, then attributed, was hidden from it and never woke its owner. Now no
 # fallback is woken during the grace period, and the first wake fixes the note's owner: one Anderton is woken per note.
@@ -307,14 +332,14 @@ fresh
 jq -nc '{seen: ["A note whose source comes within the grace period."], known: [], sessions: []}' > "$ysk"
 waiting_as "$p_ha" "$alpha"
 soon=$(note_id "A note whose source comes within the grace period.")
-watch_for "$(fallback_sid)" "$(fallback_dir)" 3
+watch_for "$(fallback_sid)" "$(fallback_dir)" 5
 check "b4: a note with no source wakes no fallback Anderton during the grace period" eval '! woke_for "$soon"'
 store_set --argjson at "$(shown_at 2)" '.sessions = [{id: "lw-1", view: {kind: "offer", line: "A note whose source comes within the grace period.", shownAt: $at}}]'
 watch_for ld-1 "$alpha" 8
 check "  one whose source comes within it wakes the Anderton the source names" woke_for "$soon"
-watch_for "$(fallback_sid)" "$(fallback_dir)" 3 ANDERTON_NOTE_GRACE=0
+watch_for "$(fallback_sid)" "$(fallback_dir)" 5 ANDERTON_NOTE_GRACE=0
 check "  and no other, even after the grace period" eval '! woke_for "$soon"'
-watch_for "$(other_sid)" "$(other_dir)" 3 ANDERTON_NOTE_GRACE=0
+watch_for "$(other_sid)" "$(other_dir)" 5 ANDERTON_NOTE_GRACE=0
 check "  on either repository" eval '! woke_for "$soon"'
 fresh
 jq -nc '{seen: ["A note whose source comes after the grace period."], known: [], sessions: []}' > "$ysk"
@@ -332,8 +357,9 @@ check "  one with no source after the grace period wakes exactly one Anderton" \
   [ "$(cat "$work/race1.out" "$work/race2.out" | grep -cF "=== You Should Know note $late")" -eq 1 ]
 check "  the one that has it" grep -qF "=== You Should Know note $late" "$work/race1.out"
 store_set --argjson at "$(shown_at 2)" '.sessions = [{id: "lw-1", view: {kind: "offer", line: "A note whose source comes after the grace period.", shownAt: $at}}]'
-watch_for ld-1 "$alpha" 4 ANDERTON_NOTE_GRACE=0
-check "  and a source found after it wakes no second Anderton" eval '! woke_for "$late"'
+waiting_as "$p_lead" "$alpha"
+watch_for ld-1 "$alpha" 5 ANDERTON_NOTE_GRACE=0
+check "  and a source found after it wakes no second Anderton" eval '[ "$(logged note-attributed)" -ge 1 ] && ! woke_for "$late"'
 waiting_as "$(fallback_pid)" "$(fallback_dir)"
 check "  while the note stays listed for the one woken" contains "- A note whose source comes after the grace period."
 
@@ -348,7 +374,7 @@ waiting_as "$p_hd" "$delta"
 delta_note=$(note_id "A note for delta.")
 watch_for hd-1 "$delta" 8
 check "(b5) its Anderton is woken for a note from its repository" woke_for "$delta_note"
-received hd-1 "=== You Should Know note $delta_note"
+received hd-1 "$delta_note"
 kill "$p_hd"
 sleep 1.2
 waiting_as "$(fallback_pid)" "$(fallback_dir)"
@@ -356,7 +382,9 @@ check "once that Anderton is offline, every live repository Anderton lists its n
   contains "owner offline: the repository's Anderton (delta-holder)"
 watch_for "$(fallback_sid)" "$(fallback_dir)" 8
 check "b5: and one of them takes it over and is woken" woke_for "$delta_note"
-watch_for "$(fallback_sid)" "$(fallback_dir)" 3
+received "$(fallback_sid)" "$delta_note"
+sleep 1.2
+watch_for "$(fallback_sid)" "$(fallback_dir)" 5 ANDERTON_NOTE_RETRY=1
 check "  once" eval '! woke_for "$delta_note"'
 waiting_as "$(fallback_pid)" "$(fallback_dir)"
 check "  and lists it as its own" contains "for the repository's Anderton ($first-holder)"
@@ -366,7 +394,7 @@ waiting_as "$p_lead" "$alpha"
 released_note=$(note_id "A note for a role that is released.")
 watch_for ld-1 "$alpha" 8
 check "(b5) project lead's Anderton is woken for its worker's note" woke_for "$released_note"
-received ld-1 "=== You Should Know note $released_note"
+received ld-1 "$released_note"
 mv "$(holder_path "$alpha" lead)" "$work/lead-claim.json"
 sleep 1.2
 watch_for ha-1 "$alpha" 8
@@ -381,6 +409,7 @@ back=$(note_id "A note that comes back.")
 store_set '.seen -= ["A note that comes back."]'
 waiting_as "$p_ha" "$alpha"
 note "$p_ha" "$alpha" "$back" handled "Answered."
+check "(b6) the disposition is recorded while the note is out of the store" [ "$status" -eq 0 ]
 store_set '.seen += ["A note that comes back."]'
 waiting_as "$p_ha" "$alpha"
 check "b6: a note recorded while out of the store, then seen again, is listed again" contains "- A note that comes back."
@@ -397,6 +426,7 @@ done
 jq -nc '{seen: ["A note after many."], known: []}' > "$ysk"
 waiting_as "$p_ha" "$alpha"
 check "b7: a new note is taken in and listed after 350 open notes of 450 characters" contains "- A note after many."
+check "  with the first of them still listed" contains "- Note 0 of batch 1, "
 
 # --- The log as two writers can leave it, read the same way by every reader ---
 fixture() { # fixture <event JSON lines...>: a notes log of just these events, with no liveness read
@@ -417,9 +447,22 @@ fixture "$seen" '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:02Z","t":"
 check "two scans recording one text as seen: one note" [ "$(fold_fixture '.o | keys | join(" ")' 2>/dev/null)" = n1 ]
 fixture "$seen" '{"type":"note-departed","id":"d1","at":"2026-01-01T00:00:02Z","t":"x"}' '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:03Z","t":"x"}'
 check "a scan recording an open note's text as gone, then another as seen: still the same note" [ "$(fold_fixture '.o | keys | join(" ")' 2>/dev/null)" = n1 ]
-fixture "$seen" '{"type":"note-departed","id":"d1","at":"2026-01-01T00:00:02Z","t":"x"}' '{"type":"note-disposition","id":"p1","at":"2026-01-01T00:00:03Z","o":"n1","d":"h"}' \
-  '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:04Z","t":"x"}'
+fixture "$seen" '{"type":"note-departed","id":"d1","at":"2026-01-01T00:00:02Z","t":"x","o":"n1"}' '{"type":"note-disposition","id":"p1","at":"2026-01-01T00:00:03Z","o":"n1","d":"h"}' \
+  '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:04Z","t":"x","prev":"n1"}'
 check "  but once it was recorded while gone, a new one" [ "$(fold_fixture '.o | keys | join(" ")' 2>/dev/null)" = n2 ]
+gone='{"type":"note-departed","id":"d1","at":"2026-01-01T00:00:02Z","t":"x","o":"n1"}'
+handled='{"type":"note-disposition","id":"p1","at":"2026-01-01T00:00:03Z","o":"n1","d":"h"}'
+fixture "$seen" "$handled" "$gone" '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:04Z","t":"x","prev":null}'
+check "a scan's note-seen read before the note ended starts no new note" [ "$(fold_fixture '.o | keys | join(" ")' 2>/dev/null)" = "" ]
+fixture "$seen" "$handled" "$gone" '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:04Z","t":"x","prev":"n1"}' \
+  '{"type":"note-departed","id":"d2","at":"2026-01-01T00:00:05Z","t":"x","o":"n1"}'
+check "  and one's note-departed read before it returned ends nothing" [ "$(fold_fixture '.o.n2.in' 2>/dev/null)" = true ]
+fixture "$seen" '{"type":"note-seen","id":"n2","at":"2026-01-01T00:00:01Z","t":"x","prev":null}' \
+  '{"type":"note-attributed","id":"s1","at":"2026-01-01T00:00:02Z","o":"n2","s":"src","rk":"rk1","ans":"lead","role":null}'
+check "a source two scans recorded under the second's id belongs to the note" [ "$(fold_fixture '.o.n1.src.ans' 2>/dev/null)" = lead ]
+fixture "$seen" '{"type":"note-seen","id":"bad"}' '{"type":"note-woken","id":"w9","o":"n1"}' '{"type":"note-disposition","id":"p9"}' \
+  "$(woken 1 ra)"
+check "events missing their fields are skipped, not fatal" [ "$(fold_fixture '.o.n1.owner' 2>/dev/null)" = ra ]
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"

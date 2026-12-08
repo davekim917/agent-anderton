@@ -1398,46 +1398,64 @@ notes_retry=${ANDERTON_NOTE_RETRY:-60}
 notes_attempts=3
 
 # shellcheck disable=SC2016 # jq expands these variables
-notes_fold='def notes_fold: reduce events as $e ({p: {}, c: {}, o: {}};
-  if $e.type == "note-seen" then
-    .p[$e.t] = true
-    | if .c[$e.t] == null then
-        .c[$e.t] = $e.id
-        | .o[$e.id] = {id: $e.id, t: $e.t, at: $e.at, in: true, tries: 0, attempts: 0, delivered: {}, src: null, owner: null,
-            closed: (if $e.dismissed == true then {kind: "dismissed", at: $e.at} else null end)}
-      else .o[.c[$e.t]].in = true end
+notes_fold='def note_event:
+  if .type == "note-seen" or .type == "note-departed" then (.t | type) == "string"
+  elif .type == "note-woken" or .type == "note-delivered" then (.o | type) == "string" and (.role | type) == "string"
+  elif .type == "note-attributed" then (.o | type) == "string" and (.s | type) == "string"
+  elif .type == "note-dismissed" or .type == "note-disposition" then (.o | type) == "string"
+  else false end;
+# p: the texts in the store'"'"'s seen list; c: each text'"'"'s current note; l: each text'"'"'s last note, ended or not; a: the id
+# of a note-seen that found its text current, for the note it names; o: the current notes. A scan records what it
+# read: a note-seen names the text'"'"'s last note then (prev), a note-departed its current one (o). One read from a log
+# that has moved on since changes nothing, so two scans at once, or one delayed, never start or end a note twice.
+def notes_fold: reduce (events | select(note_event)) as $e ({p: {}, c: {}, l: {}, a: {}, o: {}};
+  (if $e.o == null then null else .a[$e.o] // $e.o end) as $o
+  | if $e.type == "note-seen" then
+    if .c[$e.t] != null then .p[$e.t] = true | .o[.c[$e.t]].in = true | .a[$e.id] = .c[$e.t]
+    elif ($e.prev // null) != (.l[$e.t] // null) then .
+    else
+      .p[$e.t] = true | .c[$e.t] = $e.id | .l[$e.t] = $e.id
+      | .o[$e.id] = {id: $e.id, t: $e.t, at: $e.at, in: true, tries: 0, attempts: 0, delivered: {}, src: null, owner: null,
+          closed: (if $e.dismissed == true then {kind: "dismissed", at: $e.at} else null end)}
+    end
   elif $e.type == "note-departed" then
-    del(.p[$e.t]) | .c[$e.t] as $c
-    | if $c == null then .
-      elif .o[$c].closed != null then del(.c[$e.t], .o[$c])
-      else .o[$c].in = false end
+    .c[$e.t] as $c
+    | if $c == null or ($o != null and $o != $c) then .
+      elif .o[$c].closed != null then del(.p[$e.t], .c[$e.t], .o[$c])
+      else del(.p[$e.t]) | .o[$c].in = false end
   elif $e.type == "note-dismissed" or $e.type == "note-disposition" then
-    .o[$e.o] as $n
+    .o[$o] as $n
     | if $n == null or $n.closed != null then .
-      else .o[$e.o].closed = {kind: (if $e.type == "note-dismissed" then "dismissed" else "recorded" end), at: $e.at}
-        | if .p[$n.t] then . else del(.c[$n.t], .o[$e.o]) end
+      else .o[$o].closed = {kind: (if $e.type == "note-dismissed" then "dismissed" else "recorded" end), at: $e.at}
+        | if .p[$n.t] then . else del(.c[$n.t], .o[$o]) end
       end
   elif $e.type == "note-attributed" then
-    .o[$e.o] as $n
+    .o[$o] as $n
     | if $n == null or $n.src.rk != null then .
-      else .o[$e.o].tries += 1
-        | if $n.src == null or $e.rk != null then .o[$e.o].src = {s: $e.s, rk: $e.rk, ans: $e.ans, role: $e.role} else . end
+      else .o[$o].tries += 1
+        | if $n.src == null or $e.rk != null then .o[$o].src = {s: $e.s, rk: $e.rk, ans: $e.ans, role: $e.role} else . end
       end
   elif $e.type == "note-woken" then
-    .o[$e.o] as $n
+    .o[$o] as $n
     | if $n == null then .
-      elif $n.owner == null or ($n.owner != $e.role and $e.over == $n.owner) then .o[$e.o] += {owner: $e.role, last: $e.at, attempts: 1}
-      elif $n.owner == $e.role then .o[$e.o] += {last: $e.at, attempts: ($n.attempts + 1)}
+      elif $n.owner == null or ($n.owner != $e.role and $e.over == $n.owner) then .o[$o] += {owner: $e.role, last: $e.at, attempts: 1}
+      elif $n.owner == $e.role then .o[$o] += {last: $e.at, attempts: ($n.attempts + 1)}
       else . end
   elif $e.type == "note-delivered" then
-    if .o[$e.o] == null then . else .o[$e.o].delivered[$e.role] = true end
+    if .o[$o] == null then . else .o[$o].delivered[$e.role] = true end
   else . end);
 def open_notes: notes_fold | .o[] | select(.closed == null);
+# A role is live when the last liveness read found it live or could not tell, and its claim file is still there; or when
+# its claim file changed since that read, as a new holder'"'"'s claim does. The asking role is live.
 def roles: ($claims[0].roles // {});
-def live($k): $k != null and ($k == $me or ((roles[$k].state // "gone") != "gone"));
-def repository_roles: [(roles | to_entries[] | select(.value.scope == null and .value.state != "gone") | .key),
-  (if $me_repository then $me else empty end)] | unique;
-def fallback($n): if $n.src.rk != null and live($n.src.rk) then $n.src.rk else repository_roles | first end;
+def present($k): any($present | split(" ")[]; . == $k);
+def state($k): if $k == $me or any($changed | split(" ")[]; . == $k) then "live" elif present($k) then (roles[$k].state // "gone") else "gone" end;
+def live($k): $k != null and state($k) != "gone";
+# The repository roles a note with no live Anderton can go to: those found live, else, when none was, those that could
+# not be told apart from live.
+def repository_roles: [(roles | to_entries[] | select(.value.scope == null) | .key), (if $me_repository then $me else empty end)]
+  | unique | (map(select(state(.) == "live"))) as $live | if $live == [] then map(select(state(.) == "unknown")) else $live end;
+def fallback($n): if $n.src.rk != null and state($n.src.rk) == "live" then $n.src.rk else repository_roles | first end;
 def attributed($n): $claims[0].answering[$n.id] // $n.src.ans // $n.src.role // $n.src.rk;
 # Where an open note goes now, {to, why}: its owner, live (owner); the role its source answers to, live, with no one
 # woken yet (attributed); a fallback while that role has no live holder (vacant names it); a fallback once the grace
@@ -1459,11 +1477,17 @@ def route($n):
 # notes_query <asking role's key, or nothing> <true when that role is a repository's> <jq program> [jq options...]: the
 # program over the log, with notes_fold, open_notes and route defined; liveness comes from $notes_claims.
 notes_query() {
-  local me=$1 me_repository=$2 program=$3 liveness=$notes_claims
+  local me=$1 me_repository=$2 program=$3 liveness=$notes_claims f present="" changed=""
   shift 3
   [ -f "$liveness" ] || liveness=/dev/null
+  for f in "$holders"/*.json; do
+    [ -f "$f" ] || continue
+    present="$present $(role_key "$f")"
+    if [ "$liveness" != /dev/null ] && [ "$f" -nt "$liveness" ]; then changed="$changed $(role_key "$f")"; fi
+  done
   event_query "$notes_log" "$notes_fold $program" --slurpfile claims "$liveness" --argjson now "$(date +%s)" \
-    --argjson grace "$notes_grace" --arg me "$me" --argjson me_repository "$me_repository" "$@"
+    --argjson grace "$notes_grace" --arg me "$me" --argjson me_repository "$me_repository" \
+    --arg present "$present" --arg changed "$changed" "$@"
 }
 
 notes_store_files() {
@@ -1601,8 +1625,9 @@ $(notes_query "" false '
   ([$store[] | select(.kind == "seen")]) as $seen | ([$store[] | select(.kind == "known") | .t]) as $known
   | notes_fold as $s
   | ($seen[] | select($s.p[.t] | not) | (.t as $t | any($known[]; . == $t)) as $dismissed
-      | ["note-seen", ({t} + (if $dismissed then {dismissed: true} else {} end) | tojson), (if $dismissed then "" else .sid end), .shown]),
-    ($s.p | keys[] | select(. as $t | any($seen[]; .t == $t) | not) | ["note-departed", ({t: .} | tojson), "", ""]),
+      | ["note-seen", ({t, prev: ($s.l[.t] // null)} + (if $dismissed then {dismissed: true} else {} end) | tojson),
+          (if $dismissed then "" else .sid end), .shown]),
+    ($s.p | keys[] | select(. as $t | any($seen[]; .t == $t) | not) | ["note-departed", ({t: ., o: $s.c[.]} | tojson), "", ""]),
     ($s.o[] | select(.closed == null and (.t as $t | any($known[]; . == $t))) | ["note-dismissed", ({o: .id} | tojson), "", ""]),
     ($s.o[] | select(.closed == null and .src == null) | . as $n | $seen[] | select(.t == $n.t and .sid != "")
       | ["attribute", $n.id, .sid, .shown])
@@ -1622,32 +1647,42 @@ notes_attribute() { # notes_attribute <note id> <session id> <shown, in epoch se
 }
 
 # notes_claims_refresh: every role's liveness, and the role each open note's worker reports to now, into $notes_claims,
-# while any note is open; with none open, no liveness is read.
+# while any note is open; with none open, no liveness is read. Each is asked at once and all are given 10 seconds: one
+# that cannot answer in time, which a hung Codex or herdr can cause, is unknown.
 notes_claims_refresh() {
-  local f open roles="" answering="" o s src worker root a
+  local f open o s src worker root dir key n=0 p roles answering
   open=$(notes_query "" false 'open_notes | "\(.id) \(.src.s // "")"' -r) || return 1
+  dir=$(mktemp -d "$notes_dir/.liveness.XXXXXX") || return 1
   if [ -n "$open" ]; then
     for f in "$holders"/*.json; do
-      [ -f "$f" ] || continue
-      roles="$roles$(jq -c --arg key "$(role_key "$f")" --arg state "$(claim_state "$f" 2>/dev/null || echo unknown)" \
-        '{key: $key, value: {state: $state, scope: (.scope // null)}}' "$f" 2>/dev/null)
-"
+      if [ -f "$f" ]; then (claim_state "$f" > "$dir/state-$(role_key "$f")" 2>/dev/null) & fi
     done
     while read -r o s; do
       [ -n "$s" ] || continue
       src=$(event_blob_get "$notes_log" "$s") || continue
       worker=$(printf '%s' "$src" | jq -r '.workerRecord // empty') root=$(printf '%s' "$src" | jq -r '.root // empty')
-      if [ -n "$worker" ] && [ -f "$worker" ] && [ -n "$root" ] && a=$(answering_claim "$worker" "$root" 2>/dev/null) && [ -n "$a" ]; then
-        answering="$answering$(jq -nc --arg o "$o" --arg k "$(role_key "$a")" '{key: $o, value: $k}')
-"
+      if [ -n "$worker" ] && [ -f "$worker" ] && [ -n "$root" ]; then
+        (answering_claim "$worker" "$root" > "$dir/answering-$o" 2>/dev/null) &
       fi
     done <<EOF
 $open
 EOF
+    while [ -n "$(jobs -pr)" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    for p in $(jobs -pr); do kill "$p" 2>/dev/null || true; done
   fi
-  { printf '%s' "$roles" | jq -cs 'from_entries'; printf '%s' "$answering" | jq -cs 'from_entries'; } |
-    jq -cs --argjson at "$(date +%s)" '{at: $at, roles: .[0], answering: .[1]}' > "$notes_claims.$$" &&
-    mv -f "$notes_claims.$$" "$notes_claims"
+  roles=$(for f in "$holders"/*.json; do
+    [ -f "$f" ] || continue
+    key=$(role_key "$f")
+    jq -c --arg key "$key" --arg state "$(cat "$dir/state-$key" 2>/dev/null || true)" \
+      '{key: $key, value: {state: (if $state == "" then "unknown" else $state end), scope: (.scope // null)}}' "$f" 2>/dev/null || true
+  done | jq -cs 'from_entries')
+  answering=$(for f in "$dir"/answering-*; do
+    [ -s "$f" ] || continue
+    jq -nc --arg o "${f##*/answering-}" --arg k "$(role_key "$(head -n 1 "$f")")" '{key: $o, value: $k}'
+  done | jq -cs 'from_entries')
+  rm -rf "$dir"
+  jq -nc --argjson at "$(date +%s)" --argjson roles "$roles" --argjson answering "$answering" '{at: $at, roles: $roles, answering: $answering}' \
+    > "$notes_claims.$$" && mv -f "$notes_claims.$$" "$notes_claims"
 }
 
 # notes_kick: starts notes_refresh in the background when the store changed or liveness is old, one at a time on this
@@ -1658,7 +1693,7 @@ notes_kick() {
   local pid="" start="" at="" p
   notes_in_use || return 0
   notes_fresh && return 0
-  { read -r pid start at < "$notes_dir/refresh.pid"; } 2>/dev/null || true
+  { read -r pid at start < "$notes_dir/refresh.pid"; } 2>/dev/null || true
   case $at in '' | *[!0-9]*) at=0 ;; esac
   if [ -n "$pid" ] && process_start_matches "$pid" "$start"; then
     [ "$(( $(date +%s) - at ))" -ge 120 ] || return 0
@@ -1673,35 +1708,38 @@ notes_kick() {
   set +m
   # shellcheck disable=SC2034 # watch.sh stops it as it exits
   notes_refresh_pid=$p
-  printf '%s %s %s\n' "$p" "$(proc_start "$p")" "$(date +%s)" > "$notes_dir/.refresh.$$" && mv -f "$notes_dir/.refresh.$$" "$notes_dir/refresh.pid"
+  printf '%s %s %s\n' "$p" "$(date +%s)" "$(proc_start "$p")" > "$notes_dir/.refresh.$$" && mv -f "$notes_dir/.refresh.$$" "$notes_dir/refresh.pid"
 }
 
-# notes_wake <claim file> [<Claude transcript> <session id>]: the ids of the notes that role's holder is to be woken for
-# now. Each is recorded note-woken first, and only the notes this role then owns are printed: the first watch to record
-# one owns it. A note this role owns with no note-delivered is sent again notes_retry after it was last sent; for a
-# Claude holder, the wake showing in its transcript records the delivery instead.
+# notes_wake <claim file> [<Claude transcript> <session id> [all]]: the ids of the notes that role's holder is to be
+# woken for now, ten at most. Each is recorded note-woken first, and only the notes this role then owns are printed: the
+# first watch to record one owns it. A note this role owns with no note-delivered is sent again notes_retry after it was
+# last sent, or an hour after once it was sent notes_attempts times. For a Claude holder the wake showing in its
+# transcript records the delivery instead: checked for every note sent with all, and otherwise for those due again.
 notes_wake() {
-  local me repository=false rows id act over claimed="" received=""
-  local -a markers=()
+  local me repository=false rows id act over claimed="" received="" markers=""
   notes_in_use || return 0
   me=$(role_key "$1")
   [ -n "$(jq -r '.scope // empty' "$1" 2>/dev/null)" ] || repository=true
   # shellcheck disable=SC2016 # jq expands these variables
   rows=$(notes_query "$me" "$repository" '
-    open_notes | . as $n | route($n) as $r | select($r.to == $me)
+    [open_notes | . as $n | route($n) as $r | select($r.to == $me)
     | if $n.owner == $me then
-        if $n.delivered[$me] or $n.attempts >= $most then empty
-        elif ($now - ($n.last | fromdate)) >= $retry then "\($n.id) retry" else "\($n.id) sent" end
+        if $n.delivered[$me] then empty
+        elif ($now - ($n.last | fromdate)) >= (if $n.attempts < $most then $retry else 3600 end) then "\($n.id) retry"
+        elif $all then "\($n.id) sent" else empty end
       elif $n.owner == null then "\($n.id) claim"
-      else "\($n.id) takeover \($n.owner)" end' -r --argjson retry "$notes_retry" --argjson most "$notes_attempts" 2>/dev/null) || return 0
+      else "\($n.id) takeover \($n.owner)" end] | .[:10][]' -r --argjson retry "$notes_retry" --argjson most "$notes_attempts" \
+    --argjson all "$(if [ "${4:-}" = all ]; then echo true; else echo false; fi)" 2>/dev/null) || return 0
   [ -n "$rows" ] || return 0
   while read -r id act _; do
-    case $act in sent | retry) markers+=("=== You Should Know note $id") ;; esac
+    case $act in sent | retry) markers="$markers=== You Should Know note $id
+" ;; esac
   done <<EOF
 $rows
 EOF
-  if [ -n "${2:-}" ] && [ -r "$2" ] && [ "${#markers[@]}" -gt 0 ]; then
-    received=$("$anderton_scripts/claude-worker.py" notices-received "$2" "${3:-}" "${markers[@]}" 2>/dev/null) || received=""
+  if [ -n "${2:-}" ] && [ -r "$2" ] && [ -n "$markers" ]; then
+    received=$(printf '%s' "$markers" | "$anderton_scripts/claude-worker.py" wakes-received "$2" "${3:-}" 2>/dev/null) || received=""
   fi
   while read -r id act over; do
     [ -n "$id" ] || continue
@@ -1718,10 +1756,19 @@ EOF
   done <<EOF
 $rows
 EOF
-  [ -n "$claimed" ] || return 0
+  # shellcheck disable=SC2086 # one id per word
+  [ -z "$claimed" ] || notes_owned "$1" $claimed
+}
+
+# notes_owned <claim file> <note id>...: those of the notes that are still open and owned by that role.
+notes_owned() {
+  local me
+  me=$(role_key "$1")
+  shift
+  [ "$#" -gt 0 ] || return 0
   # shellcheck disable=SC2016 # jq expands these variables
-  notes_query "$me" "$repository" '($ids | split(" ")) as $w | notes_fold | .o[] | select(.owner == $me) | .id | select(. as $i | any($w[]; . == $i))' \
-    -r --arg ids "$claimed"
+  notes_query "$me" false '($ids | split(" ")) as $w | open_notes | select(.owner == $me) | .id | select(. as $i | any($w[]; . == $i))' \
+    -r --arg ids "$*"
 }
 
 notes_delivered() { # notes_delivered <claim file> <note id>...: records that role's holder has the wake for those notes

@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # An append-only event log that any number of processes write and read with no lock. session-lib.sh sources this file.
 # Each event is one JSON object on one line: {"type", "id", "at"} and the caller's fields. event_append writes the whole
-# line with a single write(2) on a descriptor opened O_APPEND, so concurrent appends never interleave. A line is capped
-# well under PIPE_BUF (512 bytes on macOS), far below the smallest buffer bash's printf writes through, so it is never
-# split into two writes. Free text of any length goes into the log's blob store (event_blob_put), written once under
-# its hash, and an event carries the hash. Nothing in a log is rewritten: every reader derives what it needs from the
+# line, with a newline before and after it, in a single write(2) on a descriptor opened O_APPEND (python's os.write,
+# since a shell's printf goes through stdio buffering it does not control), so concurrent appends never interleave, and
+# a line an earlier writer left cut short never runs into the next event. A line is capped well under PIPE_BUF (512
+# bytes on macOS). Free text of any length goes into the log's blob store (event_blob_put), written once under its
+# hash, and an event carries the hash. Nothing in a log is rewritten: every reader derives what it needs from the
 # whole log at read time (event_query), streaming it line by line.
 
 event_max_bytes=400
@@ -20,13 +21,16 @@ event_append() {
     if ($f | type) != "object" then error("the fields are not a JSON object")
     elif ($f | has("type") or has("id") or has("at")) then error("the fields may not set type, id or at")
     else {type: $type, id: $id, at: $at} + $f end' 2>&1) || { echo "event_append: $line" >&2; return 2; }
-  size=$(printf '%s\n' "$line" | wc -c | tr -d ' ')
+  size=$(printf '\n%s\n' "$line" | wc -c | tr -d ' ')
   if [ "$size" -gt "$event_max_bytes" ]; then
     echo "event_append: a $type event of $size bytes is over $event_max_bytes; keep free text in event_blob_put" >&2
     return 2
   fi
   mkdir -p "$(dirname "$log")" || return 1
-  printf '%s\n' "$line" >> "$log" || return 1
+  printf '%s' "$line" | python3 -c 'import os, sys
+data = b"\n" + sys.stdin.buffer.read() + b"\n"
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+sys.exit(0 if os.write(fd, data) == len(data) else 1)' "$log" || return 1
   printf '%s\n' "$id"
 }
 

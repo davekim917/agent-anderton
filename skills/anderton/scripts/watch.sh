@@ -426,6 +426,9 @@ done
 [ "$runtime" != agy ] || echo "$$" > "$watcher.agy-inbox"
 probe_pid=""
 notes_new=""
+# The first pass looks in the transcript for the wake of every note sent and not yet delivered; later ones only for those
+# due to be sent again.
+notes_receipts=all
 # A probe runs in its own process group, so a watch that ends must end it too.
 trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ -z "$notes_refresh_pid" ] || kill -TERM -- "-$notes_refresh_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
 
@@ -814,11 +817,16 @@ while still_holds_role; do
   fi
   now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
-  # The You Should Know notes this role is to be woken for now. The store and liveness are read in the background.
-  notes_kick
-  if [ "$runtime" = claude ]; then notes_new=$(notes_wake "$record" "$claude_transcript" "$sid")
-  else notes_new=$(notes_wake "$record"); fi
-  notes_new=$(printf '%s' "$notes_new" | sed 's/^/=== You Should Know note /')
+  # The You Should Know notes this role is to be woken for now, unless a blocked session is to be told: that alert waits
+  # on no note work. The store and liveness are read in the background.
+  notes_new=""
+  if [ -z "$new" ]; then
+    notes_kick
+    if [ "$runtime" = claude ]; then notes_new=$(notes_wake "$record" "$claude_transcript" "$sid" "$notes_receipts")
+    else notes_new=$(notes_wake "$record"); fi
+    notes_new=$(printf '%s' "$notes_new" | sed 's/^/=== You Should Know note /')
+    notes_receipts=due
+  fi
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
   probe_news="" probe_alert="" probe_run=""
@@ -876,6 +884,13 @@ EOF
         deliver_pending
       fi
     else
+      # A note another role took over since, or one closed since, is not told.
+      if [ -n "$notes_new" ]; then
+        # shellcheck disable=SC2046 # one note id per word
+        if still_holds_role; then notes_new=$(notes_owned "$record" $(printf '%s\n' "$notes_new" | sed -n 's/^=== You Should Know note //p') |
+          sed 's/^/=== You Should Know note /'); else notes_new=""; fi
+        [ -n "$new$notes_new$peer$probe_news$probe_alert" ] || { sleep "$tick"; continue; }
+      fi
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
       if [ -n "$peer" ]; then
         still_holds_role || exit 0
