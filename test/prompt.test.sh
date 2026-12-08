@@ -26,7 +26,7 @@ printf '#!/usr/bin/env bash\necho "[]"\n' > "$work/bin/claude"
 chmod +x "$work/bin/claude"
 export PATH="$work/bin:$PATH"
 requests="$CLAUDE_CONFIG_DIR/anderton/requests"
-export ANDERTON_REQUEST_WAIT=30 ANDERTON_ANSWER_WAIT=6 ANDERTON_TAKE_MARGIN=3
+export ANDERTON_REQUEST_WAIT=90 ANDERTON_ANSWER_WAIT=6 ANDERTON_TAKE_MARGIN=3
 
 failures=0
 check() { # check <description> <command...>
@@ -87,7 +87,7 @@ ask() { # ask <host> <label> <tool input JSON> [agent id]: the session's Permiss
     + (if $agent != "" then {agent_id: $agent, agent_type: "general-purpose"} else {} end)')
   printf '%s' "$payload" > "$work/payload.$2"
   rm -f "$work/hook.$2.out" "$work/hook.$2.rc"
-  send "$1" "(env ANDERTON_REQUEST_WAIT=${relay_wait:-30} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
+  send "$1" "(env ANDERTON_REQUEST_WAIT=${relay_wait:-90} ANDERTON_TAKE_MARGIN=${take_margin:-3} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
 }
 hook_done() { # hook_done <label>: waits for that hook to end
   for _ in $(seq 1 400); do [ -s "$work/hook.$1.rc" ] && return 0; sleep 0.1; done
@@ -227,8 +227,12 @@ rm -f "$requests/$id_tab.decision.0b0b"
 # A decision the hook takes after the tab answered is late: it is reported, not applied.
 id_next=$(jq -r .id "$req_next")
 sleep 1.5
+# The hook is held while both land, so it finds the answer and the tab's at the same look.
+hook_next=$(jq -r .hookPid "$req_next")
+kill -STOP "$hook_next"
 printf 'allow %s 0c0c\n' "$(sha "$req_next")" > "$requests/$id_next.decision.0c0c"
 blocked lead-worker idle
+kill -CONT "$hook_next"
 check "  and a decision the hook takes once the tab has answered is reported late, never applied" \
   eval 'no_decision next && [ "$(cat "$requests/$id_next.receipt.0c0c" 2>/dev/null)" = late ]'
 rm -f "$requests/$id_next.receipt.0c0c"
@@ -288,7 +292,8 @@ req_link=$(request_for "touch through-a-link")
 offer_text "$req_link" allow 0d1e "$claim_lead" > "$work/elsewhere.offer"
 ln -s "$work/elsewhere.offer" "$requests/$(jq -r .id "$req_link").decision.0d1e"
 sleep 2.5
-check "an offer that is a link to a valid answer is never taken" eval '[ ! -s "$work/hook.link.rc" ]'
+check "an offer that is a link to a valid answer is never taken" \
+  eval '[ ! -s "$work/hook.link.rc" ] && [ -L "$requests/$(jq -r .id "$req_link").decision.0d1e" ]'
 rm -f "$requests/$(jq -r .id "$req_link").decision.0d1e"
 prompt_as lead lead-worker yes "$(sha "$req_link")"
 check "  while the same answer, offered as a file, is" eval '[ "$status" -eq 0 ] && hook_done link && allowed link'
@@ -324,7 +329,7 @@ check "    and is answered" eval '[ "$status" -eq 0 ] && hook_done subwait && de
 blocked lead-worker
 
 # An answer is taken only while there is time to decide ownership before the wait ends; too late, it is withdrawn.
-relay_wait=2 ask lead-worker short-wait '{"command":"touch too-late-to-take"}'
+relay_wait=20 take_margin=30 ask lead-worker short-wait '{"command":"touch too-late-to-take"}'
 req_short=$(request_for "touch too-late-to-take")
 prompt_as lead lead-worker yes "$(sha "$req_short")"
 check "an answer that arrives too near the end of the wait is withdrawn, never handed over" \
