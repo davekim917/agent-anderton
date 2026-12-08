@@ -273,13 +273,18 @@ ask lead-worker locked '{"command":"touch behind-the-lock"}'
 req_locked=$(request_for "touch behind-the-lock")
 id_locked=$(jq -r .id "$req_locked")
 sleep 1.5
+# The lock is held until the hook has taken the answer and the tab has answered, in that order.
+rm -f "$work/lock-held" "$work/lock-release"
 # shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
-(cd "$repo" && . "$scripts/session-lib.sh" && take_repository_lock "$(project_root "$repo")" && sleep 4) &
+(cd "$repo" && . "$scripts/session-lib.sh" && take_repository_lock "$(project_root "$repo")" && : > "$work/lock-held" &&
+  for _ in $(seq 1 300); do [ -e "$work/lock-release" ] && break; sleep 0.1; done) &
 locker=$!
-sleep 0.5
+for _ in $(seq 1 100); do [ -e "$work/lock-held" ] && break; sleep 0.1; done
 offer "$req_locked" allow 0a2d "$claim_lead"
-sleep 1.5
+for _ in $(seq 1 100); do [ -e "$requests/$id_locked.decision.0a2d" ] || break; sleep 0.1; done
 blocked lead-worker idle
+sleep 1
+: > "$work/lock-release"
 wait "$locker" || true
 check "an answer the hook takes while the tab answers, as it waits for the lock, is reported late, never applied" \
   eval 'no_decision locked && [ "$(cat "$requests/$id_locked.receipt.0a2d" 2>/dev/null)" = late ]'
