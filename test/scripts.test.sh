@@ -2377,8 +2377,15 @@ watcher_pid=$!
 sleepers="$sleepers $watcher_pid"
 sleep 1
 check "a legacy holder with no anderton directory is still watched" kill -0 "$watcher_pid"
+kill -0 "$watcher_pid" 2>/dev/null || sed 's/^/  watch said: /' "$work/watch.out"
+# The waiting.sh pass a watch runs in a subshell outlives the watch and writes under the anderton directory: it ends
+# before that directory goes.
+watch_kids=$(pgrep -P "$watcher_pid" 2>/dev/null || true)
 kill "$watcher_pid" 2>/dev/null || true
 wait "$watcher_pid" 2>/dev/null || true
+for k in $watch_kids; do
+  for _ in $(seq 1 100); do kill -0 "$k" 2>/dev/null || break; sleep 0.1; done
+done
 rm -rf "$CLAUDE_CONFIG_DIR/anderton" "$CLAUDE_CONFIG_DIR/anderton.json"
 mv "$work/anderton.aside" "$CLAUDE_CONFIG_DIR/anderton"
 unset ANDERTON_WATCH_TICK
