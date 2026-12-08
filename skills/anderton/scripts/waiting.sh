@@ -13,6 +13,8 @@ set -euo pipefail
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools waiting.sh
+# prompt.sh answers only under a Claude Code Anderton; under Codex or agy the user answers in the session's tab.
+if [ "$(invoking_provider)" = claude ]; then prompt_hint=prompt; else prompt_hint=tab; fi
 
 all=""
 blocked=""
@@ -228,7 +230,7 @@ EOF
         tail -n 200 "$f"
       done
     fi
-  } | jq -nrR --slurpfile reg "$src" --arg name "${name:-${sid%%-*}}${tag}" --arg named "${name:-}" --arg cwd "$cwd" --arg blocked "$blocked" '
+  } | jq -nrR --slurpfile reg "$src" --arg name "${name:-${sid%%-*}}${tag}" --arg named "${name:-}" --arg hint "$prompt_hint" --arg cwd "$cwd" --arg blocked "$blocked" '
     def blocks: .message.content | if type == "string" then [{type: "text", text: .}] elif type == "array" then . else [] end;
     def human: .type == "user" and (.isMeta | not)
       and (blocks | all(.[]; .type != "tool_result"))
@@ -267,7 +269,7 @@ EOF
         | (if $r.statusUpdatedAt then ", since \($r.statusUpdatedAt / 1000 | floor | todate)" else "" end) as $when
         | "=== \($name)  \($cwd)  (waiting: \($r.waitingFor // "input")\($when))"
           + (if $blocked != "" then "" elif $ask != "" then "\n\($ask)\n"
-             else "\n" + ([(if $r.waitingFor == "permission prompt" and $named != "" then "Read it with prompt.sh \($named) and put it to the user." else "" end),
+             else "\n" + ([(if $r.waitingFor == "permission prompt" and $named != "" then (if $hint == "prompt" then "Read it with prompt.sh \($named) and put it to the user." else "The user answers it in its tab." end) else "" end),
                 ($open | calls), .said[-900:]] | map(select(. != "")) | join("\n")) + "\n" end)
       elif $r.status != "busy" and ($stuck | length) > 0 then
         "=== \($name)  \($cwd)  PERMISSION PROMPT? (pending \($stuck[0].pending)s)\n\($stuck | calls)\n"

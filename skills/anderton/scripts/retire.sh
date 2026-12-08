@@ -73,6 +73,8 @@ if [ "$(jq -r '.adopted // false' "$record")" = true ]; then
     fi
   fi
   spawner=$(jq -r '.spawner // "its Anderton"' "$record")
+  # Under the lock a worker's permission hook decides ownership by, so no answer lands after custody has moved.
+  [ -n "${repository_lock:-}" ] || take_repository_lock "$root"
   emit_worker_done "$record"
   rm -f "$record"
   echo "Released '$name': it keeps running and no longer reports to $spawner."

@@ -826,24 +826,31 @@ the input or presses a key. It gives up with no decision, leaving the dialog to 
 session's registry shows the prompt answered in its tab. That registry is the session's, not the request's, so with two
 prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab. A sub-agent's prompt can
 wait while that registry never shows a block, so the hook can't see it answered in the tab: an answer you give after
-that still reports exit 0, though the session already acted on the tab's answer (in a live test of a main-conversation
-prompt, a hook's decision that came after the tab's was ignored). It never reaches another request. An Anderton's own
+that still reports exit 0, though the session already acted on the tab's answer, which is why the script says it handed
+the answer over rather than that it applied (in a live test of a main-conversation prompt, a hook's decision that came
+after the tab's was ignored). It never reaches another request. For the main conversation's prompt, the status moving on
+since the hook began without showing the block also counts as answered in the tab. The hook takes an answer only while
+15 seconds of its wait remain, enough to take the repository lock and decide ownership, and hands nothing over after
+the wait ends. It takes the answer under the repository lock `claim.sh`, `adopt.sh` and `retire.sh` take, and only
+while the claim it was given under is live and unchanged: its id, process and start time, so an answer given before a
+restart, a rebind or a take-over is dropped. An Anderton's own
 sessions, its session resumed in a new process included, sessions that share their name with another live session, and
-sessions no live Anderton answers for, get no decision at once. `waiting.sh` lists a request the hook holds while
+sessions whose Anderton runs on Codex or agy, and sessions no live Anderton answers for, get no decision at once. `waiting.sh` lists a request the hook holds while
 its session reads busy, as a sub-agent's can, so the watch hears of it. Hooks load at session start, so a session already running when the plugin updates gets
 this only after it restarts.
 
 **`prompt.sh <name> [yes|no <fingerprint>]`** shows the requests that session's hook is waiting on, each with its full
-tool input and fingerprint, and answers one on your word, whether the Anderton runs on Claude Code, Codex or agy. Only
+tool input and fingerprint, and answers one on your word. It runs only under a Claude Code Anderton. Only
 the Anderton that answers for the session answers: the one that started or adopted it, or the repository's Anderton for
 a session no Anderton answers for. A worker whose project Anderton is restarting in place, or has resumed its session in a new process, stays that
 Anderton's until its claim rebinds.
 Another Claude Code Anderton in the repository can read the requests but not answer them. The caller is the Claude Code
 session its process runs under, from the process tree rather than the environment, so a worker or its sub-agent can
-never answer its own request. A Codex or agy Anderton runs under no Claude Code session, so it is identified by its claim's
-thread or pane alone, which catches mistakes only. A background session with no registry entry has no relay: answer it
+never answer its own request. A Codex or agy Anderton runs under no Claude Code session, and its threads or panes can't
+be told apart by the process tree, so its environment would be its only identity: `prompt.sh` refuses it, and the user
+answers its workers' prompts in their tabs. A background session with no registry entry has no relay: answer it
 with `claude attach`. `AskUserQuestion` isn't covered. Exit 0: the request's hook took the answer and handed it to
-the session. 3: refused, nothing answered. 4: the hook took the answer and did not say what became of it.
+the session, where it takes effect unless the user already answered in the tab. 3: refused, nothing answered. 4: the hook took the answer and did not say what became of it.
 
 **Threat model.** Every session here runs as the same Unix user and can read and write the same files, so none of this
 is a security boundary against a session that means harm: such a session could write a decision file itself. What it

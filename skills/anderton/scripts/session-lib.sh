@@ -737,6 +737,15 @@ claim_session_live() {
   return 1
 }
 
+# The identity an answer is offered under, one token each: Claude claim $1's id, pid, registry start time and the start of
+# that process. A rebind, a restart in place or a take-over changes one of them.
+claim_binding() {
+  local f p
+  f=$(jq -r '[.claimId // "-", (.pid // "-" | tostring), (.startedAt // "-" | tostring)] | join(" ")' "$1" 2>/dev/null) || return 1
+  p=$(proc_start "$(jq -r '.pid // empty' "$1" 2>/dev/null)" | tr ' ' '_')
+  printf '%s %s\n' "$f" "${p:--}"
+}
+
 # The registry entries of the live Claude Code sessions named $1, one path a line.
 live_sessions_named() {
   local f
@@ -1274,7 +1283,12 @@ take_repository_lock() {
     fi
     exit 1
   fi
+  # A signal between making the directory and arming its cleanup would leave it behind for good, so one is held until
+  # the cleanup is armed.
+  anderton_lock_signal=""
+  trap 'anderton_lock_signal=1' INT TERM HUP
   until mkdir "$repository_lock" 2>/dev/null; do
+    [ -z "$anderton_lock_signal" ] || exit 1
     # Not there, so mkdir failed for another reason: retry once and let it say why.
     if [ ! -e "$repository_lock" ]; then
       mkdir "$repository_lock" && break
@@ -1296,6 +1310,7 @@ take_repository_lock() {
   repository_directory_lock=$repository_lock
   trap 'cleanup_anderton_locks' EXIT
   trap 'exit 1' INT TERM HUP
+  [ -z "$anderton_lock_signal" ] || exit 1
   echo $$ > "$repository_lock/pid"
 }
 

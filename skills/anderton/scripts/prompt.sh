@@ -48,18 +48,16 @@ load_session() {
   fi
 }
 
-# The caller is the Claude Code session its process runs under, whatever its environment says. A process under no
-# Claude Code session is a Codex or agy Anderton's, identified by the claim check alone.
+# The caller is the Claude Code session its process runs under, whatever its environment says. Codex and agy sessions
+# can't be told apart by their process tree, so prompt.sh doesn't run under them.
 caller_identity() {
   local me
-  if me=$(registered_ancestor); then
-    CLAUDE_PID=$me
-    CLAUDE_CODE_SESSION_ID=$(jq -r '.sessionId // empty' "$sessions/$me.json")
-    export CLAUDE_PID CLAUDE_CODE_SESSION_ID
-    unset CODEX_THREAD_ID ANDERTON_AGY_SESSION
-  elif [ "$(invoking_provider)" = claude ]; then
-    refuse "This process runs under no live Claude Code session, so its caller can't be told."
-  fi
+  me=$(registered_ancestor) ||
+    refuse "prompt.sh runs only under a Claude Code Anderton, which its process tree names. Under Codex or agy, the user answers the prompt in $name's tab."
+  CLAUDE_PID=$me
+  CLAUDE_CODE_SESSION_ID=$(jq -r '.sessionId // empty' "$sessions/$me.json")
+  export CLAUDE_PID CLAUDE_CODE_SESSION_ID
+  unset CODEX_THREAD_ID ANDERTON_AGY_SESSION
 }
 
 # Drops what a hook that ended without cleaning up left behind: a request whose hook is gone, wherever it came from, and
@@ -81,7 +79,7 @@ reap_requests() {
 pending_requests() {
   local f
   for f in "$holders"/requests/*.json; do
-    [ -f "$f" ] || continue
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
     jq -e --arg sid "$sid" --argjson pid "$spid" --arg root "$root" '.sessionId == $sid and .pid == $pid and .root == $root' \
       "$f" >/dev/null 2>&1 || continue
     printf '%s %s\n' "$(jq -r '.createdAt // ""' "$f")" "$f"
@@ -94,16 +92,15 @@ root=$(invoking_root)
 [ -n "$(caller_claim "$root")" ] ||
   refuse "Only a session holding an Anderton role in this project may read its sessions' requests."
 [ "$(project_root "${cwd:-/}")" = "$root" ] || refuse "$name is in another project."
-if [ -n "${CLAUDE_PID:-}" ] && { [ "$CLAUDE_PID" = "$spid" ] || has_ancestor "$$" "$spid"; }; then
+if [ "$CLAUDE_PID" = "$spid" ] || has_ancestor "$$" "$spid"; then
   refuse "prompt.sh runs inside $name itself, and a session never answers its own request."
 fi
 owner=""
 mine=$(caller_claim "$root")
-mine_id=$(jq -r '.claimId // "-"' "$mine" 2>/dev/null) || mine_id=""
+mine_binding=$(claim_binding "$mine") || mine_binding=""
 if [ -n "$mine" ] && [ "$(request_owner "$reg")" = "$mine" ]; then owner=1; fi
-# A Claude Code Anderton may read any session in its project; answering, and reading from any other runtime, needs one
-# it answers for.
-if [ -z "$owner" ] && { [ -n "$answer" ] || [ "$(invoking_provider)" != claude ]; }; then
+# An Anderton may read any session in its project; answering needs one it answers for.
+if [ -z "$owner" ] && [ -n "$answer" ]; then
   refuse "This Anderton does not answer for $name: only the Anderton that started or adopted it, or the repository's Anderton when none did, may answer its requests."
 fi
 reap_requests
@@ -154,13 +151,13 @@ receipt="$dir/$id.receipt.$nonce"
 # Each answer is its own file, published whole by a rename: the hook takes one at a time, and this one is withdrawn by
 # name, so no answer can ever stand in for another. It names the claim it was given under, which the hook checks again.
 # The claim is the one this caller held when it was checked: a take-over since then leaves nothing to answer with.
-[ -n "$mine_id" ] && [ "$(caller_claim "$root")" = "$mine" ] && [ "$(jq -r '.claimId // "-"' "$mine" 2>/dev/null)" = "$mine_id" ] ||
+[ -n "$mine_binding" ] && [ "$(caller_claim "$root")" = "$mine" ] && [ "$(claim_binding "$mine")" = "$mine_binding" ] ||
   refuse "This Anderton's claim changed while it answered."
-printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$mine_id" "$mine" > "$offer.tmp"
+printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$mine_binding" "$mine" > "$offer.tmp"
 mv "$offer.tmp" "$offer"
 verdict=""
 for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
-  if [ -f "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
+  if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
   sleep 1
 done
 if [ -z "$verdict" ]; then
@@ -170,17 +167,17 @@ if [ -z "$verdict" ]; then
     refuse "$name's hook did not take the answer in time, and it was withdrawn: open its tab."
   fi
   for _ in 1 2 3 4 5; do
-    if [ -f "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
+    if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
     sleep 1
   done
 fi
 rm -f "$receipt"
 case $verdict in
-  applied) echo "Answered $answer: $name's hook handed the decision to that request." ;;
+  handed) echo "Handed $answer to $name's hook for that request. It takes effect unless the user already answered the prompt in $name's tab." ;;
   late) refuse "$name's prompt was answered in its tab first." ;;
   expired) refuse "$name's hook ran out of time before it could answer: open its tab." ;;
   refused) refuse "$name's hook refused the answer." ;;
-  notyours) refuse "Who answers for $name changed before its hook took the answer." ;;
+  notyours) refuse "Who answers for $name, or this Anderton's claim (a restart, a rebind, a take-over), changed before its hook took the answer." ;;
   *)
     echo "prompt.sh: $name's hook took the answer and did not say what became of it: open its tab." >&2
     exit 4

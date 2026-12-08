@@ -169,7 +169,7 @@ answer "$worker"
 check "prompt.sh shows the request's exact command and its fingerprint" eval '[ "$status" -eq 0 ] && contains "touch marker-yes" && contains "Fingerprint: $fp"'
 check "  and reading answers nothing" never_ran marker-yes
 answer "$worker" yes "$fp"
-check "yes answers it" eval '[ "$status" -eq 0 ] && contains "Answered yes"'
+check "yes answers it" eval '[ "$status" -eq 0 ] && contains "Handed yes"'
 check "  and the command ran" ran marker-yes
 check "  and the dialog has gone" eval 'sleep 2; ! dialog_open "$worker"'
 check "  allowing that one call, with no permission saved" eval '! grep -qs "touch" "$repo/.claude/settings.local.json"'
@@ -180,7 +180,7 @@ wait_state "$worker" "idle "
 ask_for "$worker" 'touch marker-no'
 fp=$(request_of 'touch marker-no') || fp=""
 answer "$worker" no "$fp"
-check "no answers it" eval '[ "$status" -eq 0 ] && contains "Answered no"'
+check "no answers it" eval '[ "$status" -eq 0 ] && contains "Handed no"'
 check "  and the command did not run" never_ran marker-no
 wait_state "$worker" "idle "
 
@@ -190,7 +190,7 @@ fp=$(request_of 'touch sub-short') || fp=""
 answer "$worker"
 check "a sub-agent's request reads, naming the sub-agent" eval '[ "$status" -eq 0 ] && contains "its sub-agent" && contains "touch sub-short"'
 answer "$worker" yes "$fp"
-check "  and yes answers it" eval '[ "$status" -eq 0 ] && contains "Answered yes"'
+check "  and yes answers it" eval '[ "$status" -eq 0 ] && contains "Handed yes"'
 check "  and its command ran" ran sub-short
 wait_state "$worker" "idle "
 
@@ -224,8 +224,8 @@ check "  a later request is a new request, with its own fingerprint" eval '[ -n 
 # The late allow lands both ways it could: under the old request's id, and under the later request's id.
 id_pane=$(basename "$req_pane" .json)
 id_later=$(jq -r .id "$req_later")
-printf 'allow %s 0f0f - -\n' "$fp" > "$home/anderton/requests/$id_pane.decision.0f0f"
-printf 'allow %s 0d0d - -\n' "$fp" > "$home/anderton/requests/$id_later.decision.0d0d"
+printf 'allow %s 0f0f - - - - -\n' "$fp" > "$home/anderton/requests/$id_pane.decision.0f0f"
+printf 'allow %s 0d0d - - - - -\n' "$fp" > "$home/anderton/requests/$id_later.decision.0d0d"
 check "  and a late allow never reaches it" eval 'never_ran marker-later && dialog_open "$worker" && [ "$(cat "$home/anderton/requests/$id_later.receipt.0d0d" 2>/dev/null)" = refused ]'
 rm -f "$home/anderton/requests/$id_pane.decision.0f0f" "$home/anderton/requests/$id_later.receipt.0d0d"
 answer "$worker" no "$fp_later"

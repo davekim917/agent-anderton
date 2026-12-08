@@ -2369,6 +2369,10 @@ check "a handoff file that cannot be made is a warning, and the claim stands" ev
 export ANDERTON_HANDOFF_DIR="$work/handoff"
 
 # A holder from an earlier version has its record in the machine-wide file and may have no anderton directory.
+# The worker still blocked from the checks above would lose its record with that directory, and the repository's Anderton
+# rightly hears of a blocked session nobody answers for, which wakes it: it is idle here, so the watch has nothing to tell.
+jq -c '.status = "idle" | .waitingFor = null' "$CLAUDE_CONFIG_DIR/sessions/$p_wa.json" > "$work/reg.tmp"
+mv "$work/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_wa.json"
 export ANDERTON_WATCH_TICK=0.05
 mv "$CLAUDE_CONFIG_DIR/anderton" "$work/anderton.aside"
 jq -c '{pid, startedAt, sessionId}' "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" > "$CLAUDE_CONFIG_DIR/anderton.json"
@@ -2379,9 +2383,11 @@ sleep 1
 check "a legacy holder with no anderton directory is still watched" kill -0 "$watcher_pid"
 kill -0 "$watcher_pid" 2>/dev/null || sed 's/^/  watch said: /' "$work/watch.out"
 # The waiting.sh pass a watch runs in a subshell outlives the watch and writes under the anderton directory: it ends
-# before that directory goes.
+# before that directory goes. The watch is stopped first, so no pass starts after its children are listed.
+kill -STOP "$watcher_pid" 2>/dev/null || true
 watch_kids=$(pgrep -P "$watcher_pid" 2>/dev/null || true)
 kill "$watcher_pid" 2>/dev/null || true
+kill -CONT "$watcher_pid" 2>/dev/null || true
 wait "$watcher_pid" 2>/dev/null || true
 for k in $watch_kids; do
   for _ in $(seq 1 100); do kill -0 "$k" 2>/dev/null || break; sleep 0.1; done

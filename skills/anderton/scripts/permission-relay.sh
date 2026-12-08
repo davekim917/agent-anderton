@@ -26,7 +26,10 @@ name=$(jq -r '.name // empty' "$reg")
 [ -n "$name" ] || exit 0
 [ "$(live_sessions_named "$name" | wc -l | tr -d ' ')" = 1 ] || exit 0
 owner=$(request_owner "$reg")
-[ -n "$owner" ] && [ "$(claim_state "$owner")" = live ] || exit 0
+# Only a Claude Code Anderton answers here: its process tree names it. A Codex or agy one can't be told apart that way.
+[ -n "$owner" ] && [ "$(record_provider "$owner")" = claude ] && [ "$(claim_state "$owner")" = live ] || exit 0
+agent=$(jq -r '.agent_id // empty' <<< "$payload" 2>/dev/null) || agent=""
+first_update=$(jq -r '.statusUpdatedAt // empty' "$reg" 2>/dev/null) || first_update=""
 root=$(project_root "$cwd")
 
 dir="$holders/requests"
@@ -49,17 +52,20 @@ mv "$request.tmp" "$request"
 print=$(sha256_stdin < "$request")
 
 # True when the session's registry shows the prompt answered: it showed the session blocked on a permission prompt and
-# no longer does. A sub-agent's request can wait while the registry never shows a block, and then only the wait ends it.
-# The registry is session-wide, so another prompt answered in the tab can end this wait too, leaving this one to the tab.
+# no longer does, or, for the main conversation's request, its status has moved on since the hook began without showing
+# the block now, as when the tab answers between two looks. A sub-agent's request can wait while the registry never
+# shows a block, and then only the wait ends it. The registry is session-wide, so another prompt answered in the tab can
+# end this wait too, leaving this one to the tab.
 seen=""
 answered_elsewhere() {
   local now
-  now=$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null) || return 1
-  if [ "$now" = "waiting permission prompt" ]; then
+  now=$(jq -r '"\(.status // "") \(.waitingFor // "") \(.statusUpdatedAt // "")"' "$reg" 2>/dev/null) || return 1
+  case $now in "waiting permission prompt "*)
     seen=1
-    return 1
-  fi
-  [ -n "$seen" ]
+    return 1 ;;
+  esac
+  [ -z "$seen" ] || return 0
+  [ -z "$agent" ] && [ "${now##* }" != "$first_update" ]
 }
 
 # receipt <nonce> <verdict>: tells the prompt.sh that offered the decision what became of it.
@@ -69,9 +75,13 @@ receipt() {
 
 # take <decision file>: hands one offered decision to this hook and acts on it. Returns when the hook goes on waiting.
 take() {
-  local answer="" fingerprint="" nonce="" claim_id="" claim="" now_owner
+  local answer="" fingerprint="" nonce="" b1="" b2="" b3="" b4="" claim="" now_owner
   mv "$1" "$dir/$id.taken.$$" 2>/dev/null || return 0
-  read -r answer fingerprint nonce claim_id claim < "$dir/$id.taken.$$" || true
+  if [ -L "$dir/$id.taken.$$" ]; then
+    rm -f "$dir/$id.taken.$$"
+    return 0
+  fi
+  read -r answer fingerprint nonce b1 b2 b3 b4 claim < "$dir/$id.taken.$$" || true
   rm -f "$dir/$id.taken.$$"
   case $nonce in '' | *[!0-9a-f]*) return 0 ;; esac
   if [ "$fingerprint" != "$print" ] || { [ "$answer" != allow ] && [ "$answer" != deny ]; }; then
@@ -91,37 +101,46 @@ take() {
     receipt "$nonce" late
     exit 0
   fi
-  if [ "$(date +%s)" -ge "$end" ]; then
-    receipt "$nonce" expired
-    exit 0
-  fi
+  # The answer stands only while the claim it was given under is live and unchanged: a restart, a rebind or a take-over
+  # since then drops it.
   now_owner=$(request_owner "$reg")
-  if [ "$now_owner" != "$claim" ] || [ "$(jq -r '.claimId // "-"' "$claim" 2>/dev/null)" != "$claim_id" ]; then
+  if [ -z "$claim" ] || [ "$now_owner" != "$claim" ] || [ "$(record_provider "$claim")" != claude ] ||
+    [ "$(claim_state "$claim")" != live ] || [ "$(claim_binding "$claim")" != "$b1 $b2 $b3 $b4" ]; then
     release_repository_lock
     trap 'rm -f "$request" "$request.tmp"' EXIT
     receipt "$nonce" notyours
     return 0
+  fi
+  if [ "$(date +%s)" -ge "$end" ]; then
+    receipt "$nonce" expired
+    exit 0
   fi
   if [ "$answer" = allow ]; then
     echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
   else
     echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The user declined this through their Anderton."}}}'
   fi
-  receipt "$nonce" applied
+  # Claude Code acts on this unless the tab answered first, which a hook can't see after the fact: handed, not applied.
+  receipt "$nonce" handed
   exit 0
 }
 
 end=$(( $(date +%s) + ${ANDERTON_REQUEST_WAIT:-590} ))
+take_margin=${ANDERTON_TAKE_MARGIN:-15}
 while [ "$(date +%s)" -lt "$end" ]; do
   [ -n "$(proc_age "$pid")" ] || exit 0
   # Each answer is offered in a file of its own, and the rename is the one atomic step that hands it to this hook:
   # prompt.sh withdraws its own the same way.
-  for f in "$dir/$id".decision.*; do
-    # Only a published offer, named by its nonce alone: never one still being written or being withdrawn.
-    case ${f##*.decision.} in '' | *[!0-9a-f]*) continue ;; esac
-    [ -f "$f" ] || continue
-    take "$f"
-  done
+  # An offer is taken only while there is time to wait for the lock and decide ownership before the wait ends.
+  if [ "$(( $(date +%s) + take_margin ))" -lt "$end" ]; then
+    for f in "$dir/$id".decision.*; do
+      # Only a published offer, named by its nonce alone, and a file of its own: never one still being written, one
+      # being withdrawn, or a link to either.
+      case ${f##*.decision.} in '' | *[!0-9a-f]*) continue ;; esac
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      take "$f"
+    done
+  fi
   if answered_elsewhere; then exit 0; fi
   sleep 1
 done
