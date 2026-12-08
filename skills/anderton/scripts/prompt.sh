@@ -37,15 +37,10 @@ refuse() {
 }
 
 load_session() {
-  local f found=""
-  for f in "$sessions"/*.json; do
-    [ -f "$f" ] || continue
-    [ "$(jq -r '.name // empty' "$f" 2>/dev/null)" = "$name" ] || continue
-    registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" "$(jq -r '.procStart // empty' "$f" 2>/dev/null)" || continue
-    [ -z "$found" ] || refuse "More than one live session is named $name."
-    found=$f
-  done
+  local found
+  found=$(live_sessions_named "$name")
   [ -n "$found" ] || refuse "No live session is named $name."
+  case $found in *$'\n'*) refuse "More than one live session is named $name." ;; esac
   reg=$found
   if ! { sid=$(jq -r '.sessionId // empty' "$reg") && spid=$(jq -r '.pid' "$reg") && cwd=$(jq -r '.cwd // empty' "$reg") &&
     started=$(jq -r '.startedAt // empty | floor' "$reg"); }; then
@@ -104,6 +99,7 @@ if [ -n "${CLAUDE_PID:-}" ] && { [ "$CLAUDE_PID" = "$spid" ] || has_ancestor "$$
 fi
 owner=""
 mine=$(caller_claim "$root")
+mine_id=$(jq -r '.claimId // "-"' "$mine" 2>/dev/null) || mine_id=""
 if [ -n "$mine" ] && [ "$(request_owner "$reg")" = "$mine" ]; then owner=1; fi
 # A Claude Code Anderton may read any session in its project; answering, and reading from any other runtime, needs one
 # it answers for.
@@ -121,7 +117,12 @@ fi
 
 if [ -z "$answer" ]; then
   printf 'Session: %s\nDirectory: %s\n' "$name" "$cwd"
+  # Each request is read from a copy: its hook can remove it at any moment.
+  snap=$(mktemp "${TMPDIR:-/tmp}/anderton-request.XXXXXX")
+  trap 'rm -f "$snap"' EXIT
   while IFS= read -r f; do
+    cp "$f" "$snap" 2>/dev/null || continue
+    f=$snap
     printf '\n'
     jq -r '"From: " + (if .agentId then "its sub-agent \(.agentType // "agent") (\(.agentId))" else "its main conversation" end),
       "Tool: \(.toolName)",
@@ -139,12 +140,12 @@ fi
 
 request=""
 while IFS= read -r f; do
-  if [ "$(sha256_stdin < "$f")" = "$expected" ]; then request=$f; fi
+  if [ "$(sha256_stdin < "$f" 2>/dev/null)" = "$expected" ]; then request=$f; fi
 done <<EOF
 $requests
 EOF
 [ -n "$request" ] || refuse "No request $name is waiting on has that fingerprint: it was answered, or changed. Read it again and show the user the one waiting."
-id=$(jq -r '.id' "$request")
+id=$(jq -r '.id' "$request" 2>/dev/null) || refuse "$name's request was answered or withdrawn meanwhile."
 dir="$holders/requests"
 case $answer in yes) decision=allow ;; *) decision=deny ;; esac
 nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
@@ -152,7 +153,10 @@ offer="$dir/$id.decision.$nonce"
 receipt="$dir/$id.receipt.$nonce"
 # Each answer is its own file, published whole by a rename: the hook takes one at a time, and this one is withdrawn by
 # name, so no answer can ever stand in for another. It names the claim it was given under, which the hook checks again.
-printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$(jq -r '.claimId // "-"' "$mine")" "$mine" > "$offer.tmp"
+# The claim is the one this caller held when it was checked: a take-over since then leaves nothing to answer with.
+[ -n "$mine_id" ] && [ "$(caller_claim "$root")" = "$mine" ] && [ "$(jq -r '.claimId // "-"' "$mine" 2>/dev/null)" = "$mine_id" ] ||
+  refuse "This Anderton's claim changed while it answered."
+printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$mine_id" "$mine" > "$offer.tmp"
 mv "$offer.tmp" "$offer"
 verdict=""
 for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
@@ -174,6 +178,7 @@ rm -f "$receipt"
 case $verdict in
   applied) echo "Answered $answer: $name's hook handed the decision to that request." ;;
   late) refuse "$name's prompt was answered in its tab first." ;;
+  expired) refuse "$name's hook ran out of time before it could answer: open its tab." ;;
   refused) refuse "$name's hook refused the answer." ;;
   notyours) refuse "Who answers for $name changed before its hook took the answer." ;;
   *)

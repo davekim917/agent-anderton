@@ -824,15 +824,20 @@ by that request's id. Meanwhile the session's own dialog shows in its tab as usu
 for a decision whose fingerprint, the sha256 of that exact request file, matches. It never saves a permission, rewrites
 the input or presses a key. It gives up with no decision, leaving the dialog to the user, when the wait ends or the
 session's registry shows the prompt answered in its tab. That registry is the session's, not the request's, so with two
-prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab. An Anderton's own sessions,
-and sessions no live Anderton answers for, get no decision at once. `waiting.sh` lists a request the hook holds while
+prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab. A sub-agent's prompt can
+wait while that registry never shows a block, so the hook can't see it answered in the tab: an answer you give after
+that still reports exit 0, though the session already acted on the tab's answer (in a live test of a main-conversation
+prompt, a hook's decision that came after the tab's was ignored). It never reaches another request. An Anderton's own
+sessions, its session resumed in a new process included, sessions that share their name with another live session, and
+sessions no live Anderton answers for, get no decision at once. `waiting.sh` lists a request the hook holds while
 its session reads busy, as a sub-agent's can, so the watch hears of it. Hooks load at session start, so a session already running when the plugin updates gets
 this only after it restarts.
 
 **`prompt.sh <name> [yes|no <fingerprint>]`** shows the requests that session's hook is waiting on, each with its full
 tool input and fingerprint, and answers one on your word, whether the Anderton runs on Claude Code, Codex or agy. Only
 the Anderton that answers for the session answers: the one that started or adopted it, or the repository's Anderton for
-a session no Anderton answers for. A worker whose project Anderton is restarting in place stays that Anderton's.
+a session no Anderton answers for. A worker whose project Anderton is restarting in place, or has resumed its session in a new process, stays that
+Anderton's until its claim rebinds.
 Another Claude Code Anderton in the repository can read the requests but not answer them. The caller is the Claude Code
 session its process runs under, from the process tree rather than the environment, so a worker or its sub-agent can
 never answer its own request. A Codex or agy Anderton runs under no Claude Code session, so it is identified by its claim's

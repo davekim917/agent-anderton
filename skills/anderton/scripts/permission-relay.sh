@@ -24,6 +24,7 @@ cwd=$(jq -r '.cwd // empty' "$reg")
 name=$(jq -r '.name // empty' "$reg")
 # prompt.sh finds a session by name, and only a live owner can answer: otherwise the prompt is the tab's alone.
 [ -n "$name" ] || exit 0
+[ "$(live_sessions_named "$name" | wc -l | tr -d ' ')" = 1 ] || exit 0
 owner=$(request_owner "$reg")
 [ -n "$owner" ] && [ "$(claim_state "$owner")" = live ] || exit 0
 root=$(project_root "$cwd")
@@ -85,6 +86,15 @@ take() {
   # take-over since the answer was offered wins.
   take_repository_lock "$root"
   trap 'release_repository_lock; rm -f "$request" "$request.tmp"' EXIT
+  # The lock can take seconds: the tab may have answered, or the wait run out, meanwhile.
+  if answered_elsewhere; then
+    receipt "$nonce" late
+    exit 0
+  fi
+  if [ "$(date +%s)" -ge "$end" ]; then
+    receipt "$nonce" expired
+    exit 0
+  fi
   now_owner=$(request_owner "$reg")
   if [ "$now_owner" != "$claim" ] || [ "$(jq -r '.claimId // "-"' "$claim" 2>/dev/null)" != "$claim_id" ]; then
     release_repository_lock
@@ -107,6 +117,8 @@ while [ "$(date +%s)" -lt "$end" ]; do
   # Each answer is offered in a file of its own, and the rename is the one atomic step that hands it to this hook:
   # prompt.sh withdraws its own the same way.
   for f in "$dir/$id".decision.*; do
+    # Only a published offer, named by its nonce alone: never one still being written or being withdrawn.
+    case ${f##*.decision.} in '' | *[!0-9a-f]*) continue ;; esac
     [ -f "$f" ] || continue
     take "$f"
   done

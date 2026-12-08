@@ -78,9 +78,10 @@ run_in() { # run_in <host> <command...>: runs it as the host's child; sets $out 
   status=$(cat "$work/host-$h/rc.$n" 2>/dev/null || echo 99)
 }
 ask() { # ask <host> <label> <tool input JSON> [agent id]: the session's PermissionRequest hook gets a request, in the background
-  local payload
+  local payload sid=${ask_sid:-}
+  [ -n "$sid" ] || sid=$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/sessions/$(pid_of "$1").json")
   printf '%s' "$3" > "$work/input.$2"
-  payload=$(jq -nc --arg sid "$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/sessions/$(pid_of "$1").json")" --slurpfile input "$work/input.$2" --arg agent "${4:-}" '
+  payload=$(jq -nc --arg sid "$sid" --slurpfile input "$work/input.$2" --arg agent "${4:-}" '
     {session_id: $sid, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: $input[0],
      permission_suggestions: [{type: "addRules", destination: "localSettings"}]}
     + (if $agent != "" then {agent_id: $agent, agent_type: "general-purpose"} else {} end)')
@@ -238,6 +239,40 @@ if [ "$(cat "$work/race.no.rc")" = 0 ]; then won="$won${won:+,}no"; fi
 check "two answers at once: exactly one succeeds" eval '[ "$won" = yes ] || [ "$won" = no ]'
 check "  and it is the one the hook applied" eval '{ [ "$won" = yes ] && allowed race; } || { [ "$won" = no ] && denied race; }'
 
+# Only a published offer reaches the hook: never one still being written, nor one being withdrawn.
+# shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
+claim_lead=$(cd "$repo" && . "$scripts/session-lib.sh" && holder_record "$(project_root "$repo")")
+ask lead-worker pub '{"command":"touch only-published"}'
+req_pub=$(request_for "touch only-published")
+id_pub=$(jq -r .id "$req_pub")
+for s in 0a1b.withdrawn 0a1c.tmp; do
+  printf 'allow %s %s %s %s\n' "$(sha "$req_pub")" "${s%%.*}" "$(jq -r .claimId "$claim_lead")" "$claim_lead" > "$requests/$id_pub.decision.$s"
+done
+sleep 3
+check "an offer still being written, or being withdrawn, never reaches the hook" \
+  eval '[ ! -s "$work/hook.pub.rc" ] && [ -f "$requests/$id_pub.decision.0a1b.withdrawn" ] && [ -f "$requests/$id_pub.decision.0a1c.tmp" ]'
+rm -f "$requests/$id_pub".decision.*
+prompt_as lead lead-worker yes "$(sha "$req_pub")"
+check "  while a published one does" eval '[ "$status" -eq 0 ] && hook_done pub && allowed pub'
+
+# The tab answers while the hook waits for the repository lock to take an answer: it is reported late, never applied.
+ask lead-worker locked '{"command":"touch behind-the-lock"}'
+req_locked=$(request_for "touch behind-the-lock")
+id_locked=$(jq -r .id "$req_locked")
+sleep 1.5
+# shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
+(cd "$repo" && . "$scripts/session-lib.sh" && take_repository_lock "$(project_root "$repo")" && sleep 4) &
+locker=$!
+sleep 0.5
+printf 'allow %s 0a2d %s %s\n' "$(sha "$req_locked")" "$(jq -r .claimId "$claim_lead")" "$claim_lead" > "$requests/$id_locked.decision.0a2d"
+sleep 1.5
+blocked lead-worker idle
+wait "$locker" || true
+check "an answer the hook takes while the tab answers, as it waits for the lock, is reported late, never applied" \
+  eval 'no_decision locked && [ "$(cat "$requests/$id_locked.receipt.0a2d" 2>/dev/null)" = late ]'
+rm -f "$requests/$id_locked.receipt.0a2d"
+blocked lead-worker
+
 # Waiting runs out: no decision, so the session's own prompt stands.
 relay_wait=2 ask lead-worker wait '{"command":"touch nobody-answers"}'
 # shellcheck disable=SC2034 # read by the check's eval
@@ -271,6 +306,19 @@ jq -c 'del(.spawnerScope)' "$work/sw.bak" > "$sw_record"
 prompt_as lead side-worker yes "$fp_sw"
 check "  nor when the worker's record names its Anderton the older way, by name and session" \
   eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.sw.rc" ]'
+host twin "$repo" twin-1
+pid_twin=$last_pid
+run_in twin env CLAUDE_PID="$pid_twin" CLAUDE_CODE_SESSION_ID=twin-1 "$scripts/claim.sh" --project twin
+check "fixture: another project's Anderton claims" eval '[ "$status" -eq 0 ]'
+twin_reg="$CLAUDE_CONFIG_DIR/sessions/$pid_twin.json"
+jq -c --arg n "$(jq -r .spawner "$work/sw.bak")" '.name = $n' "$twin_reg" > "$twin_reg.tmp" && mv "$twin_reg.tmp" "$twin_reg"
+prompt_as twin side-worker yes "$fp_sw"
+check "  nor another project's Anderton whose session shares the restarting one's name" \
+  eval '[ "$status" -eq 3 ] && contains "does not answer for side-worker" && [ ! -s "$work/hook.sw.rc" ]'
+# shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
+twin_claim=$(cd "$repo" && . "$scripts/session-lib.sh" && holder_record "$(project_root "$repo")" twin)
+kill "$pid_twin"
+rm -f "$twin_reg" "$twin_claim"
 cp "$work/sw.bak" "$sw_record"
 blocked side
 ask side sideown '{"command":"touch the-anderton-itself"}'
@@ -332,13 +380,27 @@ check "an answer offered before a project's Anderton adopted the session is refu
 prompt_as side loose no "$(sha "$req_adopted")"
 check "  and the adopting Anderton answers it" eval '[ "$status" -eq 0 ] && hook_done adopted && denied adopted'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/loose.json"
+# Two live sessions with one name: prompt.sh can't tell them apart, so neither hook hands anything over.
+host dup "$repo" dup-1
+host dup-twin "$repo" dup-2
+dup_reg="$CLAUDE_CONFIG_DIR/sessions/$last_pid.json"
+jq -c '.name = "dup"' "$dup_reg" > "$dup_reg.tmp" && mv "$dup_reg.tmp" "$dup_reg"
+ask_sid=dup-1 ask dup dup '{"command":"touch dup-name"}'
+check "a session sharing its name with another live session hands nothing over" \
+  eval 'ends_soon dup && ! request_for "touch dup-name" >/dev/null 2>&1'
+jq -c '.name = "dup-twin"' "$dup_reg" > "$dup_reg.tmp" && mv "$dup_reg.tmp" "$dup_reg"
+ask_sid=dup-1 ask dup dup2 '{"command":"touch dup-name-2"}'
+req_dup2=$(request_for "touch dup-name-2") || req_dup2=""
+check "  and hands it over once its name is its own" [ -n "$req_dup2" ]
+prompt_as lead dup no "$(sha "$req_dup2")"
+hook_done dup2 || true
 # A session with no name can't be found by prompt.sh, so its hook hands nothing over.
 host unnamed "$repo" unnamed-1
 un_reg="$CLAUDE_CONFIG_DIR/sessions/$last_pid.json"
 ask unnamed unnamed '{"command":"touch unnamed"}'
 jq -c '.name = null' "$un_reg" > "$un_reg.tmp" && mv "$un_reg.tmp" "$un_reg"
 sleep 0.1
-ask unnamed unnamed2 '{"command":"touch unnamed-2"}'
+ask_sid=unnamed-1 ask unnamed unnamed2 '{"command":"touch unnamed-2"}'
 check "a session with no name hands nothing over" eval 'ends_soon unnamed2 && ! request_for "touch unnamed-2" >/dev/null 2>&1'
 jq -c '.name = "unnamed"' "$un_reg" > "$un_reg.tmp" && mv "$un_reg.tmp" "$un_reg"
 prompt_as lead unnamed no "$(sha "$(request_for "touch unnamed")")"
@@ -422,6 +484,17 @@ relay_scripts=$cx_scripts ask cx-worker cx '{"command":"touch codex-answered"}'
 req_cx=$(request_for "touch codex-answered")
 out=$(cd "$codex_root" && env CODEX_THREAD_ID=codex-thread-1 "$cx_scripts/prompt.sh" cx-worker yes "$(sha "$req_cx")" 2>&1) && status=0 || status=$?
 check "a Codex Anderton answers its Claude worker's request" eval '[ "$status" -eq 0 ] && hook_done cx && allowed cx'
+
+# The project's Anderton resumes its session in a new process: until its Stop hook rebinds its claim, it still holds its
+# worker, and its own session's prompts stay its own.
+kill "$pid_side"
+host side-resumed "$repo" side-1
+ask side-resumed sideres '{"command":"touch resumed-anderton"}'
+check "an Anderton's session resumed in a new process hands no prompt over" \
+  eval 'ends_soon sideres && ! request_for "touch resumed-anderton" >/dev/null 2>&1'
+ask side-worker swres '{"command":"touch resumed-spawner"}'
+check "  nor does its worker hand one to the repository's Anderton" \
+  eval 'ends_soon swres && ! request_for "touch resumed-spawner" >/dev/null 2>&1'
 
 # Usage.
 prompt_as lead lead-worker yes

@@ -709,17 +709,44 @@ registered_ancestor() {
 }
 
 # True when Claude claim $2 names the process of registry entry $1 and that process is alive, even when the entry's start
-# time no longer matches the claim (/restart keeps the process): until its Stop hook rebinds the claim, the session is
-# still the holder's.
+# time no longer matches the claim (/restart keeps the process), or names its session, resumed in a new process: until
+# its Stop hook rebinds the claim, the session is still the holder's.
 holds_process() {
-  local p
+  local p sid
   [ "$(record_provider "$2")" = claude ] || return 1
+  sid=$(jq -r '.sessionId // empty' "$2" 2>/dev/null)
+  if [ -n "$sid" ] && [ "$sid" = "$(jq -r '.sessionId // empty' "$1" 2>/dev/null)" ]; then return 0; fi
   p=$(jq -r '.pid // empty' "$2" 2>/dev/null)
   [ -n "$p" ] && [ "$p" = "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ] && [ -n "$(proc_age "$p")" ]
 }
 
-# The claim of the Anderton that started or adopted worker record $1 in repository $2 while that Anderton's process is
-# still alive, though its claim reads as gone (/restart): it still holds the worker until its Stop hook rebinds it.
+# True when a live Claude Code session carries Claude claim $1's session id, as one resumed in a new process does.
+claim_session_live() {
+  local sid f
+  sid=$(jq -r '.sessionId // empty' "$1" 2>/dev/null)
+  [ -n "$sid" ] || return 1
+  for f in "$sessions"/*.json; do
+    [ -f "$f" ] && [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ] || continue
+    if registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" \
+      "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then return 0; fi
+  done
+  return 1
+}
+
+# The registry entries of the live Claude Code sessions named $1, one path a line.
+live_sessions_named() {
+  local f
+  for f in "$sessions"/*.json; do
+    [ -f "$f" ] && [ "$(jq -r '.name // empty' "$f" 2>/dev/null)" = "$1" ] || continue
+    if registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" \
+      "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then printf '%s\n' "$f"; fi
+  done
+  return 0
+}
+
+# The claim of the Anderton that started or adopted worker record $1 in repository $2 while that Anderton's process, or
+# its session resumed in a new process, is still alive, though its claim reads as gone (/restart): it still holds the
+# worker until its Stop hook rebinds it.
 spawner_holding() {
   local worker=$1 root=$2 main r scope c named
   main=$(holder_record "$root")
@@ -741,7 +768,8 @@ $(project_holders "$root")
 EOF
     r=${r:-$named}
   fi
-  if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] && [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ]; then
+  if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] &&
+    { [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ] || claim_session_live "$r"; }; then
     printf '%s\n' "$r"
   fi
 }
@@ -771,11 +799,10 @@ EOF
   esac
   if [ -n "$worker" ]; then
     jq -e --arg root "$root" '.root == $root' "$worker" >/dev/null 2>&1 || return 0
+    # The spawner, while it restarts, comes before any claim answering_claim would fall to, a namesake's included.
+    held=$(spawner_holding "$worker" "$root")
+    if [ -n "$held" ]; then printf '%s\n' "$held"; return 0; fi
     owner=$(answering_claim "$worker" "$root")
-    if [ "$owner" = "$main" ]; then
-      held=$(spawner_holding "$worker" "$root")
-      if [ -n "$held" ]; then printf '%s\n' "$held"; return 0; fi
-    fi
   else
     owner=$main
   fi
