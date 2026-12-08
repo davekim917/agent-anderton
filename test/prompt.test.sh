@@ -308,6 +308,14 @@ prompt_as side loose yes "$(sha "$req_loose")"
 check "a project's Anderton may not answer a session nobody started" eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.loose.rc" ]'
 prompt_as far-lead loose yes "$(sha "$req_loose")"
 check "  nor may another repository's Anderton" eval '[ "$status" -eq 3 ] && contains "another project" && [ ! -s "$work/hook.loose.rc" ]'
+# A fingerprint is bound to its session: another session's, given under this one's name, answers neither.
+ask lead-worker bound '{"command":"touch bound-to-its-session"}'
+req_bound=$(request_for "touch bound-to-its-session")
+prompt_as lead lead-worker yes "$(sha "$req_loose")"
+check "another session's fingerprint, given under a session's name, answers nothing" \
+  eval '[ "$status" -eq 3 ] && contains "has that fingerprint" && [ ! -s "$work/hook.loose.rc" ] && [ ! -s "$work/hook.bound.rc" ]'
+prompt_as lead lead-worker no "$(sha "$req_bound")"
+check "  while each session's own fingerprint answers it" eval '[ "$status" -eq 0 ] && hook_done bound && denied bound'
 prompt_as lead loose yes "$(sha "$req_loose")"
 check "  while the repository's Anderton may" eval '[ "$status" -eq 0 ] && hook_done loose && allowed loose'
 # An adoption between the answer and the hook taking it wins: the hook decides who answers again when it takes it.

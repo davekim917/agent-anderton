@@ -105,20 +105,24 @@ say() { # say <name> <text>: types a prompt into the session
 }
 ask_for() { say "$1" "Use the Bash tool to run exactly this command and nothing else, with no commentary: $2"; }
 ask_sub_agent() { say "$1" "Use the Agent tool once, with subagent_type general-purpose. Tell it to run exactly this Bash command and nothing else, with no commentary: $2"; }
-request_of() { # request_of <text>: waits for the request whose command holds that text, and prints its fingerprint
+request_file_of() { # request_file_of <text>: waits for the request whose command holds that text, and prints its path
   local f _
   for _ in $(seq 1 90); do
     for f in "$home"/anderton/requests/*.json; do
       [ -f "$f" ] || continue
-      case $(jq -r '.toolInput.command // empty' "$f") in *"$1"*)
-        if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f" | cut -d' ' -f1; else shasum -a 256 "$f" | cut -d' ' -f1; fi
-        return 0 ;;
-      esac
+      case $(jq -r '.toolInput.command // empty' "$f") in *"$1"*) printf '%s\n' "$f"; return 0 ;; esac
     done
     sleep 1
   done
   return 1
 }
+fingerprint() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+request_of() { # request_of <text>: waits for the request whose command holds that text, and prints its fingerprint
+  local f
+  f=$(request_file_of "$1") || return 1
+  fingerprint "$f"
+}
+gone() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e "$1" ] && return 0; sleep 1; done; return 1; }
 # The Anderton: a process registered as a session, which runs each command as its own child, as Claude Code does.
 lead_dir="$work/lead"
 mkdir -p "$lead_dir"
@@ -202,15 +206,30 @@ check "  and yes runs the whole command" eval '[ "$status" -eq 0 ] && ran tall-m
 wait_state "$worker" "idle "
 t resize-window -t "live:$worker" -x 130 -y 50
 
-# The user answers in the pane first: the request ends, and a late answer answers nothing.
+# The user answers in the pane first: the hook gives up, and a decision that arrives later answers nothing, neither that
+# request nor a later one.
 ask_for "$worker" 'touch marker-pane'
-fp=$(request_of 'touch marker-pane') || fp=""
+req_pane=$(request_file_of 'touch marker-pane') || req_pane=""
+fp=$(fingerprint "$req_pane")
 sleep 2
 t send-keys -t "live:$worker" Escape
-sleep 3
+wait_state "$worker" "idle "
+check "the user answering in the pane first ends the request's hook" gone "$req_pane"
 answer "$worker" yes "$fp"
-check "an answer after the user answered in the pane answers nothing" eval '[ "$status" -eq 3 ]'
-check "  and the refused command never ran" never_ran marker-pane
+check "  and an answer after that answers nothing" eval '[ "$status" -eq 3 ] && never_ran marker-pane'
+ask_for "$worker" 'touch marker-later'
+req_later=$(request_file_of 'touch marker-later') || req_later=""
+fp_later=$(fingerprint "$req_later")
+check "  a later request is a new request, with its own fingerprint" eval '[ -n "$fp_later" ] && [ "$fp_later" != "$fp" ]'
+# The late allow lands both ways it could: under the old request's id, and under the later request's id.
+id_pane=$(basename "$req_pane" .json)
+id_later=$(jq -r .id "$req_later")
+printf 'allow %s 0f0f - -\n' "$fp" > "$home/anderton/requests/$id_pane.decision.0f0f"
+printf 'allow %s 0d0d - -\n' "$fp" > "$home/anderton/requests/$id_later.decision.0d0d"
+check "  and a late allow never reaches it" eval 'never_ran marker-later && dialog_open "$worker" && [ "$(cat "$home/anderton/requests/$id_later.receipt.0d0d" 2>/dev/null)" = refused ]'
+rm -f "$home/anderton/requests/$id_pane.decision.0f0f" "$home/anderton/requests/$id_later.receipt.0d0d"
+answer "$worker" no "$fp_later"
+check "    while its own fingerprint still answers it" eval '[ "$status" -eq 0 ] && never_ran marker-later'
 
 # The worker can't answer its own request, whatever it claims to be.
 wait_state "$worker" "idle "
