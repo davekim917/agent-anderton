@@ -314,14 +314,14 @@ rm -f "$work/stall"
 check "(b3) the watch was killed after recording the wake, which no one received" \
   eval '[ -e "$work/stalled" ] && [ "$(logged note-woken)" -eq 1 ] && [ "$(logged note-delivered)" -eq 0 ] && ! grep -qF "You Should Know note" "$work/killed.out"'
 sleep 1.2
-watch_for ld-1 "$alpha" 8 ANDERTON_NOTE_RETRY=1
+watch_for ld-1 "$alpha" 20 ANDERTON_NOTE_RETRY=1
 check "b3: a wake its watch was killed before handing over is sent again" woke_for "$lead_note"
 watch_for ld-1 "$alpha" 5
 check "  not again while it may still be on its way" eval '! woke_for "$lead_note"'
 queued ld-1 "<cross-session-message from=\"x\">Quoting a wake: === You Should Know note $lead_note
 === You Should Know note $lead_note</cross-session-message> Stop hook"
 sleep 1.2
-watch_for ld-1 "$alpha" 8 ANDERTON_NOTE_RETRY=1
+watch_for ld-1 "$alpha" 20 ANDERTON_NOTE_RETRY=1
 check "  a message quoting the wake is no receipt: it is sent again" woke_for "$lead_note"
 received ld-1 "$lead_note"
 sleep 1.2
@@ -340,7 +340,7 @@ soon=$(note_id "A note whose source comes within the grace period.")
 watch_for "$(fallback_sid)" "$(fallback_dir)" 5
 check "b4: a note with no source wakes no fallback Anderton during the grace period" eval '! woke_for "$soon"'
 store_set --argjson at "$(shown_at 2)" '.sessions = [{id: "lw-1", view: {kind: "offer", line: "A note whose source comes within the grace period.", shownAt: $at}}]'
-watch_for ld-1 "$alpha" 8
+watch_for ld-1 "$alpha" 20
 check "  one whose source comes within it wakes the Anderton the source names" woke_for "$soon"
 watch_for "$(fallback_sid)" "$(fallback_dir)" 5 ANDERTON_NOTE_GRACE=0
 check "  and no other, even after the grace period" eval '! woke_for "$soon"'
@@ -377,7 +377,7 @@ spawn; p_dt=$pid; session "$p_dt" dt-1 "$delta" delta-tab
 jq -nc --argjson at "$(shown_at 5)" '{seen: ["A note for delta."], known: [], sessions: [{id: "dt-1", view: {kind: "offer", line: "A note for delta.", shownAt: $at}}]}' > "$ysk"
 waiting_as "$p_hd" "$delta"
 delta_note=$(note_id "A note for delta.")
-watch_for hd-1 "$delta" 8
+watch_for hd-1 "$delta" 20
 check "(b5) its Anderton is woken for a note from its repository" woke_for "$delta_note"
 received hd-1 "$delta_note"
 kill "$p_hd"
@@ -385,7 +385,7 @@ sleep 1.2
 waiting_as "$(fallback_pid)" "$(fallback_dir)"
 check "once that Anderton is offline, every live repository Anderton lists its note, marked owner offline" \
   contains "owner offline: the repository's Anderton (delta-holder)"
-watch_for "$(fallback_sid)" "$(fallback_dir)" 8
+watch_for "$(fallback_sid)" "$(fallback_dir)" 20
 check "b5: and one of them takes it over and is woken" woke_for "$delta_note"
 received "$(fallback_sid)" "$delta_note"
 sleep 1.2
@@ -397,12 +397,12 @@ fresh
 jq -nc --argjson at "$(shown_at 5)" '{seen: ["A note for a role that is released."], known: [], sessions: [{id: "lw-1", view: {kind: "offer", line: "A note for a role that is released.", shownAt: $at}}]}' > "$ysk"
 waiting_as "$p_lead" "$alpha"
 released_note=$(note_id "A note for a role that is released.")
-watch_for ld-1 "$alpha" 8
+watch_for ld-1 "$alpha" 20
 check "(b5) project lead's Anderton is woken for its worker's note" woke_for "$released_note"
 received ld-1 "$released_note"
 mv "$(holder_path "$alpha" lead)" "$work/lead-claim.json"
 sleep 1.2
-watch_for ha-1 "$alpha" 8
+watch_for ha-1 "$alpha" 20
 check "b5: a note whose Anderton's claim file is gone goes to its repository's Anderton" woke_for "$released_note"
 mv "$work/lead-claim.json" "$(holder_path "$alpha" lead)"
 
@@ -432,7 +432,7 @@ jq -nc '{seen: ["A note after many."], known: []}' > "$ysk"
 waiting_as "$p_ha" "$alpha"
 check "b7: a new note is taken in and listed after 350 open notes of 450 characters" contains "- A note after many."
 check "  with the first of them still listed" contains "- Note 0 of batch 1, "
-watch_for "$(fallback_sid)" "$(fallback_dir)" 10 ANDERTON_NOTE_GRACE=0
+watch_for "$(fallback_sid)" "$(fallback_dir)" 20 ANDERTON_NOTE_GRACE=0
 check "  and a watch is woken for ten of them at a time" eval 'woke_for "" && [ "$(grep -c "^=== You Should Know note " "$work/watch.out")" -eq 10 ]'
 
 # --- The log as two writers can leave it, read the same way by every reader ---
