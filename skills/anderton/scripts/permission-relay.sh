@@ -110,17 +110,17 @@ take() {
     receipt "$nonce" notyours
     return 0
   fi
-  if [ "$(date +%s)" -ge "$end" ]; then
-    receipt "$nonce" expired
-    exit 0
-  fi
-  # Last, in one read just before the decision goes out: the claim, its registry entry and its process are still those
-  # the answer was given under.
+  # In one read: the claim, its registry entry and its process are still those the answer was given under.
   if ! claim_stands "$claim" "$b1 $b2 $b3 $b4"; then
     release_repository_lock
     trap 'rm -f "$request" "$request.tmp"' EXIT
     receipt "$nonce" notyours
     return 0
+  fi
+  # Last before the decision goes out, after every read that can be slow: the wait has not ended.
+  if [ "$(date +%s)" -ge "$end" ]; then
+    receipt "$nonce" expired
+    exit 0
   fi
   if [ "$answer" = allow ]; then
     echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'

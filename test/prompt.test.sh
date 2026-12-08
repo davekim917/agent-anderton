@@ -87,7 +87,7 @@ ask() { # ask <host> <label> <tool input JSON> [agent id]: the session's Permiss
     + (if $agent != "" then {agent_id: $agent, agent_type: "general-purpose"} else {} end)')
   printf '%s' "$payload" > "$work/payload.$2"
   rm -f "$work/hook.$2.out" "$work/hook.$2.rc"
-  send "$1" "(env ANDERTON_REQUEST_WAIT=${relay_wait:-90} ANDERTON_TAKE_MARGIN=${take_margin:-3} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
+  send "$1" "(env ${relay_path:+PATH=$(printf '%q' "${relay_path:-}")} ANDERTON_REQUEST_WAIT=${relay_wait:-90} ANDERTON_TAKE_MARGIN=${take_margin:-3} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
 }
 hook_done() { # hook_done <label>: waits for that hook to end
   for _ in $(seq 1 400); do [ -s "$work/hook.$1.rc" ] && return 0; sleep 0.1; done
@@ -334,6 +334,18 @@ req_short=$(request_for "touch too-late-to-take")
 prompt_as lead lead-worker yes "$(sha "$req_short")"
 check "an answer that arrives too near the end of the wait is withdrawn, never handed over" \
   eval '[ "$status" -eq 3 ] && contains "did not take the answer in time" && no_decision short-wait'
+
+# The last reads before a decision goes out can be slow: when they outlast the wait, nothing goes out. A jq that stalls
+# on claim_stands' read stands in for a slow disk.
+mkdir -p "$work/slow-bin"
+printf '%s\n' '#!/usr/bin/env bash' 'case "$*" in *'"'"'$c[0] as $c'"'"'*) sleep 9 ;; esac' "exec $(printf '%q' "$(command -v jq)") \"\$@\"" \
+  > "$work/slow-bin/jq"
+chmod +x "$work/slow-bin/jq"
+relay_path="$work/slow-bin:$PATH" relay_wait=8 take_margin=3 ask lead-worker slow '{"command":"touch decided-too-late"}'
+req_slow=$(request_for "touch decided-too-late")
+offer "$req_slow" allow 0f2a "$claim_lead"
+check "an answer whose last checks outlast the wait goes out as no decision, reported expired" \
+  eval 'no_decision slow && receipt_is "$req_slow" 0f2a expired'
 
 # Waiting runs out: no decision, so the session's own prompt stands.
 relay_wait=2 ask lead-worker wait '{"command":"touch nobody-answers"}'
