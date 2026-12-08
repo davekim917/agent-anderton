@@ -521,10 +521,13 @@ check "lists the other worktree of a bare repository as the same project" contai
 
 check "the cleared holder re-claims under its new session id" env CLAUDE_CODE_SESSION_ID=cccc-9 "$scripts/claim.sh"
 
-# A holder whose pid now belongs to a later Claude Code process no longer holds the role.
+# A holder whose pid now belongs to a later Claude Code process, registered for another session, no longer holds the
+# role. (Registered for the holder's own session, it would be that session resumed or restarted, which holds it.)
 jq -c '.startedAt = 1' "$state" > "$state.tmp" && mv "$state.tmp" "$state"
+session "$p_holder" later-1 "$alpha" later-session
 claim_status aaaa-1 "$p_alpha"
 check "a holder pid reused by a later session does not block a claim" [ "$status" -eq 0 ]
+session "$p_holder" cccc-9 "$alpha" holder-session
 
 # A holder that crashed leaves its registry file; its pid now runs an unrelated process.
 session "$p_reused" iiii-9 "$alpha" reused-session "$long_ago_ms"

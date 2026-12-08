@@ -114,6 +114,22 @@ for h in "$holders"/workers/*.held; do
     "$h" 2>/dev/null || echo "waiting.sh: could not read $h" >&2
 done
 
+# The roles on the machine with no live holder, until each is claimed again or released: nothing reaches them, and what
+# is sent to them waits in their mailboxes. Not under --blocked: the repository Anderton's probe tells of a role newly
+# vacant, once (nanoclaw's scripts/anderton-probe, its roles source).
+if [ -z "$blocked" ]; then
+  for r in "$holders"/*.json; do
+    if [ ! -f "$r" ] || [ "$(role_liveness "$r")" != vacant ]; then continue; fi
+    waiting_mail=0
+    for f in "$(mailbox_dir "$(jq -r '.root // empty' "$r")" "$(jq -r '.scope // empty' "$r")")"/[0-9]*.json; do
+      if [ -f "$f" ]; then waiting_mail=$((waiting_mail + 1)); fi
+    done
+    printf '=== %s\n' "$(vacant_role_line "$r")"
+    if [ "$waiting_mail" -gt 0 ]; then printf '%s message(s) to it wait in its mailbox for its next holder.\n' "$waiting_mail"; fi
+    printf 'Or retire it on purpose: %s\n' "$(role_release_command "$r")"
+  done
+fi
+
 # agy reloads hook and agent configuration mid-session, so a change to any of it since an agy worker started can turn its
 # guard off or start an unhooked subagent. Nothing here undoes it; each distinct changed state is one header, which the
 # watch tells once. A worker herdr shows blocked waits on a person in its pane.

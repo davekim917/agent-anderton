@@ -100,11 +100,11 @@ name its tab once. Never expect another Anderton to approve anything: restart an
 approvals come from the user directly. No script checks whether a message is warranted: it is
 your judgment.
 
-Send with `scripts/role-message.sh --to <name or scope> '<message>'`. It reaches any live
-Anderton on this machine, in any repository or project, whatever runtime either
-of you runs; `--root <path>` narrows the address to one repository, and with no `--to` it
-goes to the repository's Anderton of `--root`, or of your own repository. A name or scope is
-looked up in your own repository first. The message goes into the role's mailbox, and the
+Send with `scripts/role-message.sh --to <name or scope> '<message>'`. It reaches an Anderton
+in your own claim's repository, wherever you run it from, whatever runtime either of you runs; `--root <path>` reaches one in
+another repository, and with no `--to` it goes to the repository's Anderton of `--root`, or of
+your own repository. A name or scope is never looked up machine-wide. A role with no live holder
+keeps the message for whoever claims it next. The message goes into the role's mailbox, and the
 recipient's watch delivers it, oldest first, when that Anderton is idle. It is the role's, so
 whoever holds the role then receives it; one delivered as the role changes hands can arrive
 twice. A send to an Anderton on an earlier version fails while one is pending; `/reload-plugins`
@@ -175,6 +175,10 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    until the user asks one to adopt it; only when such a tab blocks on a permission prompt
    does the repository's Anderton hear of it, since it may answer that prompt. Run `scripts/waiting.sh` to see what it asks, then tell the user. The
    hook reports and nothing more: an alert is never a reason to answer a prompt yourself.
+   `waiting.sh` also lists Anderton roles with no live holder. If the user says one is
+   finished, retire it with the `scripts/release.sh` command `waiting.sh` prints for it
+   (`--project <name>` or `--repository`, and their reason), never on your own judgment, and
+   never claim it yourself.
 
    **Sources outside Claude Code wake you the same way, through a probe, never a cron.**
    A probe is a plain script, with no model, that reads your sources from bookmarks and

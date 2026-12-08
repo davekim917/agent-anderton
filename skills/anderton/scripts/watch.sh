@@ -42,6 +42,13 @@ agy_listen() {
     echo "This agy session does not hold $role, so it has no inbox to listen to. Do not start this listener again."
     return 1
   fi
+  # An agy that resumed the claim's conversation listens to the claim's inbox once the claim names it.
+  if [ "$(jq -r '.agyPid // empty' "$record")" != "${ANDERTON_AGY_PID:-}" ]; then
+    if ! agy_rebind "$record" && [ "$(jq -r '.agyPid // empty' "$record")" != "${ANDERTON_AGY_PID:-}" ]; then
+      echo "The claim of $role could not be moved to this agy process yet. Start this listener again in a minute."
+      return 1
+    fi
+  fi
   conv=${ANTIGRAVITY_CONVERSATION_ID:-}
   key=$(basename "$record" .json)
   pending="$holders/$key.$sid.pending"
@@ -89,6 +96,12 @@ agy_listen() {
       fi
     fi
     n=$((n + 1))
+    # The claim moved to another agy process, which listens for it.
+    if [ $((n % 5)) -eq 0 ] && [ "$(jq -r '.claimId // empty' "$record" 2>/dev/null)" = "$claim_id" ] &&
+      [ "$(jq -r '.agyPid // empty' "$record" 2>/dev/null)" != "${ANDERTON_AGY_PID:-}" ]; then
+      echo "This inbox listener has ended: the claim of $role moved to another agy process. $(agy_listener_start "$record")."
+      return 0
+    fi
     if [ $((n % 30)) -eq 0 ] &&
       { [ "$(claim_state "$record")" = gone ] || [ "$(jq -r '.claimId // empty' "$record" 2>/dev/null)" != "$claim_id" ]; }; then
       echo "The inbox listener ended: this agy session no longer holds $role. Do not start it again."
@@ -103,7 +116,8 @@ if [ "${1:-}" = --agy-listen ]; then
   exit $?
 fi
 
-# --agy-stop: agy's Stop hook, run at the end of every turn of every agy session (agy-hooks.sh registers it). For an
+# --agy-stop: agy's Stop hook, run at the end of every turn of every agy session (agy-hooks.sh registers it). An agy that
+# resumed an Anderton's conversation in its pane takes the claim over from the ended process (agy_rebind). For an
 # agy that holds an Anderton role with no inbox listener running in this conversation, it keeps the turn going with the
 # command that starts one, only at the turn's first stop (executionNum 0): once per turn, whatever the agent does with
 # it. Where the role's state cannot be written, a listener could not register, so it does not ask. It always prints one
@@ -115,8 +129,20 @@ agy_stop() {
   [ "$(jq -r '.executionNum // 0' <<< "$payload" 2>/dev/null)" = 0 ] || return 0
   [ -w "$holders" ] || return 0
   for r in "$holders"/*.json; do
-    [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] && [ "$(jq -r '.agyPid // empty' "$r")" = "$ANDERTON_AGY_PID" ] || continue
+    [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] || continue
+    jq -e --arg pid "$ANDERTON_AGY_PID" --arg pane "${HERDR_PANE_ID:-}" --arg conv "$conv" '
+      (.agyPid | tostring) == $pid or (.pane == $pane and .agyConversation == $conv)' "$r" >/dev/null 2>&1 || continue
     caller_matches_claim "$r" || continue
+    # Its conversation resumed by this agy process: the claim follows it, and a watch starts for it. After /clear, the
+    # claim follows the conversation the process has open, which a later resume opens.
+    if [ "$(jq -r '.agyPid // empty' "$r")" != "$ANDERTON_AGY_PID" ]; then
+      # Its listener or claim.sh may have moved it here first.
+      agy_rebind "$r" || [ "$(jq -r '.agyPid // empty' "$r")" = "$ANDERTON_AGY_PID" ] || continue
+    else
+      agy_follow_conversation "$r" || true
+      # A watch that ended, or never started after a rebind, starts again.
+      agy_watch_running "$r" || start_agy_watch "$r"
+    fi
     for f in "$(agy_listener_file "$r")".*; do
       if [ -f "$f" ] && agy_listener_live "$f" && [ "$(sed -n 3p "$f" 2>/dev/null)" = "$conv" ]; then return 0; fi
     done
@@ -282,7 +308,8 @@ elif [ "${1:-}" = --agy ]; then
   HERDR_SOCKET_PATH=$(printf '%s' "$snapshot" | jq -r '.socket // empty')
   ANDERTON_AGY_WATCH_CLAIM=$record
   ANDERTON_AGY_WATCH_CLAIM_ID=$(printf '%s' "$snapshot" | jq -r '.claimId // empty')
-  export ANDERTON_AGY_SESSION HERDR_PANE_ID HERDR_SOCKET_PATH ANDERTON_AGY_WATCH_CLAIM ANDERTON_AGY_WATCH_CLAIM_ID
+  ANDERTON_AGY_WATCH_HOLDER=$(printf '%s' "$snapshot" | jq -r '"\(.agyPid):\(.agyStart)"')
+  export ANDERTON_AGY_SESSION HERDR_PANE_ID HERDR_SOCKET_PATH ANDERTON_AGY_WATCH_CLAIM ANDERTON_AGY_WATCH_CLAIM_ID ANDERTON_AGY_WATCH_HOLDER
   unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
   pid=$sid
   reg=""
@@ -355,7 +382,13 @@ agy_hand_over() {
 
 key=$(basename "$record" .json)
 mailbox_root=$(jq -r '.root // empty' "$record" 2>/dev/null)
-mailbox=$(mailbox_dir "${mailbox_root:-$(project_root "$cwd")}" "$(jq -r '.scope // empty' "$record" 2>/dev/null)")
+mailbox_root=${mailbox_root:-$(project_root "$cwd")}
+mailbox_scope=$(jq -r '.scope // empty' "$record" 2>/dev/null)
+# Only the mailbox of the role this claim is: a claim whose root and scope do not name its own path reads no one's mail.
+if [ "$record" != "$legacy_holder" ] && [ "$(holder_path "$mailbox_root" "$mailbox_scope")" != "$record" ]; then
+  exit 0
+fi
+mailbox=$(mailbox_dir "$mailbox_root" "$mailbox_scope")
 watcher="$holders/$key.watch"
 parent_pid=$PPID
 [ "$runtime" = claude ] || parent_pid=0
@@ -374,7 +407,11 @@ started=$(date +%s)
 last_liveness_check=0
 mkdir -p "$holders" 2>/dev/null || exit 0
 [ -w "$holders" ] || exit 0
-take_watch() { (set -C; printf '%s %s %s %s\n' "$$" "$pid" "$parent_pid" "$(proc_start $$)" > "$watcher") 2>/dev/null; }
+# Who the watch serves, in its lock: for agy, the claim's session and the agy process holding it, from the identity read
+# once at its start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
+watch_for=$pid
+if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity" | jq -r '.[1]')"; fi
+take_watch() { (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" > "$watcher") 2>/dev/null; }
 watch_owner() { local p=""; { read -r p _ < "$watcher"; } 2>/dev/null; printf '%s' "$p"; }
 # Claude Code hears a hook's exit through the process that started it, so a watch that lost that process wakes no one.
 orphaned() { # orphaned <pid> <the parent it started under>
@@ -416,7 +453,7 @@ until take_watch; do
         if [ "$(watch_owner)" = "$other" ]; then rm -f "$watcher"; fi
       else
         # A watch for this holder keeps the job. An earlier holder's leaves within a tick of losing the role.
-        [ "$owner" != "$pid" ] || exit 0
+        [ "$owner" != "$watch_for" ] || exit 0
         sleep "$tick"
       fi
       ;;
