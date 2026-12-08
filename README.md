@@ -633,30 +633,35 @@ changed.
 
 Last come Claude Code's **You Should Know** notes that are still open: not dismissed in the tab that showed them, and
 with no disposition recorded. Each line gives the note's id, when it was shown, its source session with its worker or
-role, and its repository. Each note goes to one Anderton: the one its session's worker reports to, else the role it
-reported to or the session's own role, else its repository's. A note whose source is unknown (`source unknown`), or
-whose Anderton's role has no live holder (`owner offline: <role>`), is listed for every live repository Anderton.
+role, and its repository. Each note goes to one Anderton: the one its session's worker reports to, else the session's
+own role, else its repository's. A note whose source is unknown (`source unknown`), or whose Anderton's role has no
+live holder (`owner offline: <role>`), is listed for every live repository Anderton, naming the one woken for it: the
+note's repository's Anderton if it is live, else the live repository Anderton whose claim file sorts first. A note whose
+source is not known yet waits two minutes (`ANDERTON_NOTE_GRACE`, in seconds) before it goes to that fallback. The store
+names a note's session in the same write that adds the note, so the wait covers only a late refresh.
+`--blocked` leaves the notes out.
 
 The You Should Know store is that plugin's private format and is only read. It keeps its last 50 seen and 50 dismissed
-texts, and names a note's session only while that session shows it, so `waiting.sh` keeps a ledger,
-`~/.claude/anderton/notes/ledger.json`. Every step that rewrites it runs under one lock, an atomic `mkdir` (macOS has no
-`flock`) that a later process takes over once its holder has died. In the ledger:
-- **Identity.** A note is keyed by its whitespace-normalized text and when it was first seen, so a rewrite that only
-  changes spacing keeps its id.
-- **Source.** The source is taken once and never replaced once its repository is known.
+texts, and names a note's session only while that session shows it. What the plugin knows of each note is an
+append-only event log, `~/.claude/anderton/notes/events.jsonl`, written and read with no lock (`events-lib.sh`). Each
+event is one JSON line of at most 400 bytes, appended with a single write, and free text sits beside the log under its
+hash. Nothing in the log is rewritten; every reader derives the notes from the whole log as it reads it:
+- **Identity.** A note is its whitespace-normalized text from when it is first seen, so a rewrite that only changes
+  spacing is the same note.
+- **Source.** The first source that names a repository stands.
 - **Dropped notes.** A note dropped from the store without being dismissed stays listed until it is recorded.
-- **Returning notes.** A recorded or dismissed note whose text leaves the store and later comes back is a new note.
+- **Returning notes.** A recorded or dismissed note whose text leaves the store and comes back is a new note.
 - **Unreadable store.** A store that cannot be read, or is missing, changes nothing.
-- **Rescans.** The store is reread only when it has changed.
-
-With `--blocked` it prints one header per note not yet told to a live Anderton. That alone changes nothing: the watch
-claims a note in the ledger before it wakes its holder, so one watch tells it, and records it delivered once the wake
-has gone out.
+- **Owner.** The first watch to record a wake for a note owns it: no other Anderton is woken for it, even when its
+  source turns up later. Another Anderton takes it over only while the owner's role has no live holder.
+- **Cost.** The store is read again only when it changes, and liveness, which can wait on Codex or herdr, at most once a
+  minute, in a background job the watch starts, so a blocked session's alert never waits on note work.
 
 **`note.sh <id> handled|routed|operator|obsolete [--to <whom>] '<reason>'`** records what was done with a note:
-resolved, routed to whoever owns it, brought to you, or no longer true. It records who, when and why in the ledger, under
-its lock, and says which disposition it replaced, if any. It never writes the You Should Know store. The note then
-leaves every Anderton's list; dismissing it in its tab still removes it too. An id prefix that names one note is enough.
+resolved, routed to whoever owns it, brought to you, or no longer true. It records who, when and why in the log, and
+names any disposition another Anderton recorded first; both stand. It never writes the You Should Know store. The note
+then leaves every Anderton's list; dismissing it in its tab still removes it too. An id prefix that names one note is
+enough.
 
 **`spawn.sh --effort LEVEL [--provider claude|codex|agy] [--model M] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at
@@ -762,8 +767,9 @@ about 0.8 seconds of work on a repository of a dozen sessions. When a session it
 blocks on a permission prompt or `AskUserQuestion`,
 sub-agents included, it exits 2 and Claude Code's `asyncRewake` wakes the holder with the session's
 name, even when the holder is idle. The next `Stop` starts it again. The alert carries none of the
-blocked session's text. A new You Should Know note that is the holder's wakes it the same way, with the note's id, once
-across all Andertons.
+blocked session's text. A new You Should Know note that goes to the holder wakes it the same way, with the note's id. A
+wake counts as delivered once the holder's transcript shows it (for Codex and agy, once the notice is handed over);
+until then it is sent again a minute later, three times at most.
 The hook can't answer a prompt: a background hook can't return a decision.
 While a woken holder is mid-turn no watch runs, so a block in that turn is reported when the turn ends.
 A Claude holder's watch also reads its own sub-agents' transcripts, beside the holder's, once a minute: a sub-agent

@@ -6,8 +6,7 @@
 # unless one is blocked on a prompt: a session held there cannot send a report. Called from a session holding
 # a role, it lists only the sessions that role answers for. With --blocked, for watch.sh,
 # it prints one header line per session blocked on a person. Then come the You Should Know notes not yet
-# triaged, each for the one Anderton it goes to; with --blocked, one header line per note, so the watch wakes that
-# Anderton once for each new note.
+# triaged, each for the one Anderton it goes to; --blocked leaves them out.
 # Portable to macOS's bash 3.2 and BSD userland: jq does the date arithmetic, not date -d.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
@@ -453,79 +452,64 @@ EOF
 fi
 
 # The You Should Know notes still open: not dismissed in the tab that showed them, and with no disposition recorded
-# (note.sh), from the ledger (notes_scan in session-lib.sh). Each goes to one Anderton: the one its session's worker
-# reports to, else the role it reported to or the session's own role, else its repository's. A note whose source or
-# repository is unknown, or whose Anderton's role has no live holder, goes to every live repository Anderton. Under
-# --blocked, one header per note not yet told to a live Anderton, which only a watch's claim (notes_claim) turns into a
-# wake: printing it changes nothing.
+# (note.sh). Each goes to one Anderton (route, in session-lib.sh); one whose Anderton has no live holder, or whose
+# source is unknown, is listed for every live repository Anderton, naming the one woken for it. --blocked leaves them
+# out: the watch wakes for a note through notes_wake.
 you_should_know() {
-  local rows row id text shown first sid name worker wrec answering role nroot instore dto cpid cstart cby key owner
-  local offline mine_repo="" out="" from who memo="" locked=1 now
-  if notes_lock "$(if [ -n "$blocked" ]; then echo 20; else echo 50; fi)"; then
-    notes_scan || echo "waiting.sh: could not update the You Should Know ledger $notes_ledger" >&2
-    notes_unlock
-  else
-    locked=""
+  local me="" repository=false rows id t at in s to why vacant src sname worker role nroot shown text from who out=""
+  notes_in_use || return 0
+  if ! notes_fresh; then
+    notes_refresh || echo "waiting.sh: could not bring the You Should Know notes in $notes_dir up to date" >&2
   fi
-  rows=$(notes_get | jq -r '.notes[] | select(.disposition == null and .dismissedAt == null and (.departed | not))
-    | [.id, .text, (.shownAt // "" | fromdateiso8601? // ""), (.firstSeenAt // "" | fromdateiso8601? // ""), .session.id // "",
-       .session.name // "", .session.workerName // "", .session.workerRecord // "", .session.answering // "", .session.role // "",
-       .session.root // "", .inStore, .delivered.to // "", .claim.pid // "", .claim.start // "", .claim.by // ""]
-    | map(tostring) | join("\u001f")' 2>/dev/null) || {
-    [ -n "$blocked" ] || printf '=== You Should Know: the ledger %s cannot be read, so its notes are not listed\n' "$notes_ledger"
+  if [ -n "$mine" ]; then
+    me=$(role_key "$mine")
+    [ -n "$(jq -r '.scope // empty' "$mine" 2>/dev/null || true)" ] || repository=true
+  fi
+  # shellcheck disable=SC2016 # jq expands these variables
+  rows=$(notes_query "$me" "$repository" 'open_notes | . as $n | route($n) as $r
+    | [$n.id, $n.t, ($n.at | fromdate | tostring), ($n.in | tostring), ($n.src.s // ""), ($r.to // ""), $r.why, ($r.vacant // "")]
+    | join("\u001f")' -r 2>/dev/null) || {
+    printf '=== You Should Know: the notes log %s cannot be read, so its notes are not listed\n' "$notes_log"
     return 0
   }
-  if [ -z "$rows" ]; then
-    if [ -z "$blocked" ] && [ -z "$locked" ]; then printf '=== You Should Know: the ledger is locked, so the store was not read this time\n'; fi
-    return 0
-  fi
-  if [ -n "$mine" ] && [ -z "$(jq -r '.scope // empty' "$mine" 2>/dev/null || true)" ]; then mine_repo=1; fi
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    IFS=$'\x1f' read -r id text shown first sid name worker wrec answering role nroot instore dto cpid cstart cby <<EOF
-$row
+  while IFS=$'\x1f' read -r id t at in s to why vacant; do
+    [ -n "$id" ] || continue
+    # A role sees the notes that go to it, and a repository's role also those whose Anderton is not known or not live.
+    case $why in
+      owner | attributed) [ -z "$mine" ] || [ "$to" = "$me" ] || continue ;;
+      *) [ -z "$mine" ] || [ "$repository" = true ] || continue ;;
+    esac
+    src='{}'
+    if [ -n "$s" ]; then src=$(event_blob_get "$notes_log" "$s") || src='{}'; fi
+    IFS=$'\x1f' read -r sname worker role nroot shown <<EOF
+$(printf '%s' "$src" | jq -r '[.name // "", .workerName // "", .role // "", .root // "", (.shown // "" | tostring)] | join("\u001f")' 2>/dev/null)
 EOF
-    # Each owner once per pass.
-    key="$wrec|$answering|$role|$nroot"
-    owner=$(printf '%s' "$memo" | awk -F '\t' -v k="$key" '$1 == k { print $2; exit }')
-    if [ -z "$owner" ]; then
-      owner=$(note_owner "$wrec" "$answering" "$role" "$nroot" 2>/dev/null || true)
-      memo="$memo$key	$owner
-"
-    fi
-    offline=""
-    if [ -n "$owner" ] && ! claim_live "$owner"; then offline=$owner owner=""; fi
-    if [ -n "$owner" ]; then
-      if [ -n "$mine" ]; then [ "$owner" = "$mine" ] || continue
-      elif [ -z "$all" ] && [ "$nroot" != "$root" ]; then continue; fi
-    else
-      [ -z "$mine" ] || [ -n "$mine_repo" ] || continue
-    fi
-    if [ -n "$blocked" ]; then
-      [ -n "$mine" ] || continue
-      if [ -n "$dto" ] && { [ "$dto" = "$mine" ] || claim_live "$dto"; }; then continue; fi
-      if [ -n "$cpid" ] && [ "$cby" != "$mine" ] && process_start_matches "$cpid" "$cstart"; then continue; fi
-      printf '=== You Should Know note %s\n' "$id"
-      continue
-    fi
+    # A session holding no role sees its repository's (every repository's, with --all).
+    if [ -z "$mine" ] && [ -z "$all" ] && { [ "$why" = owner ] || [ "$why" = attributed ]; } && [ "$nroot" != "$root" ]; then continue; fi
+    text=$(event_blob_get "$notes_log" "$t" 2>/dev/null) || text="(its text is not stored)"
     if [ -n "$shown" ]; then from="shown $(ago "$shown")"
-    elif [ -n "$first" ]; then from="first seen $(ago "$first") (when it was shown is unknown)"
-    else from="when it was shown is unknown"; fi
-    if [ "$instore" = false ]; then from="$from, since dropped from the You Should Know store"; fi
-    if [ -z "$sid" ]; then from="$from; source unknown"
+    else from="first seen $(ago "$at") (when it was shown is unknown)"; fi
+    if [ "$in" = false ]; then from="$from, since dropped from the You Should Know store"; fi
+    if [ -z "$s" ]; then from="$from; source unknown"
     else
-      who=$name
-      [ -n "$who" ] || who=$(printf '%s' "$sid" | cut -c1-8)
+      who=$sname
+      [ -n "$who" ] || who=$(printf '%s' "$src" | jq -r '.sid // "" | .[0:8]')
       from="$from; from session $who"
       if [ -n "$worker" ]; then from="$from, worker $worker"
       elif [ -n "$role" ]; then from="$from, itself $(role_label "$role")"
       else from="$from, a tab no Anderton started"; fi
       from="$from, in ${nroot:-an unknown repository}"
     fi
-    if [ -n "$owner" ]; then from="$from; for $(role_label "$owner")"
-    elif [ -n "$offline" ]; then
-      from="$from; owner offline: $(role_label "$offline") for $(jq -r '.root // "an unknown repository"' "$offline" 2>/dev/null), so every live repository Anderton sees it"
-    else from="$from; no Anderton is known to answer for it, so every live repository Anderton sees it"; fi
+    case $why in
+      owner | attributed) from="$from; for $(role_label "$holders/$to.json")" ;;
+      vacant)
+        from="$from; owner offline: $(role_label "$holders/$vacant.json") for $(jq -r '.root // "an unknown repository"' "$holders/$vacant.json" 2>/dev/null ||
+          echo "an unknown repository"), so every live repository Anderton sees it"
+        ;;
+      grace) from="$from; no Anderton is known to answer for it yet, so every live repository Anderton sees it" ;;
+      *) from="$from; no Anderton is known to answer for it, so every live repository Anderton sees it" ;;
+    esac
+    if { [ "$why" = vacant ] || [ "$why" = unknown ]; } && [ -n "$to" ]; then from="$from, and $(role_label "$holders/$to.json") is woken for it"; fi
     out="$out- $text
   note $id, $from
 "
@@ -538,7 +522,7 @@ EOF
   fi
   return 0
 }
-you_should_know
+[ -n "$blocked" ] || you_should_know
 
 # A background session can have no registry entry; `claude agents --json` reports each with a state. A blocked
 # one waits on a person however long ago it stopped; a done one is listed while its turn is recent.

@@ -231,17 +231,26 @@ def sweep_transcript(worker, claim, routes):
         stage.write_text(json.dumps(latest) + "\n")
 
 
-def transcript_contains_notice(worker, marker):
+def notices_in_transcript(worker, markers):
+    """The markers found in a notice the session received: one queued for it, or a task notification."""
+    found = set()
     for event in transcript_events(worker):
         if event.get("type") == "queue-operation" and event.get("operation") == "enqueue":
-            if marker in str(event.get("content", "")):
-                return True
-        if event.get("type") != "user" or (event.get("origin") or {}).get("kind") != "task-notification":
+            text = str(event.get("content", ""))
+        elif event.get("type") == "user" and (event.get("origin") or {}).get("kind") == "task-notification":
+            text = event.get("message", {}).get("content", "")
+            if not isinstance(text, str):
+                continue
+        else:
             continue
-        content = event.get("message", {}).get("content", "")
-        if isinstance(content, str) and marker in content:
-            return True
-    return False
+        found.update(marker for marker in markers if marker in text)
+        if len(found) == len(set(markers)):
+            break
+    return [marker for marker in markers if marker in found]
+
+
+def transcript_contains_notice(worker, marker):
+    return bool(notices_in_transcript(worker, [marker]))
 
 
 def acknowledged(worker):
@@ -644,6 +653,10 @@ def main():
     peer.add_argument("transcript", type=Path)
     peer.add_argument("session")
     peer.add_argument("peer")
+    notices = commands.add_parser("notices-received")
+    notices.add_argument("transcript", type=Path)
+    notices.add_argument("session")
+    notices.add_argument("markers", nargs="*")
     inbound = commands.add_parser("inbound-since-report")
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--home", type=Path, required=True)
@@ -680,6 +693,11 @@ def main():
         held = inbound_since_report(worker, args.home, through)
         print(json.dumps({"messages": held}))
         return 4 if held else 0
+    if args.command == "notices-received":
+        worker = {"claudeSession": {"id": args.session, "transcript": str(args.transcript)}}
+        for marker in notices_in_transcript(worker, args.markers):
+            print(marker)
+        return 0
     if args.command == "peer-received":
         worker = {"claudeSession": {"id": args.session, "transcript": str(args.transcript)}}
         return 0 if transcript_contains_notice(worker, f"Peer message {args.peer} from Anderton ") else 3

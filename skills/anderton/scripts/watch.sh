@@ -425,8 +425,9 @@ until take_watch; do
 done
 [ "$runtime" != agy ] || echo "$$" > "$watcher.agy-inbox"
 probe_pid=""
+notes_new=""
 # A probe runs in its own process group, so a watch that ends must end it too.
-trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
+trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ -z "$notes_refresh_pid" ] || kill -TERM -- "-$notes_refresh_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
 
 find "$holders" -maxdepth 1 -name "$key.*.reported" ! -path "$reported" -exec rm -f {} + 2>/dev/null
 : >> "$reported" || exit 0
@@ -596,17 +597,14 @@ message() {
         "$(jq -r '.fromScope // empty | " --project \(@sh)"' "$peer_file")" "$(jq -r '.fromRoot' "$peer_file")"
     fi
   fi
-  local blocks notes
-  blocks=$(printf '%s\n' "$new" | cut -f1 | grep -v '^=== You Should Know note ' | grep . || true)
-  notes=$(printf '%s\n' "$new" | cut -f1 | grep '^=== You Should Know note ' || true)
-  if [ -n "$blocks" ]; then
+  if [ -n "$new" ]; then
     echo "Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved."
-    printf '%s\n' "$blocks"
+    printf '%s\n' "$new" | cut -f1
     echo "Run waiting.sh to see what each one is asking."
   fi
-  if [ -n "$notes" ]; then
+  if [ -n "$notes_new" ]; then
     echo "Anderton watch: a new You Should Know note is yours to triage. Nothing has been answered or approved."
-    printf '%s\n' "$notes"
+    printf '%s\n' "$notes_new"
     echo "Run waiting.sh to read it, resolve or route it this turn, and record what you did with note.sh."
   fi
   if [ -n "$probe_news" ]; then
@@ -700,17 +698,9 @@ mark_peer_attempt() {
   date +%s > "$mailbox/.attempt-$peer"
 }
 
-# A note is told once through the ledger (notes_claim, notes_delivered), never through this file.
-note_heads() { printf '%s\n' "$1" | sed -n 's/^=== You Should Know note \([0-9a-f]*\)$/\1/p'; }
-commit_notes() { # commit_notes <lines told>: records the holder woken for the notes among them
-  local ids
-  ids=$(note_heads "$1")
-  # shellcheck disable=SC2086 # one id per word
-  [ -z "$ids" ] || notes_delivered "$record" $ids || true
-}
 commit_blocked() {
   [ -n "$new" ] || return 0
-  printf '%s\n' "$new" | grep -v '^=== You Should Know note ' >> "$reported"
+  printf '%s\n' "$new" >> "$reported"
   tail -n "$reported_keep" "$reported" > "$reported.tmp" && mv "$reported.tmp" "$reported"
 }
 
@@ -726,6 +716,7 @@ stage_delivery() {
   fi
   printf '%s' "$peer" > "$staged/peer"
   printf '%s' "$new" > "$staged/blocked"
+  printf '%s' "$notes_new" > "$staged/notes"
   if [ -n "$probe_run" ]; then
     printf '%s' "$probe_dir" > "$staged/probe-dir"
     printf '%s' "$probe_news" > "$staged/news"
@@ -746,7 +737,8 @@ deliver_pending() {
   ) || return 1
   new=$(cat "$pending/blocked")
   commit_blocked || return 1
-  commit_notes "$new"
+  # shellcheck disable=SC2046 # one note id per word
+  notes_delivered "$record" $(sed -n 's/^=== You Should Know note //p' "$pending/notes" 2>/dev/null) || true
   if [ -d "$pending/probe" ]; then
     probe_run="$pending/probe"
     probe_dir=$(cat "$pending/probe-dir")
@@ -811,7 +803,7 @@ while still_holds_role; do
         "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
     # The receipt stays with the message already submitted. Keep later blockers for the next message,
     # even if the user answers them in their pane while this receipt is still pending.
-    new=$(printf '%s\n' "$now" | grep -v '^=== You Should Know note ' | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
+    new=$(printf '%s\n' "$now" | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
     if [ -n "$new" ]; then
       { cat "$blocked_backlog" 2>/dev/null; printf '%s\n' "$new"; } |
         sort -u > "$blocked_backlog.tmp" && mv -f "$blocked_backlog.tmp" "$blocked_backlog"
@@ -821,15 +813,12 @@ while still_holds_role; do
     continue
   fi
   now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
-  new=$( { printf '%s\n' "$now" | grep -v '^=== You Should Know note '; cat "$blocked_backlog" 2>/dev/null; } |
-    grep -vxF -f "$reported" | sort -u | grep .)
-  # A note wakes the holder only once this watch has claimed it: another watch may be telling it.
-  heads=$(note_heads "$now")
-  if [ -n "$heads" ]; then
-    # shellcheck disable=SC2086 # one id per word
-    for id in $(notes_claim "$record" $heads); do new="$new$(printf '\n=== You Should Know note %s' "$id")"; done
-    new=$(printf '%s\n' "$new" | grep .)
-  fi
+  new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
+  # The You Should Know notes this role is to be woken for now. The store and liveness are read in the background.
+  notes_kick
+  if [ "$runtime" = claude ]; then notes_new=$(notes_wake "$record" "$claude_transcript" "$sid")
+  else notes_new=$(notes_wake "$record"); fi
+  notes_new=$(printf '%s' "$notes_new" | sed 's/^/=== You Should Know note /')
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
   probe_news="" probe_alert="" probe_run=""
@@ -845,7 +834,7 @@ $(probe_last "$holders/$key.subagent-probe") subagents"
   while read -r _ source; do sources+=("$source"); done <<EOF
 $(printf '%s\n' "$order" | sort -s -n -k1,1)
 EOF
-  [ -z "$new$peer" ] || sources=()
+  [ -z "$new$notes_new$peer" ] || sources=()
   for source in ${sources[@]+"${sources[@]}"}; do
     if [ "$source" = subagents ]; then
       probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
@@ -878,7 +867,7 @@ EOF
       probe_run=""
     fi
   done
-  if [ -n "$new$peer$probe_news$probe_alert" ]; then
+  if [ -n "$new$notes_new$peer$probe_news$probe_alert" ]; then
     if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
       # Staged once, then committed under the repository lock for the claim this watch serves once it has the notice;
       # the block and probe bookmarks advance only then, and until then it stays staged for the next pass.
@@ -894,7 +883,6 @@ EOF
       fi
       message >&2
       commit_blocked
-      commit_notes "$new"
       commit_probe
       exit 2
     fi

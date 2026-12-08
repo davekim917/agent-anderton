@@ -179,8 +179,8 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    one not yet dismissed or triaged, with its id, age, source session, worker or role and
    repository, and the watch wakes you once for each new one that is yours. A worker's note
    goes to the Anderton it reports to, an Anderton's own to its role, and a tab's to its
-   repository's Anderton. One whose source is unknown, or whose Anderton is offline, goes to
-   every live repository Anderton, and the first watch to see it wakes. The same turn, resolve it
+   repository's Anderton. One whose source is unknown, or whose Anderton is offline, is
+   listed for every live repository Anderton and wakes one of them, which then owns it. The same turn, resolve it
    yourself or route it to the session or Anderton that owns it (`role-message.sh` for
    another Anderton). Bring the user only what needs their decision: spending, client
    data, credentials, product direction, anything irreversible. Then record it, with a

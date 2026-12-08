@@ -22,6 +22,8 @@ jobs:
         run: /bin/bash test/structure.test.sh
       - name: Event log
         run: /bin/bash test/events.test.sh
+      - name: You Should Know notes
+        run: /bin/bash test/notes.test.sh
       - name: Scripts
         run: /bin/bash test/scripts.test.sh
       - name: Mixed-provider coordination
