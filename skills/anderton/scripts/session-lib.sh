@@ -712,12 +712,16 @@ registered_ancestor() {
 # time no longer matches the claim (/restart keeps the process), or names its session, resumed in a new process: until
 # its Stop hook rebinds the claim, the session is still the holder's.
 holds_process() {
-  local p sid
-  [ "$(record_provider "$2")" = claude ] || return 1
-  sid=$(jq -r '.sessionId // empty' "$2" 2>/dev/null)
-  if [ -n "$sid" ] && [ "$sid" = "$(jq -r '.sessionId // empty' "$1" 2>/dev/null)" ]; then return 0; fi
-  p=$(jq -r '.pid // empty' "$2" 2>/dev/null)
-  [ -n "$p" ] && [ "$p" = "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ] && [ -n "$(proc_age "$p")" ]
+  local p
+  # One jq: the watch runs this for every session and claim on every pass.
+  p=$(jq -rn --slurpfile reg "$1" --slurpfile rec "$2" '
+    $reg[0] as $s | $rec[0] as $r
+    | if ($r.provider // "claude") != "claude" then ""
+      elif ($r.sessionId // "") != "" and $r.sessionId == $s.sessionId then "session"
+      elif $r.pid != null and $r.pid == $s.pid then ($r.pid | tostring)
+      else "" end' 2>/dev/null) || return 1
+  case $p in session) return 0 ;; '') return 1 ;; esac
+  [ -n "$(proc_age "$p")" ]
 }
 
 # True when a live Claude Code session carries Claude claim $1's session id, as one resumed in a new process does.
