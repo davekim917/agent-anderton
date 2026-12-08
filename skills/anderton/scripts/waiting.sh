@@ -13,6 +13,8 @@ set -euo pipefail
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools waiting.sh
+# prompt.sh answers only under a Claude Code Anderton; under Codex or agy the user answers in the session's tab.
+if [ "$(invoking_provider)" = claude ]; then prompt_hint=prompt; else prompt_hint=tab; fi
 
 all=""
 blocked=""
@@ -37,7 +39,7 @@ records=$(project_holders "$root")
 
 # The role the caller holds, if any. Each Anderton answers only for the workers it started, and the repository's also
 # for a project's workers once that project's Anderton is gone. A session nobody started is a tab the user opened and
-# reads, so no Anderton answers for it.
+# reads, so it reports to no Anderton; only its permission prompt reaches the repository's, under --blocked.
 anderton_watch_reads=1
 mine=$(caller_claim "$root")
 answering_role() {
@@ -56,6 +58,19 @@ EOF
 }
 answers_for() { # answers_for <name> <cwd> [session id] [pid] [start]: true when the caller's role answers for that session
   [ -z "$mine" ] || [ "$(answering_role "$@")" = "$mine" ]
+}
+# With --blocked, the repository's Anderton also hears about a session in its repository that is blocked on a
+# permission prompt and that no Anderton answers for: prompt.sh lets it answer that one. Reads the entry in $src.
+unanswered_prompt() { # unanswered_prompt <name> <cwd> [session id] [pid] [start]
+  if [ -z "$blocked" ] || [ -z "$mine" ] || [ "$mine" != "$(holder_record "$root")" ]; then return 1; fi
+  if [ "$(project_root "$2")" != "$root" ] || [ -n "$(answering_role "$@")" ]; then return 1; fi
+  local r
+  while IFS= read -r r; do
+    if [ -n "$r" ] && holds_process "$src" "$r"; then return 1; fi
+  done <<EOF
+$records
+EOF
+  [ "$(jq -r '.waitingFor // empty' "$src" 2>/dev/null)" = "permission prompt" ]
 }
 
 # The handoff file of the role the caller holds, and nothing else.
@@ -189,7 +204,7 @@ EOF
   fi
   registered_alive "$pid" "$start" "$pstart" || continue
   judged="$judged $sid"
-  answers_for "$name" "$cwd" "$sid" "$pid" "$start" || continue
+  answers_for "$name" "$cwd" "$sid" "$pid" "$start" || unanswered_prompt "$name" "$cwd" "$sid" "$pid" "$start" || continue
 
   transcript=""
   for t in "$home"/projects/*/"$sid".jsonl; do
@@ -215,7 +230,7 @@ EOF
         tail -n 200 "$f"
       done
     fi
-  } | jq -nrR --slurpfile reg "$src" --arg name "${name:-${sid%%-*}}${tag}" --arg cwd "$cwd" --arg blocked "$blocked" '
+  } | jq -nrR --slurpfile reg "$src" --arg name "${name:-${sid%%-*}}${tag}" --arg named "${name:-}" --arg hint "$prompt_hint" --arg cwd "$cwd" --arg blocked "$blocked" '
     def blocks: .message.content | if type == "string" then [{type: "text", text: .}] elif type == "array" then . else [] end;
     def human: .type == "user" and (.isMeta | not)
       and (blocks | all(.[]; .type != "tool_result"))
@@ -254,7 +269,8 @@ EOF
         | (if $r.statusUpdatedAt then ", since \($r.statusUpdatedAt / 1000 | floor | todate)" else "" end) as $when
         | "=== \($name)  \($cwd)  (waiting: \($r.waitingFor // "input")\($when))"
           + (if $blocked != "" then "" elif $ask != "" then "\n\($ask)\n"
-             else "\n" + ([($open | calls), .said[-900:]] | map(select(. != "")) | join("\n")) + "\n" end)
+             else "\n" + ([(if $r.waitingFor == "permission prompt" and $named != "" then (if $hint == "prompt" then "Read it with prompt.sh \($named) and put it to the user." else "The user answers it in its tab." end) else "" end),
+                ($open | calls), .said[-900:]] | map(select(. != "")) | join("\n")) + "\n" end)
       elif $r.status != "busy" and ($stuck | length) > 0 then
         "=== \($name)  \($cwd)  PERMISSION PROMPT? (pending \($stuck[0].pending)s)\n\($stuck | calls)\n"
       elif $r.status != "busy" and .last.type == "assistant" and (.last | said) != ""
@@ -263,6 +279,27 @@ EOF
       else empty end' ||
     echo "waiting.sh: could not read $transcript" >&2
 done
+
+# A permission request a session's hook holds for the caller while the session's registry doesn't show the block, as
+# a sub-agent's can while its session reads busy: one header a request, which the watch tells once.
+if [ -n "$mine" ]; then
+  owned=" " foreign=" "
+  for f in "$holders"/requests/*.json; do
+    [ -f "$f" ] || continue
+    jq -e --arg root "$root" '.root == $root' "$f" >/dev/null 2>&1 || continue
+    process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" || continue
+    r_pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || continue
+    r_reg="$sessions/$r_pid.json"
+    [ -f "$r_reg" ] || continue
+    [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$r_reg" 2>/dev/null)" != "waiting permission prompt" ] || continue
+    # Who answers for a session is decided once a pass, however many requests it holds.
+    case $foreign in *" $r_pid "*) continue ;; esac
+    case $owned in *" $r_pid "*) ;; *)
+      if [ "$(request_owner "$r_reg")" = "$mine" ]; then owned="$owned$r_pid "; else foreign="$foreign$r_pid "; continue; fi ;;
+    esac
+    jq -r '"=== \(.name)  \(.cwd)  (permission request \(.id[0:8]) from its \(if .agentId then "sub-agent \(.agentType // "agent")" else "main conversation" end); read it with prompt.sh \(.name))"' "$f" 2>/dev/null || true
+  done
+fi
 
 # The workers the caller answers for whose work is finished, so none outlives its PR: its worktree is gone, its HEAD
 # has landed on origin's default branch (as the cached remote ref has it: no fetch here), or a PR for its branch is

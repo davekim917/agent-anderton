@@ -12,9 +12,13 @@ agy_procs=""
 cleanup() {
   for pid in $agy_procs; do kill "$pid" 2>/dev/null || true; done
   rm -f "$tmp"/claude/anderton/*.json 2>/dev/null || true
+  # A watch leaves within a pass once its claim is gone, but a pass in flight still writes under $tmp: wait for every
+  # watch on this run's claims to end, and stop any that has not, before the directory goes.
+  for _ in $(seq 1 100); do pgrep -f "watch.sh .*$tmp" >/dev/null 2>&1 || break; sleep 0.1; done
+  pkill -f "watch.sh .*$tmp" 2>/dev/null || true
   sleep 0.5
   chmod -R u+w "$tmp" 2>/dev/null || true
-  rm -rf "$tmp"
+  rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp"; }
 }
 trap cleanup EXIT
 failures=0

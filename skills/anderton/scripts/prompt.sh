@@ -1,214 +1,185 @@
 #!/usr/bin/env bash
-# Read a Claude Code permission prompt from its herdr tab or tmux pane. Only an Anderton in the target's project
-# can inspect it.
-# usage: prompt.sh <name>
-# Exit 0: inspected. 2: bad usage. 3: unavailable or refused.
+# Show the permission requests a Claude Code session is waiting on, its own and its sub-agents', and answer one on the
+# user's word. permission-relay.sh, the session's PermissionRequest hook, records each request with its full tool input
+# and takes the decision this writes for that exact request. Nothing reads the screen or presses a key. An Anderton
+# reads the requests of any session in its repository; only the Anderton that answers for the session answers: the one
+# that started or adopted it, else the repository's Anderton for a session no Anderton answers for. The caller is the
+# Claude Code session its process runs under, taken from the process tree, so a session can't answer its own request.
+# Same Unix user throughout: this prevents mistakes, not an attacker.
+# usage: prompt.sh <name>                         prints each pending request, with its fingerprint when this Anderton
+#                                                 may answer it
+#        prompt.sh <name> yes|no <fingerprint>    answers that exact request: yes allows this one call, no refuses it
+# Exit 0: the request's hook took the answer and handed it to the session. 2: bad usage. 3: refused, or nothing was
+# answered. 4: the hook took the answer and did not say what became of it.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
+# A repository named by an inherited variable would decide whose session this is.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
-name="${1:-}"
-case ${2:-} in
-  yes | no)
-    echo "prompt.sh is inspection-only. Answer the request directly in the session's Claude Code pane." >&2
-    exit 2
-    ;;
-esac
-if [ "$#" -ne 1 ] || [ -z "$name" ]; then
-  echo "usage: prompt.sh <name>" >&2
+usage="usage: prompt.sh <name> [yes|no <fingerprint>]"
+name="${1:-}" answer="${2:-}" expected="${3:-}"
+if [ -z "$name" ] || [ $# -gt 3 ]; then
+  echo "$usage" >&2
   exit 2
 fi
+case $answer in
+  '') [ -z "$expected" ] || { echo "$usage" >&2; exit 2; } ;;
+  yes | no) [ -n "$expected" ] || { echo "$usage" >&2; exit 2; } ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
 require_tools prompt.sh
 
 refuse() {
-  echo "prompt.sh: $*" >&2
+  echo "prompt.sh: $* Nothing was answered." >&2
   exit 3
 }
 
-# The dialog the screen on stdin ends in, or nothing. It must be the last thing on the screen, so an answered prompt
-# in the scrollback never counts. Its top rule and menu must be visible. A dialog's rules start at column 0 and its
-# contents are indented, so a rule in command text cannot pass for its edge.
-prompt_block() {
-  LC_ALL=C awk -v rule="──────────" '
-    { raw[NR] = $0; sub(/[ \t\r]+$/, ""); line[NR] = $0 }
-    END {
-      end = NR
-      while (end > 0 && (line[end] == "" || index(line[end], rule) == 1)) end--
-      if (end == 0 || line[end] !~ /^ *Esc to cancel/) exit
-      start = end
-      while (start > 0 && index(line[start], rule) != 1) start--
-      if (start == 0) exit
-      cursor = ""
-      question = 0
-      for (i = start + 1; i <= end; i++) {
-        t = line[i]
-        sub(/^ */, "", t)
-        if (t ~ /^Do you want to .+[?]$/) { question = i; cursor = "" }
-        if (index(t, "❯") == 1) cursor = t
-      }
-      if (cursor !~ /^❯ +1\. +Yes$/ && (!question || cursor !~ /^❯ +[0-9]+\. +[^ ]/)) exit
-      for (i = start + 1; i <= end; i++) print raw[i]
-    }'
-}
-
-# A dialog taller than its screen has lost its top, and no read brings it back: tmux's history holds only older
-# frames, whose rules would pass for its edge, and herdr refuses to read further while the agent is blocked. For such a
-# screen this prints one part of what is left: "command", the lines above the last dashed rule, or "options", from
-# there down to "Esc to cancel", which starts with the reason a permission rule or a hook gave for asking. The menu's
-# cursor must follow the question. Dashed rules, like solid ones, start at column 0 and a command's lines
-# are indented, so a rule a model writes cannot end the command early.
-clipped_dialog() {
-  LC_ALL=C awk -v rule="──────────" -v dash="╌╌╌╌╌╌╌╌╌╌" -v part="$1" '
-    { raw[NR] = $0; sub(/[ \t\r]+$/, ""); line[NR] = $0 }
-    END {
-      end = NR
-      while (end > 0 && (line[end] == "" || index(line[end], rule) == 1)) end--
-      if (end == 0 || line[end] !~ /^ *Esc to cancel/) exit
-      options = end
-      while (options > 0 && index(line[options], dash) != 1) options--
-      if (options == 0) exit
-      question = options + 1
-      while (question < end && line[question] !~ /^ *Do you want to proceed\?$/) question++
-      cursor = ""
-      for (i = question + 1; i <= end; i++) {
-        t = line[i]
-        sub(/^ */, "", t)
-        if (index(t, "❯") == 1) cursor = t
-      }
-      if (cursor !~ /^❯ +[0-9]+\. +[^ ]/) exit
-      top = options - 1
-      while (top > 0 && index(line[top], dash) != 1) top--
-      if (part == "command") { for (i = top + 1; i < options; i++) print raw[i] }
-      else { for (i = options + 1; i <= end; i++) print raw[i] }
-    }'
-}
-
-# Every tool call the session's transcripts leave unanswered, one JSON object a line: its own, and those of its
-# sub-agents and workflow agents, which ask through its screen. A transcript that can't be read counts as a call of
-# unknown kind, since it could be hiding one.
-unanswered_calls() {
-  local t f
-  for t in "$home"/projects/*/"$sid".jsonl; do
-    [ -f "$t" ] || continue
-    { printf '%s\n' "$t"; find "${t%.jsonl}/subagents" -name 'agent-*.jsonl' -mmin -2880 2>/dev/null || true; } |
-      while IFS= read -r f; do
-        tail -n 1000 "$f" | jq -sc '
-          [.[] | select(.type == "user") | .message.content | arrays | .[] | select(.type? == "tool_result") | .tool_use_id] as $done
-          | .[] | select(.type == "assistant") | .message.content | arrays | .[] | select(.type? == "tool_use")
-          | select(.id as $id | ($done | index($id)) == null)' 2>/dev/null || echo '{"name":"unreadable"}'
-      done
-    return 0
-  done
-}
-
-# The one Bash call waiting whose command ends with the lines on screen ($1), which ignores the terminal's wrapping,
-# indents and gutter. Nothing when none or several do, or when a call of another kind is waiting: a clipped dialog
-# hides its title, so it could be that call. Agent, Task and Workflow only wait on calls of their own.
-matching_call() {
-  unanswered_calls | jq -sc --arg shown "$1" '
-    def squeezed: gsub("[[:space:]│]"; "");
-    ($shown | squeezed) as $tail
-    | if $tail == "" or any(.[]; .name as $n | ["Bash", "Agent", "Task", "Workflow"] | index($n) == null) then empty
-      else [.[] | select(.name == "Bash" and (.input.command | type) == "string" and (.input.command | squeezed | endswith($tail)))]
-        | if length == 1 then .[0] else empty end
-      end' 2>/dev/null || true
-}
-
-# Reconstructs $text for a dialog taller than $screen, and sets $clipped when the screen shows such a dialog.
-# Only a Bash command, whose exact text the transcript records.
-read_clipped() {
-  local shown options pending
-  options=$(printf '%s\n' "$screen" | clipped_dialog options)
-  [ -n "$options" ] || return 0
-  clipped=1
-  shown=$(printf '%s\n' "$screen" | clipped_dialog command)
-  pending=$(matching_call "$shown")
-  [ -n "$pending" ] || return 0
-  text=$(printf ' Bash command, read in full from the session'"'"'s transcript: its dialog is taller than the screen\n %s\n\n%s\n\n%s' \
-    "$(printf '%s' "$pending" | jq -r '.input.description // empty')" "$(printf '%s' "$pending" | jq -r '.input.command')" "$options")
-}
-
-read_screen() {
-  case $mux in
-    herdr) herdr agent read "$pane" --source visible --format text ;;
-    tmux) tmux capture-pane -p -N -t "$pane" ;;
-  esac
-}
-
-# True when this session holds an Anderton role in project $1.
-caller_holds_role() {
-  [ -n "$(caller_claim "$1")" ]
-}
-
-# Sets $mux and $pane to where the session with id $sid and pid $spid runs: the herdr agent carrying that session
-# id, else the tmux pane its process descends from. Either way the pane is proven by the session, never by a name.
-find_pane() {
-  local listed p
-  mux="" pane=""
-  if command -v herdr >/dev/null 2>&1 && listed=$(herdr agent list 2>/dev/null); then
-    pane=$(printf '%s' "$listed" |
-      jq -r --arg s "$sid" '[.result.agents[]? | select(.agent_session.value == $s) | .pane_id] | if length == 1 then .[0] else empty end' 2>/dev/null) || pane=""
-    if [ -n "$pane" ]; then
-      mux=herdr
-      return
-    fi
-  fi
-  if command -v tmux >/dev/null 2>&1 && listed=$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null); then
-    p=$spid
-    while [ -n "$p" ] && [ "$p" -gt 1 ]; do
-      pane=$(printf '%s\n' "$listed" | awk -v p="$p" '$1 == p { print $2; exit }')
-      if [ -n "$pane" ]; then
-        mux=tmux
-        return
-      fi
-      p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || p=""
-    done
-  fi
-}
-
 load_session() {
-  local f found=""
-  for f in "$sessions"/*.json; do
-    [ -f "$f" ] || continue
-    [ "$(jq -r '.name // empty' "$f" 2>/dev/null)" = "$name" ] || continue
-    registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" "$(jq -r '.procStart // empty' "$f" 2>/dev/null)" || continue
-    [ -z "$found" ] || refuse "More than one live session is named $name."
-    found=$f
-  done
+  local found
+  found=$(live_sessions_named "$name")
   [ -n "$found" ] || refuse "No live session is named $name."
+  case $found in *$'\n'*) refuse "More than one live session is named $name." ;; esac
   reg=$found
-  sid=$(jq -r '.sessionId // empty' "$reg")
-  spid=$(jq -r '.pid' "$reg")
-  cwd=$(jq -r '.cwd // empty' "$reg")
+  if ! { sid=$(jq -r '.sessionId // empty' "$reg") && spid=$(jq -r '.pid' "$reg") && cwd=$(jq -r '.cwd // empty' "$reg") &&
+    started=$(jq -r '.startedAt // empty | floor' "$reg"); }; then
+    refuse "Could not read $name's registry entry."
+  fi
+}
+
+# The caller is the Claude Code session its process runs under, whatever its environment says. Codex and agy sessions
+# can't be told apart by their process tree, so prompt.sh doesn't run under them.
+caller_identity() {
+  local me
+  me=$(registered_ancestor) ||
+    refuse "prompt.sh runs only under a Claude Code Anderton, which its process tree names. Under Codex or agy, the user answers the prompt in $name's tab."
+  CLAUDE_PID=$me
+  CLAUDE_CODE_SESSION_ID=$(jq -r '.sessionId // empty' "$sessions/$me.json")
+  export CLAUDE_PID CLAUDE_CODE_SESSION_ID
+  unset CODEX_THREAD_ID ANDERTON_AGY_SESSION
+}
+
+# Drops what a hook that ended without cleaning up left behind: a request whose hook is gone, wherever it came from, and
+# any decision, receipt or withdrawn answer with no request, ten minutes after it was written.
+reap_requests() {
+  local f
+  [ -d "$holders/requests" ] || return 0
+  for f in "$holders"/requests/*.json; do
+    [ -f "$f" ] || continue
+    process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" ||
+      rm -f "$f"
+  done
+  find "$holders/requests" -type f ! -name '*.json' -mmin +10 2>/dev/null | while IFS= read -r f; do
+    [ -f "$holders/requests/$(basename "$f" | cut -d. -f1).json" ] || rm -f "$f"
+  done
+}
+
+# The requests the session's hook is waiting on, in this repository, one file path a line, oldest first.
+pending_requests() {
+  local f
+  for f in "$holders"/requests/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    jq -e --arg sid "$sid" --argjson pid "$spid" --arg root "$root" '.sessionId == $sid and .pid == $pid and .root == $root' \
+      "$f" >/dev/null 2>&1 || continue
+    printf '%s %s\n' "$(jq -r '.createdAt // ""' "$f")" "$f"
+  done | sort | cut -d' ' -f2-
 }
 
 load_session
+caller_identity
 root=$(invoking_root)
-caller_holds_role "$root" || refuse "Only the session holding an Anderton role in this project may inspect a prompt."
+[ -n "$(caller_claim "$root")" ] ||
+  refuse "Only a session holding an Anderton role in this project may read its sessions' requests."
 [ "$(project_root "${cwd:-/}")" = "$root" ] || refuse "$name is in another project."
-if [ "$(invoking_provider)" != claude ]; then
-  worker="$holders/workers/$name.json"
-  case $name in '' | -* | *[!a-z0-9-]*) refuse "Expected an owned worker name." ;; esac
-  if [ ! -f "$worker" ] || [ "$(live_claude_worker "$worker")" != "$reg" ] ||
-    ! worker_belongs "$worker" "$root" "$(caller_claim "$root")"; then
-    refuse "This Anderton does not own $name."
+if [ "$CLAUDE_PID" = "$spid" ] || has_ancestor "$$" "$spid"; then
+  refuse "prompt.sh runs inside $name itself, and a session never answers its own request."
+fi
+owner=""
+mine=$(caller_claim "$root")
+mine_binding=$(claim_binding "$mine") || mine_binding=""
+if [ -n "$mine" ] && [ "$(request_owner "$reg")" = "$mine" ]; then owner=1; fi
+# An Anderton may read any session in its project; answering needs one it answers for.
+if [ -z "$owner" ] && [ -n "$answer" ]; then
+  refuse "This Anderton does not answer for $name: only the Anderton that started or adopted it, or the repository's Anderton when none did, may answer its requests."
+fi
+reap_requests
+requests=$(pending_requests)
+if [ -z "$requests" ]; then
+  if [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null)" = "waiting permission prompt" ]; then
+    refuse "$name is blocked on a prompt its hook did not hand over (a session started before answering was installed gets it once it restarts): open its tab."
   fi
+  refuse "$name has no permission request waiting."
 fi
-if [ "$(jq -r '.kind // empty' "$reg")" = bg ]; then
-  refuse "$name runs in the background with no tab: answer it with claude attach $name."
+
+if [ -z "$answer" ]; then
+  printf 'Session: %s\nDirectory: %s\n' "$name" "$cwd"
+  # Each request is read from a copy: its hook can remove it at any moment.
+  snap=$(mktemp "${TMPDIR:-/tmp}/anderton-request.XXXXXX")
+  trap 'rm -f "$snap"' EXIT
+  while IFS= read -r f; do
+    cp "$f" "$snap" 2>/dev/null || continue
+    f=$snap
+    printf '\n'
+    jq -r '"From: " + (if .agentId then "its sub-agent \(.agentType // "agent") (\(.agentId))" else "its main conversation" end),
+      "Tool: \(.toolName)",
+      (if (.toolInput | type) == "object" and (.toolInput.command | type) == "string" then
+         (if .toolInput.description then "Description: \(.toolInput.description)" else empty end), "Command:", .toolInput.command,
+         (.toolInput | del(.command, .description) | if length > 0 then "Other input: \(tojson)" else empty end)
+       else "Input: \(.toolInput | tojson)" end)' "$f"
+    if [ -n "$owner" ]; then printf 'Fingerprint: %s\n' "$(sha256_stdin < "$f")"; fi
+  done <<EOF
+$requests
+EOF
+  if [ -z "$owner" ]; then printf '\nThis Anderton does not answer for %s, so it can read these requests but not answer them.\n' "$name"; fi
+  exit 0
 fi
-if [ "$(jq -r '.status // empty' "$reg")" != waiting ] || [ "$(jq -r '.waitingFor // empty' "$reg")" != "permission prompt" ]; then
-  refuse "$name is not blocked on a permission prompt."
+
+request=""
+while IFS= read -r f; do
+  if [ "$(sha256_stdin < "$f" 2>/dev/null)" = "$expected" ]; then request=$f; fi
+done <<EOF
+$requests
+EOF
+[ -n "$request" ] || refuse "No request $name is waiting on has that fingerprint: it was answered, or changed. Read it again and show the user the one waiting."
+id=$(jq -r '.id' "$request" 2>/dev/null) || refuse "$name's request was answered or withdrawn meanwhile."
+dir="$holders/requests"
+case $answer in yes) decision=allow ;; *) decision=deny ;; esac
+nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+offer="$dir/$id.decision.$nonce"
+receipt="$dir/$id.receipt.$nonce"
+# Each answer is its own file, published whole by a rename: the hook takes one at a time, and this one is withdrawn by
+# name, so no answer can ever stand in for another. It names the claim it was given under, which the hook checks again.
+# The claim is the one this caller held when it was checked: a take-over since then leaves nothing to answer with.
+[ -n "$mine_binding" ] && [ "$(caller_claim "$root")" = "$mine" ] && [ "$(claim_binding "$mine")" = "$mine_binding" ] ||
+  refuse "This Anderton's claim changed while it answered."
+printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$mine_binding" "$mine" > "$offer.tmp"
+mv "$offer.tmp" "$offer"
+verdict=""
+for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
+  if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
+  sleep 1
+done
+if [ -z "$verdict" ]; then
+  # Withdrawn by the same atomic rename the hook takes it by: exactly one of the two gets it.
+  if mv "$offer" "$offer.withdrawn" 2>/dev/null; then
+    rm -f "$offer.withdrawn"
+    refuse "$name's hook did not take the answer in time, and it was withdrawn: open its tab."
+  fi
+  for _ in 1 2 3 4 5; do
+    if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
+    sleep 1
+  done
 fi
-find_pane
-[ -n "$pane" ] || refuse "$name is not in a herdr tab or tmux pane this session can reach: open its tab."
-screen=$(read_screen 2>/dev/null) || refuse "Could not read $name's screen: open its tab."
-text=$(printf '%s\n' "$screen" | prompt_block)
-clipped=""
-[ -n "$text" ] || read_clipped
-if [ -z "$text" ] && [ -n "$clipped" ]; then
-  refuse "$name's dialog is taller than its screen and its transcript does not show the full command: open its tab."
-fi
-[ -n "$text" ] || refuse "$name does not show a prompt this can inspect: open its tab."
-printf 'Session: %s\nDirectory: %s\n\n%s\n' "$name" "$cwd" "$text"
+rm -f "$receipt"
+case $verdict in
+  handed) echo "Handed $answer to $name's hook for that request. It takes effect unless the user already answered the prompt in $name's tab." ;;
+  late) refuse "$name's prompt was answered in its tab first." ;;
+  expired) refuse "$name's hook ran out of time before it could answer: open its tab." ;;
+  refused) refuse "$name's hook refused the answer." ;;
+  notyours) refuse "Who answers for $name, or this Anderton's claim (a restart, a rebind, a take-over), changed before its hook took the answer." ;;
+  *)
+    echo "prompt.sh: $name's hook took the answer and did not say what became of it: open its tab." >&2
+    exit 4
+    ;;
+esac

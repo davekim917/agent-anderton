@@ -692,6 +692,152 @@ legacy_claude_stop_matches() {
     "$anderton_scripts/claude-worker.py" legacy-launch-matches "$file" "$transcript"
 }
 
+# The pid of the live Claude Code session this process runs under: the nearest ancestor with a registry entry. The
+# process tree, unlike the environment, can't be set by the caller.
+registered_ancestor() {
+  local p=$$ f
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+    f="$sessions/$p.json"
+    if [ -f "$f" ] && registered_alive "$p" "$(jq -r '.startedAt // empty | floor' "$f" 2>/dev/null)" \
+      "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
+
+# True when Claude claim $2 names the process of registry entry $1 and that process is alive, even when the entry's start
+# time no longer matches the claim (/restart keeps the process), or names its session, resumed in a new process: until
+# its Stop hook rebinds the claim, the session is still the holder's.
+holds_process() {
+  local p
+  # One jq: the watch runs this for every session and claim on every pass.
+  p=$(jq -rn --slurpfile reg "$1" --slurpfile rec "$2" '
+    $reg[0] as $s | $rec[0] as $r
+    | if ($r.provider // "claude") != "claude" then ""
+      elif ($r.sessionId // "") != "" and $r.sessionId == $s.sessionId then "session"
+      elif $r.pid != null and $r.pid == $s.pid then ($r.pid | tostring)
+      else "" end' 2>/dev/null) || return 1
+  case $p in session) return 0 ;; '') return 1 ;; esac
+  [ -n "$(proc_age "$p")" ]
+}
+
+# True when a live Claude Code session carries Claude claim $1's session id, as one resumed in a new process does.
+claim_session_live() {
+  local sid f
+  sid=$(jq -r '.sessionId // empty' "$1" 2>/dev/null)
+  [ -n "$sid" ] || return 1
+  for f in "$sessions"/*.json; do
+    [ -f "$f" ] && [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ] || continue
+    if registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" \
+      "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then return 0; fi
+  done
+  return 1
+}
+
+# The identity an answer is offered under, one token each: Claude claim $1's id, pid, registry start time and the start of
+# that process. A rebind, a restart in place or a take-over changes one of them.
+claim_binding() {
+  local f p
+  f=$(jq -r '[.claimId // "-", (.pid // "-" | tostring), (.startedAt // "-" | tostring)] | join(" ")' "$1" 2>/dev/null) || return 1
+  p=$(proc_start "$(jq -r '.pid // empty' "$1" 2>/dev/null)" | tr ' ' '_')
+  printf '%s %s\n' "$f" "${p:--}"
+}
+
+# True when Claude claim $1 still stands exactly as binding $2 (claim_binding's tokens) records it, read once: its id, pid
+# and start time, the registry entry for that pid with that same start time, and the same running process. A restart in
+# place changes the registry's start time; a rebind, the claim's; a take-over, its id and process.
+claim_stands() {
+  local c_pid now p
+  c_pid=$(jq -r '.pid // empty' "$1" 2>/dev/null)
+  [ -n "$c_pid" ] || return 1
+  now=$(jq -nr --slurpfile c "$1" --slurpfile r "$sessions/$c_pid.json" '
+    $c[0] as $c | $r[0] as $r
+    | if ($r.startedAt | type) == "number" and ($r.startedAt | floor) == (($c.startedAt // -1) | floor)
+      then [$c.claimId // "-", ($c.pid | tostring), ($c.startedAt | tostring)] | join(" ") else "" end' 2>/dev/null) || return 1
+  [ -n "$now" ] || return 1
+  p=$(proc_start "$c_pid" | tr ' ' '_')
+  [ -n "$p" ] && [ "$now $p" = "$2" ]
+}
+
+# The registry entries of the live Claude Code sessions named $1, one path a line.
+live_sessions_named() {
+  local f
+  for f in "$sessions"/*.json; do
+    [ -f "$f" ] && [ "$(jq -r '.name // empty' "$f" 2>/dev/null)" = "$1" ] || continue
+    if registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" \
+      "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then printf '%s\n' "$f"; fi
+  done
+  return 0
+}
+
+# The claim of the Anderton that started or adopted worker record $1 in repository $2 while that Anderton's process, or
+# its session resumed in a new process, is still alive, though its claim reads as gone (/restart): it still holds the
+# worker until its Stop hook rebinds it.
+spawner_holding() {
+  local worker=$1 root=$2 main r scope c named
+  main=$(holder_record "$root")
+  if jq -e 'has("spawnerScope")' "$worker" >/dev/null 2>&1; then
+    scope=$(jq -r '.spawnerScope // empty' "$worker")
+    [ -n "$scope" ] || return 0
+    r=$(holder_record "$root" "$scope")
+  else
+    # The claim the worker's spawner session holds, else one held under its spawner's name: a later claim of the same name
+    # never stands in for the session that started it.
+    r="" named=""
+    while IFS= read -r c; do
+      [ -n "$c" ] && [ "$c" != "$main" ] || continue
+      if [ -n "$(jq -r '.spawnerSession // empty' "$worker")" ] &&
+        [ "$(jq -r '.sessionId // empty' "$c" 2>/dev/null)" = "$(jq -r '.spawnerSession // empty' "$worker")" ]; then r=$c; fi
+      if [ -z "$named" ] && [ "$(claim_name "$c")" = "$(jq -r '.spawner // empty' "$worker")" ]; then named=$c; fi
+    done <<EOF
+$(project_holders "$root")
+EOF
+    r=${r:-$named}
+  fi
+  if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] &&
+    { [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ] || claim_session_live "$r"; }; then
+    printf '%s\n' "$r"
+  fi
+}
+
+# The claim that answers the permission requests of the Claude Code session whose registry entry is $1: the Anderton that
+# started or adopted it, the repository's Anderton for a session no Anderton answers for, or nothing, for an Anderton's
+# own session or when no live Anderton answers. The relay hook and prompt.sh both decide by it.
+request_owner() {
+  local reg=$1 name cwd sid pid start root records r worker named owner main held
+  name=$(jq -r '.name // empty' "$reg" 2>/dev/null) && cwd=$(jq -r '.cwd // empty' "$reg" 2>/dev/null) &&
+    sid=$(jq -r '.sessionId // empty' "$reg" 2>/dev/null) && pid=$(jq -r '.pid // empty' "$reg" 2>/dev/null) &&
+    start=$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null) || return 0
+  [ -n "$cwd" ] && [ -n "$pid" ] || return 0
+  root=$(project_root "$cwd")
+  records=$(project_holders "$root")
+  [ -n "$records" ] || return 0
+  while IFS= read -r r; do
+    if [ -n "$r" ] && { is_holder "$reg" "$r" || holds_process "$reg" "$r"; }; then return 0; fi
+  done <<EOF
+$records
+EOF
+  main=$(holder_record "$root")
+  worker=$(worker_record "$name" "$cwd" "$sid" "$pid" "$start")
+  named="$holders/workers/$name.json"
+  case $name in '' | -* | *[!a-z0-9-]*) ;; *)
+    if [ -z "$worker" ] && [ -f "$named" ] && [ "$(live_claude_worker "$named")" = "$reg" ]; then worker=$named; fi ;;
+  esac
+  if [ -n "$worker" ]; then
+    jq -e --arg root "$root" '.root == $root' "$worker" >/dev/null 2>&1 || return 0
+    # The spawner, while it restarts, comes before any claim answering_claim would fall to, a namesake's included.
+    held=$(spawner_holding "$worker" "$root")
+    if [ -n "$held" ]; then printf '%s\n' "$held"; return 0; fi
+    owner=$(answering_claim "$worker" "$root")
+  else
+    owner=$main
+  fi
+  if [ -n "$owner" ] && [ "$(claim_state "$owner")" != gone ]; then printf '%s\n' "$owner"; fi
+}
+
 has_ancestor() {
   local p=$1
   while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
@@ -1153,10 +1299,18 @@ take_repository_lock() {
     fi
     exit 1
   fi
-  until mkdir "$repository_lock" 2>/dev/null; do
+  # The cleanup is armed before the directory can exist, and removes it only once this process has made it. A signal to
+  # this shell only sets a flag, acted on once the directory is recorded; mkdir itself runs ignoring INT, TERM and HUP,
+  # so a signal to the whole group can't end it between making the directory and reporting that it did.
+  anderton_lock_signal=""
+  repository_directory_lock=""
+  trap 'cleanup_anderton_locks' EXIT
+  trap 'anderton_lock_signal=1' INT TERM HUP
+  until (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>/dev/null; do
+    [ -z "$anderton_lock_signal" ] || exit 1
     # Not there, so mkdir failed for another reason: retry once and let it say why.
     if [ ! -e "$repository_lock" ]; then
-      mkdir "$repository_lock" && break
+      (trap '' INT TERM HUP; exec mkdir "$repository_lock") && break
       exit 1
     fi
     owner=$(cat "$repository_lock/pid" 2>/dev/null || true)
@@ -1173,8 +1327,8 @@ take_repository_lock() {
     sleep 0.2
   done
   repository_directory_lock=$repository_lock
-  trap 'cleanup_anderton_locks' EXIT
   trap 'exit 1' INT TERM HUP
+  [ -z "$anderton_lock_signal" ] || exit 1
   echo $$ > "$repository_lock/pid"
 }
 

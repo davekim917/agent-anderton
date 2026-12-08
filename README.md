@@ -600,8 +600,9 @@ Changing the worker's Claude display name leaves that claim restriction in place
 wait on a person, leaving out every Anderton in the caller's repository, the repository's and each
 project's: each is a tab the user reads directly. Run by an Anderton, it lists only the sessions that
 role answers for: the workers it started or adopted, and, for the repository's, a project's workers
-once that project's Anderton is gone. A session nobody started is the user's own tab, which no
-Anderton hears about until the user asks one to adopt it. Verified Claude workers keep their recorded
+once that project's Anderton is gone. A session nobody started is the user's own tab, which reports to no
+Anderton until the user asks one to adopt it; only its permission prompts reach the repository's Anderton, through
+`--blocked` and so its watch, since `prompt.sh` lets that Anderton answer them. Verified Claude workers keep their recorded
 worker name for Anderton commands after a display rename. It lists a
 session when:
 
@@ -816,19 +817,50 @@ before, and no other session is judged. It is a habit guard, not a boundary: an 
 (the watch's 10-minute check covers that one), and it allows whenever it can't tell the session is an Anderton, a
 crash included. Like `report-gate.sh` it only blocks and prints no decision.
 
-**`prompt.sh <name>`** reads a Claude Code permission prompt from the session's herdr tab or tmux pane.
-Approve or deny the request directly in that pane. A dialog taller than its screen has lost its top,
-and neither herdr nor tmux can bring it back, so for a Bash command the script reads
-the full text from the transcripts of the session and its sub-agents and workflow agents. It does so
-only if exactly one waiting Bash call ends with the lines still on screen, and no call of another
-kind is waiting, since a clipped dialog hides its title. It shows the reason a permission rule or hook
-gave, from the screen. A hook that rewrites a command above those lines
-wouldn't show. Any other dialog taller than its screen is refused. Only a session holding an Anderton
-role in the target's repository can inspect it. Codex Anderton can inspect its own Claude workers.
-The script only sees what the terminal draws. Use `claude attach` to handle an existing background
-session. Answer `AskUserQuestion` directly in its session.
+**`permission-relay.sh`** is a `PermissionRequest` hook. When a Claude Code session, or one of its sub-agents,
+is about to ask for a tool's permission, and an Anderton answers for that session, it records the request, with the
+full tool input, in a file under `~/.claude/anderton/requests/`. It then waits up to 590 seconds for a decision keyed
+by that request's id. Meanwhile the session's own dialog shows in its tab as usual. It returns `allow` or `deny` only
+for a decision whose fingerprint, the sha256 of that exact request file, matches. It never saves a permission, rewrites
+the input or presses a key. It gives up with no decision, leaving the dialog to the user, when the wait ends or the
+session's registry shows the prompt answered in its tab. That registry is the session's, not the request's, so with two
+prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab. A sub-agent's prompt can
+wait while that registry never shows a block, so the hook can't see it answered in the tab: an answer you give after
+that still reports exit 0, though the session already acted on the tab's answer, which is why the script says it handed
+the answer over rather than that it applied (in a live test of a main-conversation prompt, a hook's decision that came
+after the tab's was ignored). It never reaches another request. For the main conversation's prompt, the status moving on
+since the hook began without showing the block also counts as answered in the tab. The hook takes an answer only while
+15 seconds of its wait remain, enough to take the repository lock and decide ownership, and hands nothing over after
+the wait ends. It takes the answer under the repository lock `claim.sh`, `adopt.sh` and `retire.sh` take, and only
+while the claim it was given under is live and unchanged: its id, process and start time, so an answer given before a
+restart, a rebind or a take-over is dropped. An Anderton's own
+sessions, its session resumed in a new process included, sessions that share their name with another live session, and
+sessions whose Anderton runs on Codex or agy, and sessions no live Anderton answers for, get no decision at once. `waiting.sh` lists a request the hook holds while
+its session reads busy, as a sub-agent's can, so the watch hears of it. Hooks load at session start, so a session already running when the plugin updates gets
+this only after it restarts.
 
-All six honour `CLAUDE_CONFIG_DIR` and need `jq`, `git` and a POSIX `ps`.
+**`prompt.sh <name> [yes|no <fingerprint>]`** shows the requests that session's hook is waiting on, each with its full
+tool input and fingerprint, and answers one on your word. It runs only under a Claude Code Anderton. Only
+the Anderton that answers for the session answers: the one that started or adopted it, or the repository's Anderton for
+a session no Anderton answers for. A worker whose project Anderton is restarting in place, or has resumed its session in a new process, stays that
+Anderton's until its claim rebinds.
+Another Claude Code Anderton in the repository can read the requests but not answer them. The caller is the Claude Code
+session its process runs under, from the process tree rather than the environment, so a worker or its sub-agent can
+never answer its own request. A Codex or agy Anderton runs under no Claude Code session, and its threads or panes can't
+be told apart by the process tree, so its environment would be its only identity: `prompt.sh` refuses it, and the user
+answers its workers' prompts in their tabs. A background session with no registry entry has no relay: answer it
+with `claude attach`. `AskUserQuestion` isn't covered. Exit 0: the request's hook took the answer and handed it to
+the session, where it takes effect unless the user already answered in the tab. 3: refused, nothing answered. 4: the hook took the answer and did not say what became of it.
+
+**Threat model.** Every session here runs as the same Unix user and can read and write the same files, so none of this
+is a security boundary against a session that means harm: such a session could write a decision file itself. What it
+makes impossible are the mistakes: a session answering its own request, one Anderton answering another's worker, an
+answer landing on a request other than the one the user was shown, or a late answer reaching a later request. That your
+word triggers an answer is an instruction to the Anderton, not something the scripts can prove.
+`test/live-prompt.test.sh` answers real prompts through the hook in a private tmux server, with sessions that load
+none of your settings, hooks or plugins.
+
+All seven honour `CLAUDE_CONFIG_DIR` and need `jq`, `git` and a POSIX `ps`.
 
 **Tests.** `bash test/structure.test.sh` and `bash test/scripts.test.sh`. The second drives the
 scripts against a throwaway Claude Code home, with fake `claude`, `herdr` and `tmux` commands and
