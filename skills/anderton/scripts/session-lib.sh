@@ -76,6 +76,8 @@ holders="$home/anderton"
 notes_dir="$holders/notes"
 legacy_holder="$home/anderton.json"
 anderton_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=SCRIPTDIR/events-lib.sh
+. "$anderton_scripts/events-lib.sh"
 
 # An agy session's tool shells get ANDERTON_AGY_SESSION from agy-anderton.sh, or else from agy_session_env below, and
 # then carry neither of the other two runtimes' variables.

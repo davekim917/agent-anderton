@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Structure
         run: /bin/bash test/structure.test.sh
+      - name: Event log
+        run: /bin/bash test/events.test.sh
       - name: Scripts
         run: /bin/bash test/scripts.test.sh
       - name: Mixed-provider coordination

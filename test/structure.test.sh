@@ -80,6 +80,7 @@ for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"
+[ -f "$root/skills/anderton/scripts/events-lib.sh" ] || fail "scripts/events-lib.sh must exist"
 
 # pstack/LICENSE at the commit NOTICE.md pins; the copy must be verbatim.
 expected=bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e
