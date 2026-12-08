@@ -1386,6 +1386,7 @@ agy_session_env
 # A role is named by its claim file's key (role_key). Liveness, which can wait on Codex or herdr, is read only by
 # notes_refresh, which a watch runs in the background, into $notes_claims.
 notes_log="$notes_dir/events.jsonl"
+notes_claims="$notes_dir/claims.json"
 # How long a note whose source is not known yet waits before it goes to a fallback Anderton.
 notes_grace=${ANDERTON_NOTE_GRACE:-120}
 # How old, in seconds, the liveness read last may be before a refresh reads it again.
