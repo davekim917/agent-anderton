@@ -637,8 +637,7 @@ role, and its repository. Each note goes to one Anderton: the one its session's 
 own role, else its repository's. A note whose source is unknown (`source unknown`), or whose Anderton's role has no
 live holder (`owner offline: <role>`), is listed for every live repository Anderton, naming the one woken for it: the
 note's repository's Anderton if it is live, else the live repository Anderton whose claim file sorts first. A note whose
-source is not known yet waits two minutes (`ANDERTON_NOTE_GRACE`, in seconds) before it goes to that fallback. The store
-names a note's session in the same write that adds the note, so the wait covers only a late refresh.
+source is not known yet waits two minutes (`ANDERTON_NOTE_GRACE`, in seconds) before it goes to that fallback.
 `--blocked` leaves the notes out.
 
 The You Should Know store is that plugin's private format and is only read. It keeps its last 50 seen and 50 dismissed
@@ -655,7 +654,8 @@ hash. Nothing in the log is rewritten; every reader derives the notes from the w
 - **Owner.** The first watch to record a wake for a note owns it: no other Anderton is woken for it, even when its
   source turns up later. Another Anderton takes it over only while the owner's role has no live holder.
 - **Cost.** The store is read again only when it changes, and liveness, which can wait on Codex or herdr, at most once a
-  minute, in a background job the watch starts, so a blocked session's alert never waits on note work.
+  minute, in a background job the watch starts, so a blocked session's alert never waits on note work. The log's fold is
+  kept beside it (`events.fold.json`), so a reader folds only what was appended since.
 
 **`note.sh <id> handled|routed|operator|obsolete [--to <whom>] '<reason>'`** records what was done with a note:
 resolved, routed to whoever owns it, brought to you, or no longer true. It records who, when and why in the log, and

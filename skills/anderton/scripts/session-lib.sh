@@ -1386,10 +1386,7 @@ agy_session_env
 # A role is named by its claim file's key (role_key). Liveness, which can wait on Codex or herdr, is read only by
 # notes_refresh, which a watch runs in the background, into $notes_claims.
 notes_log="$notes_dir/events.jsonl"
-notes_claims="$notes_dir/claims.json"
-# How long a note whose source is not known yet waits before it goes to a fallback Anderton. The store names a note's
-# session in the same write that adds it to the seen list, so this covers one refresh that came late or waited on
-# liveness.
+# How long a note whose source is not known yet waits before it goes to a fallback Anderton.
 notes_grace=${ANDERTON_NOTE_GRACE:-120}
 # How old, in seconds, the liveness read last may be before a refresh reads it again.
 notes_liveness=${ANDERTON_NOTE_LIVENESS:-60}
@@ -1398,10 +1395,10 @@ notes_retry=${ANDERTON_NOTE_RETRY:-60}
 notes_attempts=3
 
 # shellcheck disable=SC2016 # jq expands these variables
-notes_fold='def note_event:
+notes_fold_step='def note_event:
   def text($k): (.[$k] | type) == "string";
   def text_or_null($k): (.[$k] | type) == "string" or .[$k] == null;
-  text("id") and text("at") and (.at | fromdateiso8601? != null) and
+  text("id") and text("at") and
   if .type == "note-seen" then text("t") and text_or_null("prev")
   elif .type == "note-departed" then text("t") and text_or_null("o")
   elif .type == "note-woken" then text("o") and text("role") and text_or_null("over")
@@ -1414,7 +1411,7 @@ notes_fold='def note_event:
 # o: the current notes. A scan records what it read: a note-seen names the text'"'"'s last note then (prev), a note-departed
 # its current one (o). One read from a log that has moved on since changes nothing, so two scans at once, or one
 # delayed, never start or end a note twice, and a delayed one'"'"'s source never lands on a later note.
-def notes_fold: reduce (events | select(note_event)) as $e ({p: {}, c: {}, l: {}, a: {}, o: {}};
+def notes_step($init): reduce (events | select(note_event)) as $e ($init;
   (if $e.o == null then null else .a[$e.o] // $e.o end) as $o
   | if $e.type == "note-seen" then
     if .c[$e.t] != null then
@@ -1450,7 +1447,9 @@ def notes_fold: reduce (events | select(note_event)) as $e ({p: {}, c: {}, l: {}
       else . end
   elif $e.type == "note-delivered" then
     if .o[$o] == null then . else .o[$o].delivered[$e.role] = true end
-  else . end);
+  else . end);'
+# shellcheck disable=SC2016 # jq expands these variables
+notes_fold='def notes_fold: $fold[0].state;
 def open_notes: notes_fold | .o[] | select(.closed == null);
 # A role is live when the last liveness read found it live or could not tell, and its claim file is still there; or when
 # its claim file changed since that read, as a new holder'"'"'s claim does. The asking role is live.
@@ -1477,22 +1476,65 @@ def route($n):
   else attributed($n) as $a
     | if $a != null and live($a) then {to: $a, why: "attributed"}
       elif $a != null then {to: fallback($n), why: "vacant", vacant: $a}
-      elif $n.src.rk == null and ($now - ($n.at | fromdate)) < $grace then {to: null, why: "grace"}
+      elif $n.src.rk == null and ($now - (($n.at | fromdate?) // 0)) < $grace then {to: null, why: "grace"}
       else {to: fallback($n), why: "unknown"} end
   end;'
 
+# notes_state: brings the fold of the log, kept beside it (<log>.fold.json: the state, the offset it reached, and a
+# checksum of the log's first bytes), up to date, folding only the events appended since, and prints that file's path.
+# It is a cache of a function of the log's first bytes, which never change, so any writer's copy is right; a log whose
+# first bytes differ, or that is shorter than the offset, is folded again from the start. Only whole lines are read.
+notes_state() {
+  local nf_cache="${notes_log%.jsonl}.fold.json" nf_size=0 nf_offset=0 nf_mark="" nf_next=0 nf_chunk nf_out nf_start=/dev/null
+  if [ -f "$notes_log" ]; then nf_size=$(wc -c < "$notes_log" | tr -d ' '); fi
+  if [ -f "$nf_cache" ]; then
+    read -r nf_offset nf_mark <<EOF || true
+$(jq -r '"\(.offset) \(.mark)"' "$nf_cache" 2>/dev/null)
+EOF
+    case $nf_offset in '' | *[!0-9]*) nf_offset=0 ;; esac
+    if [ "$nf_offset" -gt "$nf_size" ] || [ "$nf_mark" != "$(notes_mark "$nf_offset")" ]; then nf_offset=0; fi
+  fi
+  if [ -f "$nf_cache" ] && [ "$nf_offset" -eq "$nf_size" ] && [ "$nf_offset" -gt 0 ]; then printf '%s\n' "$nf_cache"; return; fi
+  mkdir -p "$notes_dir" || return 1
+  nf_chunk=$(mktemp "$notes_dir/.chunk.XXXXXX") || return 1
+  nf_out=$(mktemp "$notes_dir/.fold.XXXXXX") || { rm -f "$nf_chunk"; return 1; }
+  if [ "$nf_size" -gt 0 ]; then
+    nf_next=$(python3 -c 'import sys
+with open(sys.argv[1], "rb") as f:
+    f.seek(int(sys.argv[2]))
+    data = f.read()
+end = data.rfind(b"\n") + 1
+with open(sys.argv[3], "wb") as out:
+    out.write(data[:end])
+print(int(sys.argv[2]) + end)' "$notes_log" "$nf_offset" "$nf_chunk") || { rm -f "$nf_chunk" "$nf_out"; return 1; }
+  fi
+  if [ "$nf_offset" -gt 0 ]; then nf_start=$nf_cache; fi
+  # shellcheck disable=SC2016 # jq expands these variables
+  if ! event_query "$nf_chunk" "$notes_fold_step"' ($start[0].state // {p: {}, c: {}, l: {}, a: {}, o: {}}) as $s
+      | {offset: $offset, mark: $mark, state: notes_step($s)}' \
+    --slurpfile start "$nf_start" --argjson offset "$nf_next" --arg mark "$(notes_mark "$nf_next")" > "$nf_out"; then
+    rm -f "$nf_chunk" "$nf_out"
+    return 1
+  fi
+  rm -f "$nf_chunk"
+  if mv -f "$nf_out" "$nf_cache" 2>/dev/null; then printf '%s\n' "$nf_cache"; else printf '%s\n' "$nf_out"; fi
+}
+notes_mark() { head -c "$(($1 < 4096 ? $1 : 4096))" "$notes_log" 2>/dev/null | cksum | tr -s ' ' '-'; } # notes_mark <offset>
+
 # notes_query <asking role's key, or nothing> <true when that role is a repository's> <jq program> [jq options...]: the
-# program over the log, with notes_fold, open_notes and route defined; liveness comes from $notes_claims.
+# program, with notes_fold (the log's state, from notes_state), open_notes and route defined; liveness comes from
+# $notes_claims.
 notes_query() {
-  local me=$1 me_repository=$2 program=$3 liveness=$notes_claims f present="" changed=""
+  local me=$1 me_repository=$2 program=$3 liveness=$notes_claims f present="" changed="" fold
   shift 3
+  fold=$(notes_state) || return 1
   [ -f "$liveness" ] || liveness=/dev/null
   for f in "$holders"/*.json; do
     [ -f "$f" ] || continue
     present="$present $(role_key "$f")"
     if [ "$liveness" != /dev/null ] && [ "$f" -nt "$liveness" ]; then changed="$changed $(role_key "$f")"; fi
   done
-  event_query "$notes_log" "$notes_fold $program" --slurpfile claims "$liveness" --argjson now "$(date +%s)" \
+  jq -cn "$notes_fold_step $notes_fold $program" --slurpfile fold "$fold" --slurpfile claims "$liveness" --argjson now "$(date +%s)" \
     --argjson grace "$notes_grace" --arg me "$me" --argjson me_repository "$me_repository" \
     --arg present "$present" --arg changed "$changed" "$@"
 }
@@ -1602,8 +1644,9 @@ notes_timed_sweep() { # stops what an earlier refresh left running past its time
   done < "$notes_dir/timed" 2>/dev/null || true
 }
 
-# notes_refresh: brings the log up to date with the You Should Know store, then reads liveness for the open notes into
-# $notes_claims. A store that is missing or not in the shape expected changes nothing. The log is read before the store,
+# notes_refresh: brings the log up to date with the You Should Know store when the store has changed since the last pass
+# that went through, then reads liveness for the open notes into $notes_claims. A store that is missing or not in the
+# shape expected changes nothing. The log is read before the store,
 # so what a refresh records only ever moves the log toward a store newer than what it read of the log; with the guards
 # in notes_fold, two refreshes at once, or one delayed, change nothing twice.
 notes_refresh() {
@@ -1616,7 +1659,7 @@ notes_refresh() {
   # One line per text, its whitespace normalized: seen or known, the text, and for seen the session showing it and since
   # when.
   # shellcheck disable=SC2046 # one store file per line
-  if [ -n "$files" ] && store=$( (IFS=$'\n'; jq -r -s 'def norm: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+  if [ -n "$files" ] && [ "$sum" != "$(cat "$notes_dir/store.sum" 2>/dev/null)" ] && store=$( (IFS=$'\n'; jq -r -s 'def norm: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
       if all(.[]; (.seen | type) == "array" and (.known | type) == "array") then . else error("not a store") end
       | ([.[] | try (.sessions[]? | objects | select((.view | type) == "object" and (.view.line | type) == "string" and (.id | type) == "string")
           | {key: (.view.line | norm), value: {sid: .id, shown: (.view.shownAt | if type == "number" then (. / 1000 | floor | tostring) else "" end)}})
@@ -1633,7 +1676,10 @@ notes_refresh() {
 $store
 EOF
     printf '%s' "$snapshot" > "$notes_dir/.store.$$" || return 1
-    notes_store_events "$notes_dir/.state.$$" "$notes_dir/.store.$$"
+    # The store's checksum is kept only once all it says is in the log, so a pass that failed is run again.
+    if notes_store_events "$notes_dir/.state.$$" "$notes_dir/.store.$$"; then
+      printf '%s\n' "$sum" > "$notes_dir/.sum.$$" && mv -f "$notes_dir/.sum.$$" "$notes_dir/store.sum"
+    fi
     rm -f "$notes_dir/.store.$$"
   fi
   rm -f "$notes_dir/.state.$$"
@@ -1647,7 +1693,6 @@ EOF
 $rows
 EOF
   notes_claims_refresh
-  if [ -n "$sum" ]; then printf '%s\n' "$sum" > "$notes_dir/.sum.$$" && mv -f "$notes_dir/.sum.$$" "$notes_dir/store.sum"; fi
 }
 
 # notes_store_events <log state> <store snapshot>: appends what the store says that the log, as read before it, does
@@ -1781,7 +1826,7 @@ notes_wake() {
     [open_notes | . as $n | route($n) as $r | select($r.to == $me)
     | if $n.owner == $me then
         if $n.delivered[$me] then empty
-        elif ($now - ($n.last | fromdate)) >= (if $n.attempts < $most then $retry else 3600 end) then "\($n.id) retry"
+        elif ($now - (($n.last | fromdate?) // 0)) >= (if $n.attempts < $most then $retry else 3600 end) then "\($n.id) retry"
         elif $all then "\($n.id) sent" else empty end
       elif $n.owner == null then "\($n.id) claim"
       else "\($n.id) takeover \($n.owner)" end]
