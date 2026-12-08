@@ -434,6 +434,25 @@ wait "$locker" || true
 for _ in $(seq 1 150); do [ -s "$work/rel.rc" ] && break; sleep 0.1; done
 check "  and releases it once the lock is free" \
   eval '[ "$(cat "$work/rel.rc")" = 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/rel.json" ]'
+# A release still waiting for the lock when another release and a new adoption land never removes the new adoption.
+run_in lead env CLAUDE_PID="$pid_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/adopt.sh" rel
+check "fixture: the session is adopted again" eval '[ "$status" -eq 0 ]'
+rel_record="$CLAUDE_CONFIG_DIR/anderton/workers/rel.json"
+# shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
+(cd "$repo" && . "$scripts/session-lib.sh" && take_repository_lock "$(project_root "$repo")" && sleep 3) &
+locker=$!
+sleep 0.5
+rm -f "$work/rel.rc"
+send lead "(env CLAUDE_PID=$pid_lead CLAUDE_CODE_SESSION_ID=lead-1 $(printf '%q' "$scripts/retire.sh") rel > $(printf '%q' "$work/rel.out") 2>&1; echo \$? > $(printf '%q' "$work/rel.rc")) &"
+sleep 1
+jq -c '.adoptedAt = "2099-01-01T00:00:00Z" | .spawner = "a-later-adopter"' "$rel_record" > "$rel_record.tmp"
+mv "$rel_record.tmp" "$rel_record"
+cp "$rel_record" "$work/rel-newer.json"
+wait "$locker" || true
+for _ in $(seq 1 150); do [ -s "$work/rel.rc" ] && break; sleep 0.1; done
+check "a release queued behind the lock never removes an adoption made while it waited" \
+  eval '[ "$(cat "$work/rel.rc")" = 1 ] && grep -q "changed while this retirement waited" "$work/rel.out" && cmp -s "$rel_record" "$work/rel-newer.json"'
+rm -f "$rel_record"
 
 # A session never answers its own request, whatever identity its environment claims.
 ask lead-worker self '{"command":"touch self-approved"}'

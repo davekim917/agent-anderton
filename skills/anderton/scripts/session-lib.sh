@@ -746,6 +746,22 @@ claim_binding() {
   printf '%s %s\n' "$f" "${p:--}"
 }
 
+# True when Claude claim $1 still stands exactly as binding $2 (claim_binding's tokens) records it, read once: its id, pid
+# and start time, the registry entry for that pid with that same start time, and the same running process. A restart in
+# place changes the registry's start time; a rebind, the claim's; a take-over, its id and process.
+claim_stands() {
+  local c_pid now p
+  c_pid=$(jq -r '.pid // empty' "$1" 2>/dev/null)
+  [ -n "$c_pid" ] || return 1
+  now=$(jq -nr --slurpfile c "$1" --slurpfile r "$sessions/$c_pid.json" '
+    $c[0] as $c | $r[0] as $r
+    | if ($r.startedAt | type) == "number" and ($r.startedAt | floor) == (($c.startedAt // -1) | floor)
+      then [$c.claimId // "-", ($c.pid | tostring), ($c.startedAt | tostring)] | join(" ") else "" end' 2>/dev/null) || return 1
+  [ -n "$now" ] || return 1
+  p=$(proc_start "$c_pid" | tr ' ' '_')
+  [ -n "$p" ] && [ "$now $p" = "$2" ]
+}
+
 # The registry entries of the live Claude Code sessions named $1, one path a line.
 live_sessions_named() {
   local f
@@ -1283,15 +1299,18 @@ take_repository_lock() {
     fi
     exit 1
   fi
-  # A signal between making the directory and arming its cleanup would leave it behind for good, so one is held until
-  # the cleanup is armed.
+  # The cleanup is armed before the directory can exist, and removes it only once this process has made it. A signal to
+  # this shell only sets a flag, acted on once the directory is recorded; mkdir itself runs ignoring INT, TERM and HUP,
+  # so a signal to the whole group can't end it between making the directory and reporting that it did.
   anderton_lock_signal=""
+  repository_directory_lock=""
+  trap 'cleanup_anderton_locks' EXIT
   trap 'anderton_lock_signal=1' INT TERM HUP
-  until mkdir "$repository_lock" 2>/dev/null; do
+  until (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>/dev/null; do
     [ -z "$anderton_lock_signal" ] || exit 1
     # Not there, so mkdir failed for another reason: retry once and let it say why.
     if [ ! -e "$repository_lock" ]; then
-      mkdir "$repository_lock" && break
+      (trap '' INT TERM HUP; exec mkdir "$repository_lock") && break
       exit 1
     fi
     owner=$(cat "$repository_lock/pid" 2>/dev/null || true)
@@ -1308,7 +1327,6 @@ take_repository_lock() {
     sleep 0.2
   done
   repository_directory_lock=$repository_lock
-  trap 'cleanup_anderton_locks' EXIT
   trap 'exit 1' INT TERM HUP
   [ -z "$anderton_lock_signal" ] || exit 1
   echo $$ > "$repository_lock/pid"

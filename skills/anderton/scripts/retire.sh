@@ -36,6 +36,15 @@ if [ ! -f "$record" ]; then
   echo "No worker named '$name' was started by spawn.sh; nothing to retire." >&2
   exit 1
 fi
+# What this retirement checked: once it holds the repository lock it goes on only with this same record, never one a
+# later release and adoption wrote while it waited.
+checked=$(sha256_stdin < "$record")
+same_record() {
+  [ -f "$record" ] && [ "$(sha256_stdin < "$record")" = "$checked" ] || {
+    echo "Worker '$name' changed while this retirement waited for the repository lock; nothing was retired. Check it and rerun." >&2
+    exit 1
+  }
+}
 provider=$(jq -r '.provider // "claude"' "$record")
 mixed=""
 if [ "$(invoking_provider)" != claude ] || [ "$(jq -r '.spawnerProvider // "claude"' "$record")" != claude ]; then mixed=1; fi
@@ -43,6 +52,7 @@ if [ "$provider" = codex ] || [ "$provider" = agy ] || [ -n "$mixed" ] ||
   jq -e '.claudeLaunchId != null' "$record" >/dev/null 2>&1; then
   take_repository_lock "$(invoking_root)"
   lock_worker "$record"
+  same_record
 fi
 dir=$(jq -r .dir "$record")
 root=$(jq -r .root "$record")
@@ -71,10 +81,15 @@ if [ "$(jq -r '.adopted // false' "$record")" = true ]; then
       echo "Codex worker '$name' may have an undelivered direction. Check its status before retiring." >&2
       exit 1
     fi
+    # The prune may have rewritten the record, under the lock this holds.
+    checked=$(sha256_stdin < "$record")
   fi
   spawner=$(jq -r '.spawner // "its Anderton"' "$record")
   # Under the lock a worker's permission hook decides ownership by, so no answer lands after custody has moved.
-  [ -n "${repository_lock:-}" ] || take_repository_lock "$root"
+  if [ -z "${repository_lock:-}" ]; then
+    take_repository_lock "$root"
+    same_record
+  fi
   emit_worker_done "$record"
   rm -f "$record"
   echo "Released '$name': it keeps running and no longer reports to $spawner."

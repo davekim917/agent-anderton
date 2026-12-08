@@ -104,8 +104,7 @@ take() {
   # The answer stands only while the claim it was given under is live and unchanged: a restart, a rebind or a take-over
   # since then drops it.
   now_owner=$(request_owner "$reg")
-  if [ -z "$claim" ] || [ "$now_owner" != "$claim" ] || [ "$(record_provider "$claim")" != claude ] ||
-    [ "$(claim_state "$claim")" != live ] || [ "$(claim_binding "$claim")" != "$b1 $b2 $b3 $b4" ]; then
+  if [ -z "$claim" ] || [ "$now_owner" != "$claim" ] || [ "$(record_provider "$claim")" != claude ]; then
     release_repository_lock
     trap 'rm -f "$request" "$request.tmp"' EXIT
     receipt "$nonce" notyours
@@ -114,6 +113,14 @@ take() {
   if [ "$(date +%s)" -ge "$end" ]; then
     receipt "$nonce" expired
     exit 0
+  fi
+  # Last, in one read just before the decision goes out: the claim, its registry entry and its process are still those
+  # the answer was given under.
+  if ! claim_stands "$claim" "$b1 $b2 $b3 $b4"; then
+    release_repository_lock
+    trap 'rm -f "$request" "$request.tmp"' EXIT
+    receipt "$nonce" notyours
+    return 0
   fi
   if [ "$answer" = allow ]; then
     echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
