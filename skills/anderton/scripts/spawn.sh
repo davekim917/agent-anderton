@@ -131,15 +131,6 @@ if [ "$provider" = codex ]; then
     exit 2
   fi
   base_home=$(cd "${codex_home:-${CODEX_HOME:-$HOME/.codex}}" && pwd -P)
-  codex_home=$(codex_start_home "$base_home")
-  if codex_accounts >/dev/null && ! codex_daemon_up "$codex_home"; then
-    echo "Could not start the Codex daemon of $codex_home, the account new Codex sessions start on." >&2
-    exit 2
-  fi
-  if [ ! -S "$(codex_socket "$codex_home")" ]; then
-    echo "Start the local Codex daemon before launching a Codex worker." >&2
-    exit 2
-  fi
 fi
 if [ -z "$(printf '%s' "$brief" | tr -d '[:space:]')" ]; then
   echo "spawn.sh: the brief is empty." >&2
@@ -322,6 +313,13 @@ provider_name="Claude Code"
 id="" tab="" pane="" socket="" server=""
 if [ "$provider" = codex ]; then
   provider_name=Codex
+  # The account helper checks the hooks a session would run, which come from the directory it opens in: the worker's
+  # own worktree, so it is chosen only once that exists.
+  codex_home=$(cd "$dir" && codex_start_home "$base_home") || failed "Could not enter $dir to choose the worker's Codex account."
+  if codex_accounts >/dev/null && ! codex_daemon_up "$codex_home"; then
+    failed "Could not start the Codex daemon of $codex_home, the account new Codex sessions start on."
+  fi
+  [ -S "$(codex_socket "$codex_home")" ] || failed "Start the local Codex daemon before launching a Codex worker."
   codex_worker="$(dirname "$0")/codex-worker.py"
   # The worker's thread is the one created in its worktree since now; older ones there belong to an earlier worker.
   launched_at=$(date +%s)

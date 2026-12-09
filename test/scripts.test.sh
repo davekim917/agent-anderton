@@ -3332,6 +3332,7 @@ if [ "$1" = --locate-thread ]; then
   exit 0
 fi
 echo "$CODEX_HOME $*" >>"$FAKE_LOG.accounts"
+[ "$1" != --start-home ] || pwd -P >"$FAKE_LOG.start-dir"
 case $1 in
   --is-limited) exit "${FAKE_ACCOUNTS_LIMITED:-0}" ;;
   --start-home) echo "${FAKE_ACCOUNTS_START:-$FAKE_ACCOUNTS_HOME}"; exit 0 ;;
@@ -3347,8 +3348,9 @@ out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID
   "$cxs/spawn.sh" --provider codex --effort low cx-moved 2>&1)
 status=$?
 set -e
-check "spawn.sh starts a Codex worker on the home the account helper names" eval \
+check "spawn.sh starts a Codex worker on the home the account helper names, asked from the worker's worktree" eval \
   '[ "$status" -eq 0 ] && [ "$(cat "$FAKE_LOG.accounts")" = "$cxhome --start-home --same-store --" ] &&
+   [ "$(cat "$FAKE_LOG.start-dir")" = "$work/wt-cx-moved" ] &&
    [ "$(jq -r .codexHome "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json")" = "$cxnext" ] &&
    grep -qxF "unix://$cxnext/app-server-control/app-server-control.sock" "$FAKE_LOG.window"'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json" "$work/bin/codex"
