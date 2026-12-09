@@ -3332,6 +3332,7 @@ if [ "$1" = --locate-thread ]; then
   exit 0
 fi
 echo "$CODEX_HOME $*" >>"$FAKE_LOG.accounts"
+[ "$1" != --start-home ] || pwd -P >"$FAKE_LOG.start-dir"
 case $1 in
   --is-limited) exit "${FAKE_ACCOUNTS_LIMITED:-0}" ;;
   --start-home) echo "${FAKE_ACCOUNTS_START:-$FAKE_ACCOUNTS_HOME}"; exit 0 ;;
@@ -3347,12 +3348,52 @@ out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID
   "$cxs/spawn.sh" --provider codex --effort low cx-moved 2>&1)
 status=$?
 set -e
-check "spawn.sh starts a Codex worker on the home the account helper names" eval \
+check "spawn.sh starts a Codex worker on the home the account helper names, asked from the worker's worktree" eval \
   '[ "$status" -eq 0 ] && [ "$(cat "$FAKE_LOG.accounts")" = "$cxhome --start-home --same-store --" ] &&
+   [ "$(cat "$FAKE_LOG.start-dir")" = "$work/wt-cx-moved" ] &&
    [ "$(jq -r .codexHome "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json")" = "$cxnext" ] &&
    grep -qxF "unix://$cxnext/app-server-control/app-server-control.sock" "$FAKE_LOG.window"'
-rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json" "$work/bin/codex"
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json"
 [ ! -d "$work/wt-cx-moved" ] || git -C "$rho" worktree remove --force "$work/wt-cx-moved"
+
+# A relative helper path names the helper beside the caller, never one in the worker's new worktree.
+mkdir -p "$rho/tools"
+cp "$work/accounts" "$rho/tools/accounts"
+rel_accounts=tools/accounts
+rm -f "$FAKE_LOG.accounts" "$FAKE_LOG.start-dir"
+set +e
+out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID="$p_rl" CODEX_HOME="$cxhome" TMUX=/tmp/fake-tmux,1,0 \
+  FAKE_TMUX_WINDOW=@43 ANDERTON_CODEX_ACCOUNTS="$rel_accounts" FAKE_ACCOUNTS_HOME="$cxnext" \
+  "$cxs/spawn.sh" --provider codex --effort low cx-relative 2>&1)
+status=$?
+set -e
+check "spawn.sh reaches a relative account helper path from the caller's directory, asking it from the worktree" eval \
+  '[ "$status" -eq 0 ] && [ "$(cat "$FAKE_LOG.start-dir")" = "$work/wt-cx-relative" ] &&
+   [ "$(jq -r .codexHome "$CLAUDE_CONFIG_DIR/anderton/workers/cx-relative.json")" = "$cxnext" ]'
+rm -rf "$CLAUDE_CONFIG_DIR/anderton/workers/cx-relative.json" "$rho/tools"
+[ ! -d "$work/wt-cx-relative" ] || git -C "$rho" worktree remove --force "$work/wt-cx-relative"
+
+# A worker whose daemon does not start, in a worktree a checkout hook left a file in, keeps its worktree and a record
+# retire.sh can find, though it never launched.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$work/bin/codex"
+mkdir -p "$work/checkout-hooks"
+printf '#!/usr/bin/env bash\ntouch left-by-hook\n' >"$work/checkout-hooks/post-checkout"
+chmod +x "$work/checkout-hooks/post-checkout"
+git -C "$rho" config core.hooksPath "$work/checkout-hooks"
+cxnodaemon=$(cd "$(mktemp -d /tmp/anderton-cx.XXXXXX)" && pwd -P)
+set +e
+out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID="$p_rl" CODEX_HOME="$cxhome" TMUX=/tmp/fake-tmux,1,0 \
+  FAKE_TMUX_WINDOW=@44 ANDERTON_CODEX_ACCOUNTS="$work/accounts" FAKE_ACCOUNTS_HOME="$cxnodaemon" \
+  "$cxs/spawn.sh" --provider codex --effort low cx-nodaemon 2>&1)
+status=$?
+set -e
+git -C "$rho" config --unset core.hooksPath
+check "spawn.sh keeps the worktree and records it when the worker's daemon does not start before launch" eval \
+  '[ "$status" -eq 1 ] && contains "Could not start the Codex daemon of $cxnodaemon" && [ -f "$work/wt-cx-nodaemon/left-by-hook" ] &&
+   [ "$(jq -r ".dir + \" \" + (.codexLaunchedAt | tostring)" "$CLAUDE_CONFIG_DIR/anderton/workers/cx-nodaemon.json")" = "$work/wt-cx-nodaemon null" ]'
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-nodaemon.json" "$work/bin/codex"
+rm -rf "$cxnodaemon"
+[ ! -d "$work/wt-cx-nodaemon" ] || git -C "$rho" worktree remove --force "$work/wt-cx-nodaemon"
 
 # A Codex worker whose latest turn failed at its account's usage limit moves to the account the helper names, across
 # sweeps so no sweep waits: the first stops its pane's client, a later one waits until the old daemon has let go of the

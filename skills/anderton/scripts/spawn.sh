@@ -131,15 +131,6 @@ if [ "$provider" = codex ]; then
     exit 2
   fi
   base_home=$(cd "${codex_home:-${CODEX_HOME:-$HOME/.codex}}" && pwd -P)
-  codex_home=$(codex_start_home "$base_home")
-  if codex_accounts >/dev/null && ! codex_daemon_up "$codex_home"; then
-    echo "Could not start the Codex daemon of $codex_home, the account new Codex sessions start on." >&2
-    exit 2
-  fi
-  if [ ! -S "$(codex_socket "$codex_home")" ]; then
-    echo "Start the local Codex daemon before launching a Codex worker." >&2
-    exit 2
-  fi
 fi
 if [ -z "$(printf '%s' "$brief" | tr -d '[:space:]')" ]; then
   echo "spawn.sh: the brief is empty." >&2
@@ -287,7 +278,8 @@ write_launch_record() {
           + (if $spawner_claim != "" then {spawnerClaimId: $spawner_claim} else {} end) else {} end
       + if $provider == "claude" then {claudeLaunchId: $claude_launch} else {} end
       + if $provider == "claude" and $spawner_provider != "claude" then {reportTransport: "transcript"} else {} end
-      + if $provider == "codex" then {provider: $provider, codexHome: $codex, codexLaunchedAt: ($launched | tonumber), codexLaunchToken: $token} else {} end
+      + if $provider == "codex" then {provider: $provider, codexHome: $codex, codexLaunchToken: $token}
+          + if $launched != "" then {codexLaunchedAt: ($launched | tonumber)} else {} end else {} end
       + if $provider == "agy" then {provider: $provider} + if $agy_instance != "" then {agyInstance: ($previous[0].agyInstance // $agy_instance)} else {} end
           + if $agy_launch_start != "" then {agyLaunchPid: ($agy_launch_pid | tonumber), agyLaunchStart: $agy_launch_start} else {} end
         else {} end' > "$updated" || return 1
@@ -322,6 +314,18 @@ provider_name="Claude Code"
 id="" tab="" pane="" socket="" server=""
 if [ "$provider" = codex ]; then
   provider_name=Codex
+  # The account helper checks the hooks a session would run, which come from the directory it opens in: the worker's
+  # own worktree, so it is chosen only once that exists.
+  # The helper is found from here: a relative path or PATH entry would otherwise resolve inside the worktree, whose
+  # checkout could supply it.
+  helper=/nonexistent/codex-accounts
+  if found=$(codex_accounts); then helper=$(cd "$(dirname "$found")" && pwd -P)/$(basename "$found"); fi
+  codex_home=$(cd "$dir" && ANDERTON_CODEX_ACCOUNTS=$helper codex_start_home "$base_home") ||
+    failed "Could not enter $dir to choose the worker's Codex account."
+  if codex_accounts >/dev/null && ! codex_daemon_up "$codex_home"; then
+    failed "Could not start the Codex daemon of $codex_home, the account new Codex sessions start on."
+  fi
+  [ -S "$(codex_socket "$codex_home")" ] || failed "Start the local Codex daemon before launching a Codex worker."
   codex_worker="$(dirname "$0")/codex-worker.py"
   # The worker's thread is the one created in its worktree since now; older ones there belong to an earlier worker.
   launched_at=$(date +%s)
