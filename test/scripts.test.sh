@@ -2544,6 +2544,28 @@ git -C "$work/other-repo" init -q
 probe_run "$work/other-repo"
 check "a turn ending in another repository still runs the role's probe, in the role's repository" eval \
   '[ "$status" -eq 2 ] && contains "ran in $(cd "$probed" && pwd -P)"'
+# A holder resumed in a new process has its claim rebound once at its turn's end, not again from the claims naming its
+# session elsewhere: a rebind that fails waits on the claim lock, and a second attempt would wait as long again.
+rebinder="$work/rebinder"
+rebound="$work/rebound"
+mkdir -p "$rebinder" "$rebound"
+git -C "$rebound" init -q
+cp "$scripts/watch.sh" "$scripts/session-lib.sh" "$rebinder/"
+cat >"$rebinder/claim.sh" <<FAKE
+#!/usr/bin/env bash
+echo "\$*" >>"$work/rebind.calls"
+exit 1
+FAKE
+chmod +x "$rebinder/claim.sh"
+spawn; p_rb=$pid; session "$p_rb" rb-1 "$rebound" rebounder
+spawn dead
+jq -n --arg root "$(project_root "$rebound")" --argjson pid "$pid" \
+  '{root: $root, scope: null, provider: "claude", sessionId: "rb-1", claimId: "rb-claim", pid: $pid, startedAt: 1}' \
+  >"$(holder_path "$(project_root "$rebound")")"
+watch_in rb-1 "$rebound" | "$rebinder/watch.sh" >/dev/null 2>&1 || true
+check "a holder resumed in its own repository has its claim rebound once, not again from elsewhere" \
+  [ "$(wc -l <"$work/rebind.calls" | tr -d ' ')" -eq 1 ]
+rm -f "$(holder_path "$(project_root "$rebound")")"
 
 echo same > "$work/probe.mode"
 probe_run

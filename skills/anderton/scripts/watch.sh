@@ -378,7 +378,8 @@ EOF
   local_claims=$(project_holders "$cwd_root")
   other_claims=""
   if ! find_role "$local_claims"; then
-    other_claims=$(session_claims)
+    # Not the local claims again: a rebind that failed on one would wait on its lock a second time.
+    other_claims=$(session_claims | grep -vxF -e "${local_claims:-/nonexistent}" || true)
     find_role "$other_claims" this-process || true
   fi
   if [ -n "$record" ]; then

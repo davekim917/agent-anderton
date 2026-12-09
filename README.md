@@ -783,8 +783,9 @@ update reaches a live role without a restart.
 
 A role can also name a **probe** (`claim.sh --probe '<command>' [--probe-every <seconds>]`, default 60;
 `--no-probe` removes it): a plain script that checks sources outside Claude Code and prints new items, or
-nothing. The watch runs it on its interval, in the holder's directory, and wakes the holder with what it
-prints (cut at 6,000 bytes), so a role whose sources are quiet costs no tokens. The probe belongs to the
+nothing. The watch runs it on its interval, in the directory the holder's turn ended in, or in the role's repository
+root when that turn ended outside the repository, and wakes the holder with what it prints (cut at 6,000 bytes), so a
+role whose sources are quiet costs no tokens. The probe belongs to the
 role, so a rebind or take-over keeps it. It reads bookmarks from `$ANDERTON_PROBE_STATE` and writes the
 ones it would advance to into `$ANDERTON_PROBE_STAGE`; the watch moves them over only once the holder has
 been woken with that output, or when the probe printed nothing. A run that exits non-zero or outlasts
