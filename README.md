@@ -774,6 +774,9 @@ A Claude holder's watch also reads its own sub-agents' transcripts, beside the h
 still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes the holder once per turn, to let it
 finish its current change and send the rest to a `spawn.sh` worker. A transcript nothing has written to for an
 hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code marks finished.
+The watch finds the role from the session, not from the directory the turn ended in: a turn that ends with the shell in
+another repository, or in one nested inside the role's, still starts the role's watch, which lists blocks, runs the probe
+and takes its locks in the role's own repository.
 One watch runs per role. A second `Stop` from the same install leaves at once, but one from another
 install path, after a plugin update and `/reload-plugins`, replaces the running watch and its probe, so an
 update reaches a live role without a restart.
@@ -791,6 +794,12 @@ stderr line, at most once an hour, so a probe that fails and recovers by turns c
 output and stage are both dropped, since they would come back unchanged every run. Output identical to the last
 delivery that moves no bookmark wakes no one, a stage must hold only plain files, and a run of a probe that was
 replaced or removed meanwhile is dropped. State lives in `~/.claude/anderton/<key>.probe/`.
+
+A Codex or agy holder's watch runs beside it rather than under it, so one killed outright (its lock left naming a process
+that is gone) would leave the role unwatched with nothing its holder does to notice. Every watch in the repository looks
+once a minute for such a lock and, for a holder still live, starts that watch again; the restarted watch
+wakes its holder once with `probe not running:`, saying since when nothing was checked. A watch that ended normally
+leaves no lock, so it is not restarted. A Claude holder's watch is started again only by its next `Stop`.
 
 Claude Code ends the watch at the timeout `hooks.json` gives it (14 days), and only the holder's next turn
 starts it again. So a watch that has had nothing to tell for 13 days wakes the holder once with "renewing";

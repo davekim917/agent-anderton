@@ -1990,6 +1990,22 @@ check "and that the user answers a prompt in the Anderton's tab, read with promp
 check "and carries none of the session's text" eval '! contains "Ship it today?" && ! contains "Before the question."'
 check "it leaves the blocked session's registry entry as it was" [ "$snapshot" = "$(cat "$CLAUDE_CONFIG_DIR/sessions/$p_wa.json")" ]
 check "it removes its watch file when it exits" [ ! -e "$watcher_file" ]
+# The role is the session's wherever its shell was left when the turn ended: in another repository, or in a repository
+# nested inside the role's, its watch still lists the role's own repository.
+elsewhere="$work/elsewhere"
+mkdir -p "$elsewhere" "$watched/nested"
+git -C "$elsewhere" init -q
+git -C "$watched/nested" init -q
+for foreign in "$elsewhere" "$watched/nested"; do
+  : >"${holder_file%.json}.$p_wh.reported"
+  set +e
+  out=$(watch_in wh-1 "$foreign" | "$scripts/watch.sh" 2>&1)
+  status=$?
+  set -e
+  check "a turn ending in $(basename "$foreign"), another repository, still has its watch tell a block in the role's" eval \
+    '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched  (waiting: permission prompt"'
+done
+rm -rf "$watched/nested"
 
 # A session no Anderton started is a tab the user opened and reads: it reports to no Anderton, and only the repository's
 # Anderton hears when it blocks on a permission prompt, which prompt.sh lets that Anderton answer.
@@ -2428,6 +2444,7 @@ case \$(cat "$work/probe.mode") in
   hang) echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"; sleep 30 & echo \$! > "$work/probe.child"; wait ;;
   print-hang) echo "item \$((b + 1)) before the hang"; echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"; sleep 30 ;;
   dir) echo "item dir"; mkdir "\$ANDERTON_PROBE_STAGE/slack" ;;
+  where) echo "ran in \$(pwd -P)" ;;
 esac
 FAKE
 chmod +x "$work/probe.sh"
@@ -2462,10 +2479,11 @@ probe_claim --probe "$work/probe.sh" --probe-every 60
 probe_due() { rm -f "$probe_dir/last"; }
 probe_runs() { if [ -e "$work/probe.runs" ]; then wc -l < "$work/probe.runs" | tr -d ' '; else echo 0; fi; }
 probe_dones() { if [ -e "$work/probe.dones" ]; then wc -l < "$work/probe.dones" | tr -d ' '; else echo 0; fi; }
-probe_run() { # probe_run: with the probe due, runs the holder's watch to its end (30 seconds at most); sets $out and $status
+probe_run() { # probe_run [cwd]: with the probe due, runs the holder's watch to its end (30 seconds at most), for a turn that
+  # ended in cwd (the role's repository by default); sets $out and $status
   local w
   probe_due
-  watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
+  watch_in ph-1 "${1:-$probed}" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
   w=$!
   sleepers="$sleepers $w"
   for _ in $(seq 1 300); do
@@ -2520,6 +2538,12 @@ check "a probe that prints something wakes the holder with it" eval '[ "$status"
 check "and its bookmark advances once the holder has been told" [ "$(cat "$bookmark")" = 1 ]
 probe_run
 check "so the next wake carries only what is new" eval '[ "$status" -eq 2 ] && contains "item 2" && ! contains "item 1"'
+echo where >"$work/probe.mode"
+mkdir -p "$work/other-repo"
+git -C "$work/other-repo" init -q
+probe_run "$work/other-repo"
+check "a turn ending in another repository still runs the role's probe, in the role's repository" eval \
+  '[ "$status" -eq 2 ] && contains "ran in $(cd "$probed" && pwd -P)"'
 
 echo same > "$work/probe.mode"
 probe_run
@@ -2993,6 +3017,76 @@ set -e
 check "the watch reports a blocked session without running a due Codex sweep first" eval \
   '[ "$status" -eq 2 ] && contains "=== held-worker" && [ ! -e "$work/codex-sweep.ran" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/sched-codex.json"
+
+# A Codex or agy holder's watch runs beside it; one killed outright leaves its lock behind, and nothing its holder does
+# notices. Another watch in the repository starts it again, only for a holder still live, and the restarted watch tells
+# its holder what went unchecked.
+cat >"$scheduler/waiting.sh" <<'FAKE'
+#!/usr/bin/env bash
+FAKE
+cat >"$scheduler/codex-worker.py" <<FAKE
+#!/usr/bin/env bash
+case \$1 in
+  claim-state) cat "$work/cx-state" ;;
+  start-watch) printf '%s\t%s\n' "\$3" "\${ANDERTON_WATCH_REVIVED:-}" >>"$work/cx-started" ;;
+  notice) cat "\$3/message" >>"$work/cx-notices" ;;
+esac
+FAKE
+chmod +x "$scheduler/waiting.sh" "$scheduler/codex-worker.py"
+cx_root=$(project_root "$probed")
+cx_record=$(holder_path "$cx_root" cx-role)
+cx_lock="${cx_record%.json}.watch"
+mkdir -p "$work/cxhome" "${cx_record%.json}.probe"
+jq -n --arg root "$cx_root" --arg home "$(cd "$work/cxhome" && pwd -P)" \
+  '{root: $root, scope: "cx-role", provider: "codex", sessionId: "cx-thread", codexHome: $home, dir: $root, name: "cx"}' >"$cx_record"
+echo 1577836800 >"${cx_record%.json}.probe/last"
+date +%s >"$probe_dir/last"
+revive_run() { # runs the probe role's holder's watch briefly; it looks at the repository's other watches as it starts
+  local w
+  rm -f "$work/cx-started"
+  watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" >/dev/null 2>&1 &
+  w=$!
+  sleepers="$sleepers $w"
+  for _ in $(seq 1 30); do
+    [ ! -s "$work/cx-started" ] || break
+    sleep 0.1
+  done
+  kill "$w" 2>/dev/null || true
+  wait "$w" 2>/dev/null || true
+}
+echo live >"$work/cx-state"
+spawn dead
+printf '%s cx-thread 0\n' "$pid" >"$cx_lock"
+revive_run
+check "a live Codex holder's watch killed outright is started again by another watch in the repository" eval \
+  '[ "$(cut -f1 "$work/cx-started")" = "$cx_record" ] && grep -qF "had been killed, so nothing was checked or delivered since its probe last ran at 2020-01-01T00:00:00Z" "$work/cx-started"'
+mkdir -p "$work/live-watch"
+cp "$(command -v sleep)" "$work/live-watch/watch.sh"
+"$work/live-watch/watch.sh" 3600 &
+live_watch=$!
+sleepers="$sleepers $live_watch"
+printf '%s cx-thread 0 %s\n' "$live_watch" "$(proc_start "$live_watch")" >"$cx_lock"
+revive_run
+check "but not while its watch still runs" [ ! -e "$work/cx-started" ]
+spawn dead
+printf '%s cx-thread 0\n' "$pid" >"$cx_lock"
+echo gone >"$work/cx-state"
+revive_run
+check "nor for a holder that is gone" [ ! -e "$work/cx-started" ]
+rm -f "$cx_lock" "$work/cx-notices"
+echo live >"$work/cx-state"
+ANDERTON_WATCH_REVIVED="the reason" ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" --codex "$cx_record" >/dev/null 2>&1 &
+cx_watch=$!
+sleepers="$sleepers $cx_watch"
+for _ in $(seq 1 50); do
+  [ ! -s "$work/cx-notices" ] || break
+  sleep 0.1
+done
+kill "$cx_watch" 2>/dev/null || true
+wait "$cx_watch" 2>/dev/null || true
+check "the restarted watch tells its holder the probe was not running, and why" \
+  grep -qF "Anderton watch: probe not running: the reason." "$work/cx-notices"
+rm -rf "$cx_record" "$cx_lock" "${cx_record%.json}.probe" "$scheduler/codex-worker.py"
 
 # retire.sh keeps what git worktree remove would delete, whatever git's display settings say, and a worktree git
 # cannot compare with its base.
