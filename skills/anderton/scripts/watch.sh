@@ -377,9 +377,7 @@ EOF
   }
   local_claims=$(project_holders "$cwd_root")
   other_claims=""
-  if find_role "$local_claims"; then
-    :
-  else
+  if ! find_role "$local_claims"; then
     other_claims=$(session_claims)
     find_role "$other_claims" this-process || true
   fi
@@ -415,10 +413,6 @@ agy_hand_over() {
   [ -e "$pending/received-$id" ]
 }
 
-# Set by the watch that started this one again after it was killed (revive_watches): told to the holder once.
-revived=${ANDERTON_WATCH_REVIVED:-}
-if [ "${ANDERTON_WATCH_REVIVED_FOR:-}" != "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" ]; then revived=""; fi
-unset ANDERTON_WATCH_REVIVED ANDERTON_WATCH_REVIVED_FOR
 key=$(basename "$record" .json)
 mailbox_root=$(jq -r '.root // empty' "$record" 2>/dev/null)
 mailbox_root=${mailbox_root:-$(project_root "$cwd")}
@@ -660,51 +654,6 @@ probe_last() {
   printf '%s\n' "$last"
 }
 
-# A Codex or agy holder's watch runs beside it, started by claim.sh (an agy's again at its turn's end). One killed outright
-# leaves its lock behind, and nothing its holder does notices. Every watch in the repository looks once a minute and starts
-# it again for a holder still live, which then tells its holder what went unchecked.
-last_revive=0
-revive_watches() {
-  local r lock aside last when why sid provider
-  [ "$(( $(date +%s) - last_revive ))" -ge 60 ] || return 0
-  last_revive=$(date +%s)
-  while IFS= read -r r; do
-    [ -n "$r" ] && [ "$r" != "$record" ] && [ -f "$r" ] || continue
-    provider=$(record_provider "$r")
-    case $provider in codex | agy) ;; *) continue ;; esac
-    lock="${r%.json}.watch"
-    watch_lock_stale "$lock" || continue
-    [ "$(claim_state "$r")" = live ] || continue
-    # One watch revives it: only one rename can move the stale lock aside, and it is judged again there, since a watch
-    # may have taken it since. A live watch whose lock went this way takes it back on its next pass.
-    aside="$lock.reviving.$$"
-    mv "$lock" "$aside" 2>/dev/null || continue
-    if ! watch_lock_stale "$aside"; then rm -f "$aside"; continue; fi
-    rm -f "$aside"
-    last=$(probe_last "${r%.json}.probe")
-    when=""
-    if [ "$last" -gt 0 ]; then
-      when=$(date -u -r "$last" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$last" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
-    fi
-    why="this role's watch had been killed, so nothing was checked or delivered${when:+ since its probe last started at $when}; another watch in the repository started it again"
-    sid=$(jq -r '.sessionId // empty' "$r" 2>/dev/null)
-    # Only the claim's own identity reaches it: this watch's session, process, pane and runtime are another role's.
-    (
-      unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_HOME ANDERTON_AGY_SESSION ANDERTON_AGY_PID ANDERTON_AGY_DIR \
-        ANDERTON_AGY_WATCH_CLAIM ANDERTON_AGY_WATCH_CLAIM_ID ANDERTON_AGY_WATCH_HOLDER HERDR_PANE_ID HERDR_SOCKET_PATH HERDR_ENV \
-        HERDR_WORKSPACE_ID HERDR_TAB_ID TMUX
-      export ANDERTON_WATCH_REVIVED="$why" ANDERTON_WATCH_REVIVED_FOR="$sid"
-      if [ "$provider" = codex ]; then
-        "$scripts/codex-worker.py" start-watch "$scripts/watch.sh" "$r"
-      else
-        start_agy_watch "$r"
-      fi
-    ) </dev/null >/dev/null 2>&1 || true
-  done <<EOF
-$(project_holders "$(project_root "$cwd")")
-EOF
-}
-
 message() {
   local from where
   if [ -n "$peer" ]; then
@@ -732,9 +681,6 @@ message() {
   fi
   if [ -n "$probe_alert" ]; then
     echo "Anderton watch: $probe_alert. What it watches is not being checked; nothing new is not a quiet day."
-  fi
-  if [ -n "$revived" ]; then
-    echo "Anderton watch: probe not running: $revived. Check what it watches for what you missed."
   fi
 }
 
@@ -981,13 +927,12 @@ EOF
       probe_run=""
     fi
   done
-  if [ -n "$new$peer$probe_news$probe_alert$revived" ]; then
+  if [ -n "$new$peer$probe_news$probe_alert" ]; then
     if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
       # Staged once, then committed under the repository lock for the claim this watch serves once it has the notice;
       # the block and probe bookmarks advance only then, and until then it stays staged for the next pass.
       if stage_delivery; then
         rm -f "$blocked_backlog"
-        revived=""
         deliver_pending
       fi
     else
@@ -1006,7 +951,6 @@ EOF
     echo "Anderton watch: renewing before Claude Code's time limit on this watch. Nothing is new; end your turn and it starts again." >&2
     exit 2
   fi
-  revive_watches
   sleep "$tick"
 done
 exit 0

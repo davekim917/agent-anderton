@@ -795,13 +795,6 @@ output and stage are both dropped, since they would come back unchanged every ru
 delivery that moves no bookmark wakes no one, a stage must hold only plain files, and a run of a probe that was
 replaced or removed meanwhile is dropped. State lives in `~/.claude/anderton/<key>.probe/`.
 
-A Codex or agy holder's watch runs beside it rather than under it, so one killed outright (its lock left naming a process
-that is gone) would leave the role unwatched with nothing its holder does to notice. Every watch in the repository looks
-once a minute for such a lock and, for a holder still live, starts that watch again; the restarted watch
-wakes its holder once with `probe not running:`, naming when its probe last started, if it has one. A watch that ended
-normally leaves no lock, so it is not restarted. An agy holder's own turn end also starts its watch again; a Claude
-holder's watch is started again only by its next `Stop`.
-
 Claude Code ends the watch at the timeout `hooks.json` gives it (14 days), and only the holder's next turn
 starts it again. So a watch that has had nothing to tell for 13 days wakes the holder once with "renewing";
 ending that turn starts a new watch. Without it, a quiet role would stop being watched without a word.
