@@ -3020,73 +3020,72 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/sched-codex.json"
 
 # A Codex or agy holder's watch runs beside it; one killed outright leaves its lock behind, and nothing its holder does
 # notices. Another watch in the repository starts it again, only for a holder still live, and the restarted watch tells
-# its holder what went unchecked.
+# its holder once what went unchecked.
 cat >"$scheduler/waiting.sh" <<'FAKE'
 #!/usr/bin/env bash
 FAKE
+# claim-state answers from $work/cx-state.<claim>, live by default, and logs the claim it was asked about. start-watch
+# starts the watch as codex-worker.py does, detached, and logs its reason. notice delivers to $work/cx-notices.<claim>.
 cat >"$scheduler/codex-worker.py" <<FAKE
 #!/usr/bin/env bash
+c=\$(basename "\$2" .json)
 case \$1 in
-  claim-state) cat "$work/cx-state" ;;
-  start-watch) printf '%s\t%s\n' "\$3" "\${ANDERTON_WATCH_REVIVED:-}" >>"$work/cx-started" ;;
-  notice) cat "\$3/message" >>"$work/cx-notices" ;;
+  claim-state) echo "\$c" >>"$work/cx-asked"; cat "$work/cx-state.\$c" 2>/dev/null || echo live ;;
+  start-watch)
+    c=\$(basename "\$3" .json)
+    printf '%s\t%s\n' "\$c" "\${ANDERTON_WATCH_REVIVED:-}" >>"$work/cx-started"
+    ("\$2" --codex "\$3" </dev/null >/dev/null 2>&1 &)
+    ;;
+  notice) cat "\$3/message" >>"$work/cx-notices.\$c" ;;
 esac
 FAKE
 chmod +x "$scheduler/waiting.sh" "$scheduler/codex-worker.py"
 cx_root=$(project_root "$probed")
-cx_record=$(holder_path "$cx_root" cx-role)
-cx_lock="${cx_record%.json}.watch"
-mkdir -p "$work/cxhome" "${cx_record%.json}.probe"
-jq -n --arg root "$cx_root" --arg home "$(cd "$work/cxhome" && pwd -P)" \
-  '{root: $root, scope: "cx-role", provider: "codex", sessionId: "cx-thread", codexHome: $home, dir: $root, name: "cx"}' >"$cx_record"
-echo 1577836800 >"${cx_record%.json}.probe/last"
-date +%s >"$probe_dir/last"
-revive_run() { # runs the probe role's holder's watch briefly; it looks at the repository's other watches as it starts
-  local w
-  rm -f "$work/cx-started"
-  watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" >/dev/null 2>&1 &
-  w=$!
-  sleepers="$sleepers $w"
-  for _ in $(seq 1 30); do
-    [ ! -s "$work/cx-started" ] || break
-    sleep 0.1
-  done
-  kill "$w" 2>/dev/null || true
-  wait "$w" 2>/dev/null || true
+mkdir -p "$work/cxhome" "$work/live-watch"
+cx_claim() { # cx_claim <scope>: a Codex claim on the probe's repository; prints its record
+  local r
+  r=$(holder_path "$cx_root" "$1")
+  jq -n --arg root "$cx_root" --arg home "$(cd "$work/cxhome" && pwd -P)" --arg scope "$1" \
+    '{root: $root, scope: $scope, provider: "codex", sessionId: "thread-\($scope)", codexHome: $home, dir: $root, name: $scope}' >"$r"
+  printf '%s\n' "$r"
 }
-echo live >"$work/cx-state"
+cx_killed=$(cx_claim cx-killed)
+cx_running=$(cx_claim cx-running)
+cx_gone=$(cx_claim cx-gone)
+echo gone >"$work/cx-state.$(basename "$cx_gone" .json)"
+mkdir -p "${cx_killed%.json}.probe"
+echo 1577836800 >"${cx_killed%.json}.probe/last"
 spawn dead
-printf '%s cx-thread 0\n' "$pid" >"$cx_lock"
-revive_run
-check "a live Codex holder's watch killed outright is started again by another watch in the repository" eval \
-  '[ "$(cut -f1 "$work/cx-started")" = "$cx_record" ] && grep -qF "had been killed, so nothing was checked or delivered since its probe last ran at 2020-01-01T00:00:00Z" "$work/cx-started"'
-mkdir -p "$work/live-watch"
+printf '%s thread-cx-killed 0\n' "$pid" >"${cx_killed%.json}.watch"
+printf '%s thread-cx-gone 0\n' "$pid" >"${cx_gone%.json}.watch"
 cp "$(command -v sleep)" "$work/live-watch/watch.sh"
 "$work/live-watch/watch.sh" 3600 &
 live_watch=$!
 sleepers="$sleepers $live_watch"
-printf '%s cx-thread 0 %s\n' "$live_watch" "$(proc_start "$live_watch")" >"$cx_lock"
-revive_run
-check "but not while its watch still runs" [ ! -e "$work/cx-started" ]
-spawn dead
-printf '%s cx-thread 0\n' "$pid" >"$cx_lock"
-echo gone >"$work/cx-state"
-revive_run
-check "nor for a holder that is gone" [ ! -e "$work/cx-started" ]
-rm -f "$cx_lock" "$work/cx-notices"
-echo live >"$work/cx-state"
-ANDERTON_WATCH_REVIVED="the reason" ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" --codex "$cx_record" >/dev/null 2>&1 &
-cx_watch=$!
-sleepers="$sleepers $cx_watch"
-for _ in $(seq 1 50); do
-  [ ! -s "$work/cx-notices" ] || break
+printf '%s thread-cx-running 0 %s\n' "$live_watch" "$(proc_start "$live_watch")" >"${cx_running%.json}.watch"
+date +%s >"$probe_dir/last"
+watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" >/dev/null 2>&1 &
+reviver=$!
+sleepers="$sleepers $reviver"
+killed_notices="$work/cx-notices.$(basename "$cx_killed" .json)"
+for _ in $(seq 1 100); do
+  [ ! -s "$killed_notices" ] || break
   sleep 0.1
 done
-kill "$cx_watch" 2>/dev/null || true
-wait "$cx_watch" 2>/dev/null || true
-check "the restarted watch tells its holder the probe was not running, and why" \
-  grep -qF "Anderton watch: probe not running: the reason." "$work/cx-notices"
-rm -rf "$cx_record" "$cx_lock" "${cx_record%.json}.probe" "$scheduler/codex-worker.py"
+sleep 3
+kill "$reviver" 2>/dev/null || true
+wait "$reviver" 2>/dev/null || true
+revived_watch=$(cut -d' ' -f1 "${cx_killed%.json}.watch" 2>/dev/null || true)
+check "a live Codex holder's watch killed outright is started again by another watch in the repository, once" \
+  eval '[ "$(cut -f1 "$work/cx-started")" = "$(basename "$cx_killed" .json)" ] && ps -ww -o command= -p "$revived_watch" | grep -q "watch.sh --codex"'
+check "and the restarted watch tells its holder once that its probe was not running, since when, and why" eval \
+  '[ "$(grep -c "Anderton watch: probe not running: this role" "$killed_notices")" -eq 1 ] &&
+   grep -qF "had been killed, so nothing was checked or delivered since its probe last started at 2020-01-01T00:00:00Z" "$killed_notices"'
+check "but not one whose watch still runs, nor one whose holder is gone" eval \
+  '! grep -q -e cx-running -e cx-gone "$work/cx-started" && grep -qx "$(basename "$cx_gone" .json)" "$work/cx-asked"'
+kill "$revived_watch" 2>/dev/null || true
+for r in "$cx_killed" "$cx_running" "$cx_gone"; do rm -rf "$r" "${r%.json}.watch" "${r%.json}.probe"; done
+rm -f "$scheduler/codex-worker.py"
 
 # retire.sh keeps what git worktree remove would delete, whatever git's display settings say, and a worktree git
 # cannot compare with its base.

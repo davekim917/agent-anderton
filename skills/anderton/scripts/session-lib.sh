@@ -1226,9 +1226,9 @@ start_agy_watch() {
 # True while the watch agy claim $1's .watch file names still runs.
 # True when the role's watch lock names a process that is no longer that watch. A watch that ends removes its lock, so one
 # left behind means the watch was killed outright, and nothing the holder runs will notice it gone.
-watch_lock_stale() {
+watch_lock_stale() { # watch_lock_stale <lock file>
   local wpid wstart
-  { read -r wpid _ _ wstart < "${1%.json}.watch"; } 2>/dev/null || return 1
+  { read -r wpid _ _ wstart < "$1"; } 2>/dev/null || return 1
   case $wpid in '' | *[!0-9]*) return 1 ;; esac
   if [ -n "${wstart:-}" ] && ! process_start_matches "$wpid" "$wstart"; then return 0; fi
   case $(ps -ww -o command= -p "$wpid" 2>/dev/null) in *watch.sh*) return 1 ;; esac

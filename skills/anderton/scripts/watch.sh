@@ -333,12 +333,14 @@ else
     } 2>/dev/null | sort -u
   }
   record="" pid="" reg=""
-  find_role() { # find_role <claims>: true once one of them is held by the process running this session now
+  find_role() { # find_role <claims> [this-process]: true once one is held by the process running this session now, and
+    # with this-process only by the process this hook runs under, since two processes can run one session
     local r p
     while IFS= read -r r; do
       [ -n "$r" ] || continue
       p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
       [ -n "$p" ] || continue
+      if [ -n "${2:-}" ] && [ -n "$hook_pid" ] && [ "$p" != "$hook_pid" ]; then continue; fi
       if [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] && is_holder "$sessions/$p.json" "$r"; then
         record=$r pid=$p reg="$sessions/$p.json"
         return 0
@@ -374,10 +376,17 @@ EOF
     return 1
   }
   local_claims=$(project_holders "$cwd_root")
-  if find_role "$local_claims" || find_role "$(session_claims)"; then
+  other_claims=""
+  if find_role "$local_claims"; then
+    :
+  else
+    other_claims=$(session_claims)
+    find_role "$other_claims" this-process || true
+  fi
+  if [ -n "$record" ]; then
     if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ]; then rebind "$record" || true; fi
   else
-    rebind_role "$local_claims" || rebind_role "$(session_claims)" || true
+    rebind_role "$local_claims" || rebind_role "$other_claims" || true
   fi
   # From here on the role's own repository: its blocks are listed, its probe runs and its locks are taken there.
   if [ -n "$record" ]; then
@@ -408,7 +417,8 @@ agy_hand_over() {
 
 # Set by the watch that started this one again after it was killed (revive_watches): told to the holder once.
 revived=${ANDERTON_WATCH_REVIVED:-}
-unset ANDERTON_WATCH_REVIVED
+if [ "${ANDERTON_WATCH_REVIVED_FOR:-}" != "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" ]; then revived=""; fi
+unset ANDERTON_WATCH_REVIVED ANDERTON_WATCH_REVIVED_FOR
 key=$(basename "$record" .json)
 mailbox_root=$(jq -r '.root // empty' "$record" 2>/dev/null)
 mailbox_root=${mailbox_root:-$(project_root "$cwd")}
@@ -655,25 +665,41 @@ probe_last() {
 # it again for a holder still live, which then tells its holder what went unchecked.
 last_revive=0
 revive_watches() {
-  local r last when why
+  local r lock aside last when why sid provider
   [ "$(( $(date +%s) - last_revive ))" -ge 60 ] || return 0
   last_revive=$(date +%s)
   while IFS= read -r r; do
     [ -n "$r" ] && [ "$r" != "$record" ] && [ -f "$r" ] || continue
-    case $(record_provider "$r") in codex | agy) ;; *) continue ;; esac
-    watch_lock_stale "$r" || continue
+    provider=$(record_provider "$r")
+    case $provider in codex | agy) ;; *) continue ;; esac
+    lock="${r%.json}.watch"
+    watch_lock_stale "$lock" || continue
     [ "$(claim_state "$r")" = live ] || continue
+    # One watch revives it: only one rename can move the stale lock aside, and it is judged again there, since a watch
+    # may have taken it since. A live watch whose lock went this way takes it back on its next pass.
+    aside="$lock.reviving.$$"
+    mv "$lock" "$aside" 2>/dev/null || continue
+    if ! watch_lock_stale "$aside"; then rm -f "$aside"; continue; fi
+    rm -f "$aside"
     last=$(probe_last "${r%.json}.probe")
     when=""
     if [ "$last" -gt 0 ]; then
       when=$(date -u -r "$last" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$last" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
     fi
-    why="this role's watch had been killed, so nothing was checked or delivered${when:+ since its probe last ran at $when}; another watch in the repository started it again"
-    if [ "$(record_provider "$r")" = codex ]; then
-      ANDERTON_WATCH_REVIVED=$why "$scripts/codex-worker.py" start-watch "$scripts/watch.sh" "$r" >/dev/null 2>&1 || true
-    else
-      ANDERTON_WATCH_REVIVED=$why start_agy_watch "$r" >/dev/null 2>&1 || true
-    fi
+    why="this role's watch had been killed, so nothing was checked or delivered${when:+ since its probe last started at $when}; another watch in the repository started it again"
+    sid=$(jq -r '.sessionId // empty' "$r" 2>/dev/null)
+    # Only the claim's own identity reaches it: this watch's session, process, pane and runtime are another role's.
+    (
+      unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_HOME ANDERTON_AGY_SESSION ANDERTON_AGY_PID ANDERTON_AGY_DIR \
+        ANDERTON_AGY_WATCH_CLAIM ANDERTON_AGY_WATCH_CLAIM_ID ANDERTON_AGY_WATCH_HOLDER HERDR_PANE_ID HERDR_SOCKET_PATH HERDR_ENV \
+        HERDR_WORKSPACE_ID HERDR_TAB_ID TMUX
+      export ANDERTON_WATCH_REVIVED="$why" ANDERTON_WATCH_REVIVED_FOR="$sid"
+      if [ "$provider" = codex ]; then
+        "$scripts/codex-worker.py" start-watch "$scripts/watch.sh" "$r"
+      else
+        start_agy_watch "$r"
+      fi
+    ) </dev/null >/dev/null 2>&1 || true
   done <<EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
@@ -889,7 +915,6 @@ while still_holds_role; do
   fi
   # Only the lock's owner watches: a watch that lost it leaves, and one whose lock vanished takes it back.
   if [ "$(watch_owner)" != "$$" ] && ! take_watch; then exit 0; fi
-  revive_watches
   emit_statuses
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
     now=$(cd "$cwd" 2>/dev/null &&
@@ -981,6 +1006,7 @@ EOF
     echo "Anderton watch: renewing before Claude Code's time limit on this watch. Nothing is new; end your turn and it starts again." >&2
     exit 2
   fi
+  revive_watches
   sleep "$tick"
 done
 exit 0
