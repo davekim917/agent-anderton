@@ -1958,6 +1958,33 @@ jq -nc --arg d "$watched" '{name: "other", dir: $d, spawner: "holder"}' > "$CLAU
 holder_file=$(jq -rn --arg d "$CLAUDE_CONFIG_DIR/anderton" --arg k "$(project_key "$(project_root "$watched")")" '"\($d)/\($k).json"')
 watcher_file="${holder_file%.json}.watch"
 watch_in() { printf '{"session_id":"%s","cwd":"%s","hook_event_name":"Stop"}' "$1" "$2"; }
+stop_start() { # stop_start <output file> <session id> <cwd> [env...]: one Stop hook in the background; sets $stop_pid
+  local o=$1 s=$2 d=$3
+  shift 3
+  watch_in "$s" "$d" | env "$@" "$scripts/watch.sh" >"$o" 2>&1 &
+  stop_pid=$!
+  sleepers="$sleepers $stop_pid"
+}
+stop_once() { # stop_once <session id> <cwd> [env...]: one Stop hook, given 30 seconds to end; sets $out and $status
+  stop_start "$work/stop.out" "$@"
+  stop_wait "$stop_pid"
+  out=$(cat "$work/stop.out")
+}
+stop_wait() { # stop_wait <pid>: gives that Stop hook 30 seconds to end; sets $status
+  local w=$1
+  for _ in $(seq 1 300); do
+    kill -0 "$w" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$w" 2>/dev/null; then
+    kill "$w" 2>/dev/null || true
+    wait "$w" 2>/dev/null || true
+    status=running
+  else
+    set +e; wait "$w"; status=$?; set -e
+  fi
+  out=$(cat "$work/stop.out")
+}
 watch_run() { # watch_run <session id>: sets $out and $status
   set +e
   out=$(watch_in "$1" "$watched" | "$scripts/watch.sh" 2>&1)
@@ -1990,6 +2017,90 @@ check "and that the user answers a prompt in the Anderton's tab, read with promp
 check "and carries none of the session's text" eval '! contains "Ship it today?" && ! contains "Before the question."'
 check "it leaves the blocked session's registry entry as it was" [ "$snapshot" = "$(cat "$CLAUDE_CONFIG_DIR/sessions/$p_wa.json")" ]
 check "it removes its watch file when it exits" [ ! -e "$watcher_file" ]
+# A role is found from the repository a turn ended in. A holder whose turn ends in another repository, or in one nested
+# inside its own, has no watch there, and is told so once rather than left unwatched in silence.
+elsewhere="$work/elsewhere"
+mkdir -p "$elsewhere" "$watched/nested"
+git -C "$elsewhere" init -q
+git -C "$watched/nested" init -q
+# shellcheck disable=SC2034 # read by the checks' eval
+outside="Anderton watch not running: this turn ended outside $(project_root "$watched"); it resumes when a turn ends there, or run /anderton there."
+stop_once wh-1 "$elsewhere"
+check "a holder whose turn ends in another repository is told its watch is not running, and where it resumes" eval \
+  '[ "$status" = 2 ] && [ "$out" = "$outside" ]'
+stop_once wh-1 "$watched/nested"
+check "once: a second such turn end, in a repository nested inside the role's, wakes no one" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+stop_once wa-1 "$elsewhere"
+check "a session holding no role is told nothing, wherever its turn ends" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+marks="$CLAUDE_CONFIG_DIR/anderton/.watch-not-running"
+rm -rf "$marks".*
+stop_once wa-1 "$elsewhere" CLAUDE_PID="$p_wh"
+check "nor is another session's turn end paired with the holder's process" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+stale="$marks.$p_wh.another-boot.1.$(basename "$holder_file" .json)"
+mkdir "$stale"
+stop_once wh-1 "$watched/nested"
+check "and the nested repository is told too, past a mark an earlier process with the same pid left, which goes" eval \
+  '[ "$status" = 2 ] && [ "$out" = "$outside" ] && [ ! -e "$stale" ]'
+rm -rf "$marks".*
+chmod a-w "$CLAUDE_CONFIG_DIR/anderton"
+stop_once wh-1 "$elsewhere"
+# shellcheck disable=SC2034 # read by the checks' eval
+s1=$status o1=$out
+stop_once wh-1 "$elsewhere"
+chmod u+w "$CLAUDE_CONFIG_DIR/anderton"
+check "where no mark can be written, the holder is never woken" eval \
+  '[ "$s1" = 0 ] && [ "$o1" = "$outside" ] && [ "$status" = 0 ] && [ "$out" = "$outside" ]'
+# One process holding two roles in two repositories is woken once, told of each, and returning to one tells it of that
+# one again.
+second="$work/second"
+mkdir -p "$second"
+git -C "$second" init -q
+second_file=$(holder_path "$(project_root "$second")")
+jq --arg root "$(project_root "$second")" \
+  '{root: $root, scope: null, provider: "claude", sessionId: .sessionId, claimId: "second-claim", pid: .pid, startedAt: .startedAt}' \
+  "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$second_file"
+# shellcheck disable=SC2034 # read by the checks' eval
+outside_second="Anderton watch not running: this turn ended outside $(project_root "$second"); it resumes when a turn ends there, or run /anderton there."
+rm -rf "$marks".*
+stop_start "$work/stop.1.out" wh-1 "$elsewhere"
+overlap_1=$stop_pid
+stop_start "$work/stop.2.out" wh-1 "$elsewhere"
+stop_wait "$stop_pid"
+# shellcheck disable=SC2034 # read by the checks' eval
+s2=$status
+stop_wait "$overlap_1"
+s1=$status
+if [ "$s1" = 2 ]; then out=$(cat "$work/stop.1.out"); else out=$(cat "$work/stop.2.out"); fi
+check "of two overlapping turn ends by a holder of two roles, one wakes it, told of both" eval \
+  '{ [ "$s1$s2" = 20 ] || [ "$s1$s2" = 02 ]; } && contains "$outside" && contains "$outside_second"'
+watch_in wh-1 "$second" | "$scripts/watch.sh" >/dev/null 2>&1 &
+second_watch=$!
+sleepers="$sleepers $second_watch"
+for _ in $(seq 1 100); do
+  second_marked=""
+  for m in "$marks.$p_wh."*".$(basename "$second_file" .json)"; do [ ! -e "$m" ] || second_marked=1; done
+  [ -n "$second_marked" ] || break
+  sleep 0.1
+done
+kill "$second_watch" 2>/dev/null || true
+wait "$second_watch" 2>/dev/null || true
+stop_once wh-1 "$elsewhere"
+check "and after a turn ends in one, leaving it again tells of that one alone" eval '[ "$status" = 2 ] && [ "$out" = "$outside_second" ]'
+rm -f "$second_file" "${second_file%.json}.watch"
+rm -rf "$marks".*
+rm -rf "$second"
+rm -rf "$watched/nested"
+# A claim naming a pid that now runs another session matches nothing: ownership is judged by start time, as everywhere.
+spawn; p_reuse=$pid; session "$p_reuse" reuse-1 "$elsewhere" reuser "$(date +%s)000"
+reused="$work/reused"
+mkdir -p "$reused"
+git -C "$reused" init -q
+jq -n --arg root "$(project_root "$reused")" --argjson pid "$p_reuse" \
+  '{root: $root, scope: null, provider: "claude", sessionId: "gone-1", claimId: "reused-claim", pid: $pid, startedAt: 1577836800000}' \
+  >"$(holder_path "$(project_root "$reused")")"
+stop_once reuse-1 "$elsewhere" CLAUDE_PID="$p_reuse"
+check "a reused pid is not taken for a holder: nothing is said" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+rm -f "$(holder_path "$(project_root "$reused")")" "$CLAUDE_CONFIG_DIR/sessions/$p_reuse.json"
 
 # A session no Anderton started is a tab the user opened and reads: it reports to no Anderton, and only the repository's
 # Anderton hears when it blocks on a permission prompt, which prompt.sh lets that Anderton answer.
