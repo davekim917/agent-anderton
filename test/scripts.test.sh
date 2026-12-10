@@ -1958,6 +1958,25 @@ jq -nc --arg d "$watched" '{name: "other", dir: $d, spawner: "holder"}' > "$CLAU
 holder_file=$(jq -rn --arg d "$CLAUDE_CONFIG_DIR/anderton" --arg k "$(project_key "$(project_root "$watched")")" '"\($d)/\($k).json"')
 watcher_file="${holder_file%.json}.watch"
 watch_in() { printf '{"session_id":"%s","cwd":"%s","hook_event_name":"Stop"}' "$1" "$2"; }
+stop_once() { # stop_once <session id> <cwd> [env...]: one Stop hook, given 30 seconds to end; sets $out and $status
+  local w s=$1 d=$2
+  shift 2
+  watch_in "$s" "$d" | env "$@" "${stop_watch:-$scripts/watch.sh}" >"$work/stop.out" 2>&1 &
+  w=$!
+  sleepers="$sleepers $w"
+  for _ in $(seq 1 300); do
+    kill -0 "$w" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$w" 2>/dev/null; then
+    kill "$w" 2>/dev/null || true
+    wait "$w" 2>/dev/null || true
+    status=running
+  else
+    set +e; wait "$w"; status=$?; set -e
+  fi
+  out=$(cat "$work/stop.out")
+}
 watch_run() { # watch_run <session id>: sets $out and $status
   set +e
   out=$(watch_in "$1" "$watched" | "$scripts/watch.sh" 2>&1)
@@ -1998,10 +2017,7 @@ git -C "$elsewhere" init -q
 git -C "$watched/nested" init -q
 for foreign in "$elsewhere" "$watched/nested"; do
   : >"${holder_file%.json}.$p_wh.reported"
-  set +e
-  out=$(watch_in wh-1 "$foreign" | "$scripts/watch.sh" 2>&1)
-  status=$?
-  set -e
+  stop_once wh-1 "$foreign"
   check "a turn ending in $(basename "$foreign"), another repository, still has its watch tell a block in the role's" eval \
     '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched  (waiting: permission prompt"'
 done
@@ -2010,10 +2026,7 @@ rm -rf "$watched/nested"
 wh_reg="$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
 jq -c --arg d "$elsewhere" '.cwd = $d' "$wh_reg" >"$work/reg.tmp" && mv "$work/reg.tmp" "$wh_reg"
 : >"${holder_file%.json}.$p_wh.reported"
-set +e
-out=$(watch_in wh-1 "$elsewhere" | "$scripts/watch.sh" 2>&1)
-status=$?
-set -e
+stop_once wh-1 "$elsewhere"
 check "a holder whose session the registry places in another repository still hears of a block in the role's" eval \
   '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched  (waiting: permission prompt"'
 jq -c --arg d "$watched" '.cwd = $d' "$wh_reg" >"$work/reg.tmp" && mv "$work/reg.tmp" "$wh_reg"
@@ -2285,10 +2298,7 @@ jq -c '.sessionId = "wh-3"' "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$work/reg
 mv "$work/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
 now_ms=$((now_ms + 1000))
 registry "$p_wa" waiting "permission prompt"
-set +e
-out=$(watch_in wh-3 "$elsewhere" | "$scripts/watch.sh" 2>&1)
-status=$?
-set -e
+stop_once wh-3 "$elsewhere"
 check "after /clear, a turn ending in another repository still has its watch tell a block in the role's" eval \
   '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched" && [ "$(jq -r .sessionId "$holder_file")" = wh-3 ]'
 jq -c '.sessionId = "wh-2"' "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$work/reg.tmp"
@@ -2435,10 +2445,7 @@ wait "$watcher_pid" 2>/dev/null || true
 for k in $watch_kids; do
   for _ in $(seq 1 100); do kill -0 "$k" 2>/dev/null || break; sleep 0.1; done
 done
-set +e
-out=$(watch_in wh-2 "$elsewhere" | "$scripts/watch.sh" 2>&1)
-status=$?
-set -e
+stop_once wh-2 "$elsewhere"
 check "a legacy holder whose turn ends in another repository is told its watch is not running, not left in silence" eval \
   '[ "$status" -eq 2 ] && contains "Anderton watch not running: this session'"'"'s claim is in $CLAUDE_CONFIG_DIR/anderton.json" && contains "to restart it."'
 rm -rf "$CLAUDE_CONFIG_DIR/anderton" "$CLAUDE_CONFIG_DIR/anderton.json"
@@ -2576,25 +2583,6 @@ check "a turn ending in another repository still runs the role's probe, in the r
   '[ "$status" -eq 2 ] && contains "ran in $(cd "$probed" && pwd -P)"'
 # A holder resumed in a new process has its claim rebound once at its turn's end, not again from the claims naming its
 # session elsewhere: a rebind that fails waits on the claim lock, and a second attempt would wait as long again.
-stop_once() { # stop_once <session id> <cwd> [env...]: one Stop hook, given 30 seconds to end; sets $out and $status
-  local w s=$1 d=$2
-  shift 2
-  watch_in "$s" "$d" | env "$@" "${stop_watch:-$scripts/watch.sh}" >"$work/stop.out" 2>&1 &
-  w=$!
-  sleepers="$sleepers $w"
-  for _ in $(seq 1 300); do
-    kill -0 "$w" 2>/dev/null || break
-    sleep 0.1
-  done
-  if kill -0 "$w" 2>/dev/null; then
-    kill "$w" 2>/dev/null || true
-    wait "$w" 2>/dev/null || true
-    status=running
-  else
-    set +e; wait "$w"; status=$?; set -e
-  fi
-  out=$(cat "$work/stop.out")
-}
 rebinder="$work/rebinder"
 rebound="$work/rebound"
 mkdir -p "$rebinder" "$rebound"
