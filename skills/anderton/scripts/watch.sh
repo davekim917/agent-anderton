@@ -348,6 +348,32 @@ EOF
     (cd "$cwd" && CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$p" "$(dirname "$0")/claim.sh" "${args[@]}") >/dev/null 2>&1 &&
       is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
+  # A role is found only from the repository the turn ended in, so a holder whose turn ends in another repository, or in
+  # one nested inside its own, has no watch until a turn ends back there. It is told so, once per process and reason,
+  # rather than left unwatched in silence. The claim must be live and this session's, by the same test that grants
+  # ownership, so a reused pid or another session matches nothing. Nothing here writes a claim.
+  outside_role() {
+    local r p root mark text
+    for r in "$holders"/*.json "$legacy_holder"; do
+      [ -f "$r" ] || continue
+      p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+      case $p in '' | *[!0-9]*) continue ;; esac
+      if [ -n "$hook_pid" ]; then
+        [ "$p" = "$hook_pid" ] || continue
+      else
+        [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || continue
+      fi
+      is_holder "$sessions/$p.json" "$r" || continue
+      root=$(jq -r '.root // empty' "$r" 2>/dev/null)
+      if [ -z "$root" ]; then root=$(project_root "$(jq -r '.cwd // empty' "$sessions/$p.json" 2>/dev/null)"); fi
+      text="Anderton watch not running: this turn ended outside $root; it resumes when a turn ends there, or run /anderton there."
+      mark="$holders/.watch-not-running.$p"
+      [ "$(cat "$mark" 2>/dev/null)" != "$text" ] || exit 0
+      printf '%s\n' "$text" > "$mark" 2>/dev/null || true
+      echo "$text" >&2
+      exit 2
+    done
+  }
   if [ -n "$record" ]; then
     if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ]; then rebind "$record" || true; fi
   else
@@ -360,9 +386,12 @@ EOF
   fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then
+    outside_role
     watch_claude_worker
     exit $?
   fi
+  # This process's watch runs, so a later turn ending outside its repository is told again.
+  rm -f "$holders/.watch-not-running.$pid" 2>/dev/null
 fi
 still_holds_role() {
   case $runtime in
