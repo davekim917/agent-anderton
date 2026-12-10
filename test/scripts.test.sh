@@ -1998,6 +1998,11 @@ stop_check() { # stop_check <session id> <cwd> [env...]: watch.sh --stop-check, 
   watch_in "$s" "$d" | env "$@" "$scripts/watch.sh" --stop-check >"$work/stop.out" 2>&1 &
   w=$!
   sleepers="$sleepers $w"
+  stop_wait "$w"
+  out=$(cat "$work/stop.out")
+}
+stop_wait() { # stop_wait <pid>: gives that background job 30 seconds to end; sets $status
+  local w=$1
   for _ in $(seq 1 300); do
     kill -0 "$w" 2>/dev/null || break
     sleep 0.1
@@ -2009,7 +2014,6 @@ stop_check() { # stop_check <session id> <cwd> [env...]: watch.sh --stop-check, 
   else
     set +e; wait "$w"; status=$?; set -e
   fi
-  out=$(cat "$work/stop.out")
 }
 elsewhere="$work/elsewhere"
 mkdir -p "$elsewhere" "$watched/nested"
@@ -2017,7 +2021,7 @@ git -C "$elsewhere" init -q
 git -C "$watched/nested" init -q
 # shellcheck disable=SC2034 # read by the checks' eval
 outside=$(jq -nc --arg m "Anderton watch not running: this turn ended outside $(project_root "$watched"); it resumes when a turn ends there, or run /anderton there." '{systemMessage: $m}')
-stop_check wh-1 "$elsewhere"
+stop_check wh-1 "$elsewhere" CLAUDE_PID="$p_wh"
 check "a holder whose turn ends in another repository is shown that its watch is not running, and where it resumes" eval \
   '[ "$status" = 0 ] && [ "$out" = "$outside" ]'
 stop_check wh-1 "$watched/nested" CLAUDE_PID="$p_wh"
@@ -2040,6 +2044,60 @@ jq -n --arg root "$(project_root "$reused")" --argjson pid "$p_reuse" \
 stop_check reuse-1 "$elsewhere" CLAUDE_PID="$p_reuse"
 check "a reused pid is not taken for a holder: nothing is shown" eval '[ "$status" = 0 ] && [ -z "$out" ]'
 rm -f "$(holder_path "$(project_root "$reused")")" "$CLAUDE_CONFIG_DIR/sessions/$p_reuse.json"
+# Every session waits on the check at every turn end, so one that no claim names reads no claim and runs no ps, however
+# many claims there are or whatever state they are in.
+mkdir -p "$work/spy"
+for tool in jq ps; do
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" %s "$*" >> %q\nexec %q "$@"\n' "$tool" "$work/spy.log" "$(command -v "$tool")" >"$work/spy/$tool"
+  chmod +x "$work/spy/$tool"
+done
+for i in $(seq 1 40); do
+  jq -n --arg i "$i" '{root: "/nowhere/\($i)", scope: null, provider: "claude", sessionId: "unrelated-\($i)", pid: 4000000}' \
+    >"$CLAUDE_CONFIG_DIR/anderton/unrelated-$i.json"
+done
+echo '{}' >"$CLAUDE_CONFIG_DIR/anderton/unrelated-unreadable.json"
+chmod 000 "$CLAUDE_CONFIG_DIR/anderton/unrelated-unreadable.json"
+: >"$work/spy.log"
+stop_check wa-1 "$elsewhere" CLAUDE_PID="$p_wa" PATH="$work/spy:$PATH"
+check "a session no claim names reads no claim and runs no ps" eval \
+  '[ "$status" = 0 ] && [ -z "$out" ] && ! grep -q "^ps " "$work/spy.log" && ! grep -qF "$CLAUDE_CONFIG_DIR/anderton" "$work/spy.log"'
+rm -f "$CLAUDE_CONFIG_DIR/anderton"/unrelated-*.json
+# A stale claim elsewhere carrying the holder's session id is no watch: claim.sh --rebind takes back only the role of the
+# repository the session is registered in.
+stale_repo="$work/stale"
+mkdir -p "$stale_repo"
+git -C "$stale_repo" init -q
+spawn dead
+jq -n --arg root "$(project_root "$stale_repo")" --argjson pid "$pid" \
+  '{root: $root, scope: null, provider: "claude", sessionId: "wh-1", claimId: "stale-claim", pid: $pid, startedAt: 1577836800000}' \
+  >"$(holder_path "$(project_root "$stale_repo")")"
+stop_check wh-1 "$stale_repo" CLAUDE_PID="$p_wh"
+check "a holder whose turn ends where only a stale claim of its session lies is shown its watch is not running" eval \
+  '[ "$status" = 0 ] && [ "$out" = "$outside" ]'
+rm -f "$(holder_path "$(project_root "$stale_repo")")"
+# Without CLAUDE_PID, the holder is the process the check runs under: two processes can run one session id.
+forked="$work/forked"
+mkdir -p "$forked"
+git -C "$forked" init -q
+(
+  for _ in $(seq 1 300); do [ -e "$work/fork.go" ] && break; sleep 0.1; done
+  watch_in fork-1 "$elsewhere" | "$scripts/watch.sh" --stop-check >"$work/fork.out" 2>&1
+) &
+p_fork=$!
+sleepers="$sleepers $p_fork"
+session "$p_fork" fork-1 "$forked" forker "$(date +%s)000"
+spawn; session "$pid" fork-1 "$forked" forker "$(date +%s)000"
+jq --arg root "$(project_root "$forked")" \
+  '{root: $root, scope: null, provider: "claude", sessionId: .sessionId, claimId: "fork-claim", pid: .pid, startedAt: .startedAt}' \
+  "$CLAUDE_CONFIG_DIR/sessions/$p_fork.json" >"$(holder_path "$(project_root "$forked")")"
+stop_check fork-1 "$elsewhere"
+check "without CLAUDE_PID, another process running the holder's session id is shown nothing" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+touch "$work/fork.go"
+stop_wait "$p_fork"
+# shellcheck disable=SC2034 # read by the checks' eval
+outside_forked=$(jq -nc --arg m "Anderton watch not running: this turn ended outside $(project_root "$forked"); it resumes when a turn ends there, or run /anderton there." '{systemMessage: $m}')
+check "and the holder's own turn end is shown it" eval '[ "$status" = 0 ] && [ "$(cat "$work/fork.out")" = "$outside_forked" ]'
+rm -f "$(holder_path "$(project_root "$forked")")" "$CLAUDE_CONFIG_DIR/sessions/$p_fork.json" "$CLAUDE_CONFIG_DIR/sessions/$pid.json"
 
 # A session no Anderton started is a tab the user opened and reads: it reports to no Anderton, and only the repository's
 # Anderton hears when it blocks on a permission prompt, which prompt.sh lets that Anderton answer.

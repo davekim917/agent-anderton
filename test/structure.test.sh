@@ -79,7 +79,7 @@ jq -e '.hooks.Stop[0].hooks[0] | .type == "command" and .asyncRewake == true and
 [ "$(jq '.hooks.Stop[0].hooks[0].timeout' "$hooks")" -ge 86400 ] || fail "the Stop hook's timeout must outlast an idle day"
 # Claude Code shows a synchronous hook's systemMessage to the user, and an async one's to no one.
 jq -e '.hooks.Stop | length == 1 and (.[0].hooks | length == 2) and (.[0].hooks[1] | .type == "command"
-  and (.asyncRewake | not) and (.async | not) and .timeout <= 10
+  and (.asyncRewake | not) and (.async | not) and (.timeout | type) == "number" and .timeout <= 10
   and (.command | endswith("/skills/anderton/scripts/watch.sh\" --stop-check")))' "$hooks" >/dev/null ||
   fail "the Stop hook's second handler must run watch.sh --stop-check, synchronously and briefly"
 
