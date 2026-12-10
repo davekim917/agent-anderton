@@ -32,6 +32,11 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/watch.sh\"",
             "asyncRewake": true,
             "timeout": 1209600
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/watch.sh\" --stop-check",
+            "timeout": 10
           }
         ]
       }

@@ -45,7 +45,7 @@ grep -qx '  allow_implicit_invocation: false' "$root/skills/anderton/agents/open
 hooks="$root/hooks/hooks.json"
 [ "$(jq -c '.hooks | keys' "$hooks")" = '["PermissionRequest","PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
   fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse, PostToolUse and PermissionRequest"
-[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 7 ] || fail "hooks.json must have seven handlers"
+[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 8 ] || fail "hooks.json must have eight handlers"
 jq -e '.hooks.PermissionRequest | length == 1 and (.[0].hooks | length == 1) and (.[0].hooks[0] | .type == "command"
   and (.asyncRewake | not) and (.async | not) and .timeout == 600
   and (.command | endswith("/skills/anderton/scripts/permission-relay.sh\"")))' "$hooks" >/dev/null ||
@@ -77,6 +77,11 @@ jq -e '.hooks.Stop[0].hooks[0] | .type == "command" and .asyncRewake == true and
   fail "the Stop hook must run watch.sh in the background with asyncRewake"
 # Claude Code enforces timeout on asyncRewake, and its default of 600 seconds would end an idle holder's watch.
 [ "$(jq '.hooks.Stop[0].hooks[0].timeout' "$hooks")" -ge 86400 ] || fail "the Stop hook's timeout must outlast an idle day"
+# Claude Code shows a synchronous hook's systemMessage to the user, and an async one's to no one.
+jq -e '.hooks.Stop | length == 1 and (.[0].hooks | length == 2) and (.[0].hooks[1] | .type == "command"
+  and (.asyncRewake | not) and (.async | not) and (.timeout | type) == "number" and .timeout <= 10
+  and (.command | endswith("/skills/anderton/scripts/watch.sh\" --stop-check")))' "$hooks" >/dev/null ||
+  fail "the Stop hook's second handler must run watch.sh --stop-check, synchronously and briefly"
 
 awk 'NR == 1 { if ($0 != "---") exit; next }
   $0 == "---" { closed = 1; exit }

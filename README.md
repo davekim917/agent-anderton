@@ -774,6 +774,11 @@ A Claude holder's watch also reads its own sub-agents' transcripts, beside the h
 still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes the holder once per turn, to let it
 finish its current change and send the rest to a `spawn.sh` worker. A transcript nothing has written to for an
 hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code marks finished.
+The watch finds the role from the repository the turn ended in. A holder whose turn ends with the shell in another
+repository, or in one nested inside its own, has no watch until a turn ends back there, and a second, synchronous Stop
+hook (`watch.sh --stop-check`) shows the user `Anderton watch not running: this turn ended outside <root>; it resumes
+when a turn ends there, or run /anderton there.` on each such turn end. It does not wake or continue Claude and writes
+nothing.
 One watch runs per role. A second `Stop` from the same install leaves at once, but one from another
 install path, after a plugin update and `/reload-plugins`, replaces the running watch and its probe, so an
 update reaches a live role without a restart.
