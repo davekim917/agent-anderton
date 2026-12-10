@@ -775,8 +775,9 @@ still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes
 finish its current change and send the rest to a `spawn.sh` worker. A transcript nothing has written to for an
 hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code marks finished.
 The role is found from the repository the turn ended in. A holder whose turn ends with the shell in another repository,
-or in one nested inside its own, gets no watch for that turn: the hook wakes it once per process with `Anderton watch not
-running: this turn ended outside <root>; it resumes when a turn ends there, or run /anderton there.` It writes no claim.
+or in one nested inside its own, gets no watch for that turn: the hook wakes it once per process and role with `Anderton watch not
+running: this turn ended outside <root>; it resumes when a turn ends there, or run /anderton there.` It writes no claim. Where it cannot record that it told the holder, it prints the message
+without waking it.
 One watch runs per role. A second `Stop` from the same install leaves at once, but one from another
 install path, after a plugin update and `/reload-plugins`, replaces the running watch and its probe, so an
 update reaches a live role without a restart.

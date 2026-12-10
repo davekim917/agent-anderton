@@ -2024,9 +2024,59 @@ stop_once wh-1 "$watched/nested"
 check "once: a second such turn end, in a repository nested inside the role's, wakes no one" eval '[ "$status" = 0 ] && [ -z "$out" ]'
 stop_once wa-1 "$elsewhere"
 check "a session holding no role is told nothing, wherever its turn ends" eval '[ "$status" = 0 ] && [ -z "$out" ]'
-rm -f "$CLAUDE_CONFIG_DIR/anderton/.watch-not-running.$p_wh"
+marks="$CLAUDE_CONFIG_DIR/anderton/.watch-not-running"
+rm -rf "$marks".*
+stop_once wa-1 "$elsewhere" CLAUDE_PID="$p_wh"
+check "nor is another session's turn end paired with the holder's process" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+mkdir "$marks.$p_wh.1.$(basename "$holder_file" .json)"
 stop_once wh-1 "$watched/nested"
-check "and the nested repository is told too" eval '[ "$status" = 2 ] && [ "$out" = "$outside" ]'
+check "and the nested repository is told too, past a mark an earlier process with the same pid left" eval \
+  '[ "$status" = 2 ] && [ "$out" = "$outside" ]'
+rm -rf "$marks".*
+watch_in wh-1 "$elsewhere" | "$scripts/watch.sh" >/dev/null 2>&1 &
+overlap_1=$!
+watch_in wh-1 "$elsewhere" | "$scripts/watch.sh" >/dev/null 2>&1 &
+overlap_2=$!
+# shellcheck disable=SC2034 # read by the checks' eval
+{ set +e; wait "$overlap_1"; s1=$?; wait "$overlap_2"; s2=$?; set -e; }
+check "of two overlapping turn ends, one wakes the holder" eval '[ "$s1$s2" = 20 ] || [ "$s1$s2" = 02 ]'
+rm -rf "$marks".*
+chmod a-w "$CLAUDE_CONFIG_DIR/anderton"
+stop_once wh-1 "$elsewhere"
+# shellcheck disable=SC2034 # read by the checks' eval
+s1=$status o1=$out
+stop_once wh-1 "$elsewhere"
+chmod u+w "$CLAUDE_CONFIG_DIR/anderton"
+check "where no mark can be written, the holder is told without a wake, every time" eval \
+  '[ "$s1" = 0 ] && [ "$o1" = "$outside" ] && [ "$status" = 0 ] && [ "$out" = "$outside" ]'
+# One process holding two roles in two repositories is told of each, and returning to one tells it of that one again.
+second="$work/second"
+mkdir -p "$second"
+git -C "$second" init -q
+second_file=$(holder_path "$(project_root "$second")")
+jq --arg root "$(project_root "$second")" \
+  '{root: $root, scope: null, provider: "claude", sessionId: .sessionId, claimId: "second-claim", pid: .pid, startedAt: .startedAt}' \
+  "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$second_file"
+stop_once wh-1 "$elsewhere"
+# shellcheck disable=SC2034 # read by the checks' eval
+outside_second="Anderton watch not running: this turn ended outside $(project_root "$second"); it resumes when a turn ends there, or run /anderton there."
+check "a holder of two roles is told of both" eval '[ "$status" = 2 ] && contains "$outside" && contains "$outside_second"'
+watch_in wh-1 "$second" | "$scripts/watch.sh" >/dev/null 2>&1 &
+second_watch=$!
+sleepers="$sleepers $second_watch"
+for _ in $(seq 1 100); do
+  second_marked=""
+  for m in "$marks.$p_wh."*".$(basename "$second_file" .json)"; do [ ! -e "$m" ] || second_marked=1; done
+  [ -n "$second_marked" ] || break
+  sleep 0.1
+done
+kill "$second_watch" 2>/dev/null || true
+wait "$second_watch" 2>/dev/null || true
+stop_once wh-1 "$elsewhere"
+check "and after a turn ends in one, leaving it again tells of that one alone" eval '[ "$status" = 2 ] && [ "$out" = "$outside_second" ]'
+rm -f "$second_file" "${second_file%.json}.watch"
+rm -rf "$marks".*
+rm -rf "$second"
 rm -rf "$watched/nested"
 # A claim naming a pid that now runs another session matches nothing: ownership is judged by start time, as everywhere.
 spawn; p_reuse=$pid; session "$p_reuse" reuse-1 "$elsewhere" reuser "$(date +%s)000"

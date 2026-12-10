@@ -278,6 +278,11 @@ watch_claude_worker() {
   return 0
 }
 
+# not_running_mark <pid> <claim>: the mark that process <pid>, by its start, was told the claim's watch is not running.
+not_running_mark() {
+  printf '%s/.watch-not-running.%s.%s.%s\n' "$holders" "$1" "$(proc_start "$1" | tr ' :' '__')" "$(basename "$2" .json)"
+}
+
 runtime=claude
 if [ "${1:-}" = --codex ]; then
   runtime=codex
@@ -349,30 +354,35 @@ EOF
       is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   # A role is found only from the repository the turn ended in, so a holder whose turn ends in another repository, or in
-  # one nested inside its own, has no watch until a turn ends back there. It is told so, once per process and reason,
+  # one nested inside its own, has no watch until a turn ends back there. It is told so, once per process and role,
   # rather than left unwatched in silence. The claim must be live and this session's, by the same test that grants
   # ownership, so a reused pid or another session matches nothing. Nothing here writes a claim.
   outside_role() {
-    local r p root mark text
+    local r p root mark text matched="" told="" untold=""
     for r in "$holders"/*.json "$legacy_holder"; do
       [ -f "$r" ] || continue
       p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
       case $p in '' | *[!0-9]*) continue ;; esac
-      if [ -n "$hook_pid" ]; then
-        [ "$p" = "$hook_pid" ] || continue
-      else
-        [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || continue
-      fi
+      if [ -n "$hook_pid" ] && [ "$p" != "$hook_pid" ]; then continue; fi
+      [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || continue
       is_holder "$sessions/$p.json" "$r" || continue
+      matched=1
       root=$(jq -r '.root // empty' "$r" 2>/dev/null)
       if [ -z "$root" ]; then root=$(project_root "$(jq -r '.cwd // empty' "$sessions/$p.json" 2>/dev/null)"); fi
       text="Anderton watch not running: this turn ended outside $root; it resumes when a turn ends there, or run /anderton there."
-      mark="$holders/.watch-not-running.$p"
-      [ "$(cat "$mark" 2>/dev/null)" != "$text" ] || exit 0
-      printf '%s\n' "$text" > "$mark" 2>/dev/null || true
-      echo "$text" >&2
-      exit 2
+      mark=$(not_running_mark "$p" "$r")
+      # mkdir is atomic: of two overlapping Stops, only the one that creates the mark wakes the holder.
+      if mkdir "$mark" 2>/dev/null; then
+        told="$told$text"$'\n'
+      elif [ ! -d "$mark" ]; then
+        untold="$untold$text"$'\n'
+      fi
     done
+    [ -n "$matched" ] || return 0
+    printf '%s' "$told$untold" >&2
+    # A wake needs a mark to stop the next Stop waking it again, so without one the holder is only told.
+    if [ -n "$told" ]; then exit 2; fi
+    exit 0
   }
   if [ -n "$record" ]; then
     if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ]; then rebind "$record" || true; fi
@@ -390,8 +400,8 @@ EOF
     watch_claude_worker
     exit $?
   fi
-  # This process's watch runs, so a later turn ending outside its repository is told again.
-  rm -f "$holders/.watch-not-running.$pid" 2>/dev/null
+  # This role's watch runs, so a later turn ending outside its repository is told again.
+  rmdir "$(not_running_mark "$pid" "$record")" 2>/dev/null || true
 fi
 still_holds_role() {
   case $runtime in
