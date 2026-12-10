@@ -1990,6 +1990,56 @@ check "and that the user answers a prompt in the Anderton's tab, read with promp
 check "and carries none of the session's text" eval '! contains "Ship it today?" && ! contains "Before the question."'
 check "it leaves the blocked session's registry entry as it was" [ "$snapshot" = "$(cat "$CLAUDE_CONFIG_DIR/sessions/$p_wa.json")" ]
 check "it removes its watch file when it exits" [ ! -e "$watcher_file" ]
+# The background watch finds a role from the repository a turn ended in. A holder whose turn ends in another repository,
+# or in one nested inside its own, has no watch there, and the synchronous Stop hook tells the user so on each such turn.
+stop_check() { # stop_check <session id> <cwd> [env...]: watch.sh --stop-check, given 30 seconds to end; sets $out and $status
+  local w s=$1 d=$2
+  shift 2
+  watch_in "$s" "$d" | env "$@" "$scripts/watch.sh" --stop-check >"$work/stop.out" 2>&1 &
+  w=$!
+  sleepers="$sleepers $w"
+  for _ in $(seq 1 300); do
+    kill -0 "$w" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$w" 2>/dev/null; then
+    kill "$w" 2>/dev/null || true
+    wait "$w" 2>/dev/null || true
+    status=running
+  else
+    set +e; wait "$w"; status=$?; set -e
+  fi
+  out=$(cat "$work/stop.out")
+}
+elsewhere="$work/elsewhere"
+mkdir -p "$elsewhere" "$watched/nested"
+git -C "$elsewhere" init -q
+git -C "$watched/nested" init -q
+# shellcheck disable=SC2034 # read by the checks' eval
+outside=$(jq -nc --arg m "Anderton watch not running: this turn ended outside $(project_root "$watched"); it resumes when a turn ends there, or run /anderton there." '{systemMessage: $m}')
+stop_check wh-1 "$elsewhere"
+check "a holder whose turn ends in another repository is shown that its watch is not running, and where it resumes" eval \
+  '[ "$status" = 0 ] && [ "$out" = "$outside" ]'
+stop_check wh-1 "$watched/nested" CLAUDE_PID="$p_wh"
+check "and in a repository nested inside the role's, every time" eval '[ "$status" = 0 ] && [ "$out" = "$outside" ]'
+stop_check wh-1 "$watched" CLAUDE_PID="$p_wh"
+check "a holder whose turn ends in its role's repository is shown nothing" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+stop_check wa-1 "$elsewhere"
+check "nor is a session holding no role, wherever its turn ends" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+stop_check wa-1 "$elsewhere" CLAUDE_PID="$p_wh"
+check "nor another session's turn end paired with the holder's process" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+rm -rf "$watched/nested"
+# A claim naming a pid that now runs another session matches nothing: ownership is judged by start time, as everywhere.
+spawn; p_reuse=$pid; session "$p_reuse" reuse-1 "$elsewhere" reuser "$(date +%s)000"
+reused="$work/reused"
+mkdir -p "$reused"
+git -C "$reused" init -q
+jq -n --arg root "$(project_root "$reused")" --argjson pid "$p_reuse" \
+  '{root: $root, scope: null, provider: "claude", sessionId: "gone-1", claimId: "reused-claim", pid: $pid, startedAt: 1577836800000}' \
+  >"$(holder_path "$(project_root "$reused")")"
+stop_check reuse-1 "$elsewhere" CLAUDE_PID="$p_reuse"
+check "a reused pid is not taken for a holder: nothing is shown" eval '[ "$status" = 0 ] && [ -z "$out" ]'
+rm -f "$(holder_path "$(project_root "$reused")")" "$CLAUDE_CONFIG_DIR/sessions/$p_reuse.json"
 
 # A session no Anderton started is a tab the user opened and reads: it reports to no Anderton, and only the repository's
 # Anderton hears when it blocks on a permission prompt, which prompt.sh lets that Anderton answer.

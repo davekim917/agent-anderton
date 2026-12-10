@@ -110,6 +110,50 @@ agy_listen() {
     sleep 1
   done
 }
+# --stop-check: Claude Code's synchronous Stop hook, beside the background watch. That watch finds a role only from the
+# repository the turn ended in, so a holder whose turn ends in another repository, or in one nested inside its own, has
+# no watch until a turn ends back there. This says so to the user as a systemMessage, which neither wakes nor continues
+# Claude, on every such turn end, so it keeps no state. A claim counts only when it is live and this session's, by the
+# test that grants ownership, so a reused pid or another session matches nothing. It writes nothing and always exits 0.
+if [ "${1:-}" = --stop-check ]; then
+  stop=$(cat)
+  sid=$(jq -r '.session_id // empty' <<< "$stop" 2>/dev/null)
+  cwd=$(jq -r '.cwd // empty' <<< "$stop" 2>/dev/null)
+  [ -n "$sid" ] && [ -n "$cwd" ] || exit 0
+  held=()
+  for r in "$holders"/*.json "$legacy_holder"; do
+    [ -f "$r" ] || continue
+    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    case $p in '' | *[!0-9]*) continue ;; esac
+    if [ -n "${CLAUDE_PID:-}" ] && [ "$p" != "$CLAUDE_PID" ]; then continue; fi
+    [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || continue
+    is_holder "$sessions/$p.json" "$r" && held+=("$r")
+  done
+  [ ${#held[@]} -gt 0 ] || exit 0
+  # The background watch's own lookup: a role here that this session holds, or that it may rebind, has a watch.
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    if [ -n "$p" ] && [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] &&
+      is_holder "$sessions/$p.json" "$r"; then exit 0; fi
+    [ "$(jq -r '.sessionId // empty' "$r" 2>/dev/null)" != "$sid" ] || exit 0
+  done <<EOF
+$(project_holders "$(project_root "$cwd")")
+EOF
+  text=""
+  for r in "${held[@]}"; do
+    root=$(jq -r '.root // empty' "$r" 2>/dev/null)
+    if [ -z "$root" ]; then
+      p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+      root=$(project_root "$(jq -r '.cwd // empty' "$sessions/$p.json" 2>/dev/null)")
+    fi
+    text="${text:+$text
+}Anderton watch not running: this turn ended outside $root; it resumes when a turn ends there, or run /anderton there."
+  done
+  jq -nc --arg m "$text" '{systemMessage: $m}'
+  exit 0
+fi
+
 if [ "${1:-}" = --agy-listen ]; then
   [ -n "${2:-}" ] || { echo "usage: watch.sh --agy-listen <claim> [--ack <id>]" >&2; exit 2; }
   if [ "${3:-}" = --ack ]; then agy_listen "$2" "${4:-}"; else agy_listen "$2"; fi
