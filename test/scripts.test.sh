@@ -2006,6 +2006,17 @@ for foreign in "$elsewhere" "$watched/nested"; do
     '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched  (waiting: permission prompt"'
 done
 rm -rf "$watched/nested"
+# Nor does the directory the registry recorded for the session decide it: the role's own repository is passed on.
+wh_reg="$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
+jq -c --arg d "$elsewhere" '.cwd = $d' "$wh_reg" >"$work/reg.tmp" && mv "$work/reg.tmp" "$wh_reg"
+: >"${holder_file%.json}.$p_wh.reported"
+set +e
+out=$(watch_in wh-1 "$elsewhere" | "$scripts/watch.sh" 2>&1)
+status=$?
+set -e
+check "a holder whose session the registry places in another repository still hears of a block in the role's" eval \
+  '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched  (waiting: permission prompt"'
+jq -c --arg d "$watched" '.cwd = $d' "$wh_reg" >"$work/reg.tmp" && mv "$work/reg.tmp" "$wh_reg"
 
 # A session no Anderton started is a tab the user opened and reads: it reports to no Anderton, and only the repository's
 # Anderton hears when it blocks on a permission prompt, which prompt.sh lets that Anderton answer.
@@ -2269,6 +2280,19 @@ spawn dead
 echo "$pid" > "$watcher_file"
 watch_run wh-2
 check "a watch file left by a dead process does not stop the next watch" [ "$status" -eq 2 ]
+# /clear, then a turn ending in another repository, with no CLAUDE_PID: the session's one live process finds its role.
+jq -c '.sessionId = "wh-3"' "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$work/reg.tmp"
+mv "$work/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
+now_ms=$((now_ms + 1000))
+registry "$p_wa" waiting "permission prompt"
+set +e
+out=$(watch_in wh-3 "$elsewhere" | "$scripts/watch.sh" 2>&1)
+status=$?
+set -e
+check "after /clear, a turn ending in another repository still has its watch tell a block in the role's" eval \
+  '[ "$status" -eq 2 ] && contains "=== other (worker)  $watched" && [ "$(jq -r .sessionId "$holder_file")" = wh-3 ]'
+jq -c '.sessionId = "wh-2"' "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$work/reg.tmp"
+mv "$work/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
 
 watch_start wh-2
 mv "$holder_file" "$holder_file.gone"
@@ -2411,6 +2435,12 @@ wait "$watcher_pid" 2>/dev/null || true
 for k in $watch_kids; do
   for _ in $(seq 1 100); do kill -0 "$k" 2>/dev/null || break; sleep 0.1; done
 done
+set +e
+out=$(watch_in wh-2 "$elsewhere" | "$scripts/watch.sh" 2>&1)
+status=$?
+set -e
+check "a legacy holder whose turn ends in another repository is told its watch is not running, not left in silence" eval \
+  '[ "$status" -eq 2 ] && contains "Anderton watch not running: this session'"'"'s claim is in $CLAUDE_CONFIG_DIR/anderton.json" && contains "to restart it."'
 rm -rf "$CLAUDE_CONFIG_DIR/anderton" "$CLAUDE_CONFIG_DIR/anderton.json"
 mv "$work/anderton.aside" "$CLAUDE_CONFIG_DIR/anderton"
 unset ANDERTON_WATCH_TICK
@@ -2546,6 +2576,25 @@ check "a turn ending in another repository still runs the role's probe, in the r
   '[ "$status" -eq 2 ] && contains "ran in $(cd "$probed" && pwd -P)"'
 # A holder resumed in a new process has its claim rebound once at its turn's end, not again from the claims naming its
 # session elsewhere: a rebind that fails waits on the claim lock, and a second attempt would wait as long again.
+stop_once() { # stop_once <session id> <cwd> [env...]: one Stop hook, given 30 seconds to end; sets $out and $status
+  local w s=$1 d=$2
+  shift 2
+  watch_in "$s" "$d" | env "$@" "${stop_watch:-$scripts/watch.sh}" >"$work/stop.out" 2>&1 &
+  w=$!
+  sleepers="$sleepers $w"
+  for _ in $(seq 1 300); do
+    kill -0 "$w" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$w" 2>/dev/null; then
+    kill "$w" 2>/dev/null || true
+    wait "$w" 2>/dev/null || true
+    status=running
+  else
+    set +e; wait "$w"; status=$?; set -e
+  fi
+  out=$(cat "$work/stop.out")
+}
 rebinder="$work/rebinder"
 rebound="$work/rebound"
 mkdir -p "$rebinder" "$rebound"
@@ -2554,17 +2603,46 @@ cp "$scripts/watch.sh" "$scripts/session-lib.sh" "$rebinder/"
 cat >"$rebinder/claim.sh" <<FAKE
 #!/usr/bin/env bash
 echo "\$*" >>"$work/rebind.calls"
+echo "The repository's claim lock is busy." >&2
 exit 1
 FAKE
 chmod +x "$rebinder/claim.sh"
-spawn; p_rb=$pid; session "$p_rb" rb-1 "$rebound" rebounder
+spawn; p_rbd=$pid; session "$p_rbd" rbd-1 "$rebound" rebounder "$(date +%s)000"
 spawn dead
 jq -n --arg root "$(project_root "$rebound")" --argjson pid "$pid" \
-  '{root: $root, scope: null, provider: "claude", sessionId: "rb-1", claimId: "rb-claim", pid: $pid, startedAt: 1}' \
+  '{root: $root, scope: null, provider: "claude", sessionId: "rbd-1", claimId: "rbd-claim", pid: $pid, startedAt: 1}' \
   >"$(holder_path "$(project_root "$rebound")")"
-watch_in rb-1 "$rebound" | "$rebinder/watch.sh" >/dev/null 2>&1 || true
+stop_watch="$rebinder/watch.sh"
+stop_once rbd-1 "$rebound"
+unset stop_watch
 check "a holder resumed in its own repository has its claim rebound once, not again from elsewhere" \
   [ "$(wc -l <"$work/rebind.calls" | tr -d ' ')" -eq 1 ]
+check "and when the rebind fails, the holder is told its watch is not running, why, and how to restart it" eval \
+  '[ "$status" -eq 2 ] && contains "Anderton watch not running: could not move this repository'"'"'s Anderton role to this process: The repository'"'"'s claim lock is busy.; run cd " && contains "claim.sh to restart it."'
+stop_watch="$rebinder/watch.sh"
+stop_once rbd-1 "$rebound"
+unset stop_watch
+check "once: the same reason at its next turn's end wakes no one" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+rm -f "$(holder_path "$(project_root "$rebound")")" "$CLAUDE_CONFIG_DIR/sessions/$p_rbd.json"
+
+# Two live processes running one session, as a second resume makes: a Stop acts on a role only for the process that
+# holds it, and the other is told so rather than left without a watch in silence.
+twin="$work/twin"
+mkdir -p "$twin"
+git -C "$twin" init -q
+spawn; p_t1=$pid; session "$p_t1" twin-1 "$twin" twin "$(date +%s)000"
+(cd "$twin" && env CLAUDE_PID="$p_t1" CLAUDE_CODE_SESSION_ID=twin-1 "$scripts/claim.sh" >/dev/null)
+twin_record=$(holder_path "$(project_root "$twin")")
+spawn; p_t2=$pid; session "$p_t2" twin-1 "$twin" twin "$(date +%s)000"
+stop_once twin-1 "$twin" CLAUDE_PID="$p_t2"
+check "a Stop from another process running the holder's session does not act on its role, and says so" eval \
+  '[ "$status" -eq 2 ] && contains "Anderton watch not running: this repository'"'"'s Anderton role is held by process $p_t1, which runs this same session" &&
+   [ "$(jq -r .pid "$twin_record")" = "$p_t1" ]'
+stop_once twin-1 "$elsewhere"
+check "and with no CLAUDE_PID to tell the two apart, neither is picked, and that is said too" eval \
+  '[ "$status" = 2 ] && contains "Anderton watch not running: 2 processes run this session"'
+contains "Anderton watch not running: 2 processes run this session" || printf '  watch said (%s): %s\n' "$status" "$out"
+rm -f "$twin_record" "$CLAUDE_CONFIG_DIR/sessions/$p_t1.json" "$CLAUDE_CONFIG_DIR/sessions/$p_t2.json"
 rm -f "$(holder_path "$(project_root "$rebound")")"
 
 echo same > "$work/probe.mode"

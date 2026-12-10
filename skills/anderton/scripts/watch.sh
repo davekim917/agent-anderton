@@ -324,23 +324,62 @@ else
 
   # The registry, not the record, says which session the holder's process runs now: /clear gives it a new id.
   # A turn can end with the shell in another repository, or in one nested inside the role's, and the role is still the
-  # session's: the claims of the directory's repository are read first, then any claim naming this session or process.
+  # session's: it is found from the session and this hook's own process, not from the directory.
   cwd_root=$(project_root "$cwd")
   case $hook_pid in *[!0-9]*) hook_pid="" ;; esac
-  session_claims() {
-    { grep -lF -- "\"$sid\"" "$holders"/*.json
-      if [ -n "$hook_pid" ]; then grep -lE "\"pid\"[[:space:]]*:[[:space:]]*$hook_pid([^0-9]|\$)" "$holders"/*.json; fi
-    } 2>/dev/null | sort -u
+  # This hook's process: Claude Code names it in CLAUDE_PID; without that, the one live process the registry shows
+  # running this session, and none when two do, since a role then cannot be told apart from its sibling's.
+  self_pid=$hook_pid self_count=1
+  if [ -z "$self_pid" ]; then
+    self_pid=$(for f in "$sessions"/*.json; do
+      [ -f "$f" ] && [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ] || continue
+      p=$(jq -r '.pid // empty' "$f" 2>/dev/null)
+      if [ -n "$p" ] && registered_alive "$p" "$(jq -r '.startedAt // empty | floor' "$f" 2>/dev/null)" \
+        "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then printf '%s\n' "$p"; fi
+    done)
+    self_count=$(printf '%s' "$self_pid" | grep -c .)
+    [ "$self_count" = 1 ] || self_pid=""
+  fi
+  self_started=""
+  if [ -n "$self_pid" ]; then self_started=$(jq -r '.startedAt // empty | floor' "$sessions/$self_pid.json" 2>/dev/null); fi
+  # The Claude claims this session holds or held: naming its session id, or naming this process from its start.
+  mine=$( { grep -lF -- "\"$sid\"" "$holders"/*.json "$legacy_holder"
+      if [ -n "$self_pid" ]; then grep -lE "\"pid\"[[:space:]]*:[[:space:]]*$self_pid([^0-9]|\$)" "$holders"/*.json "$legacy_holder"; fi
+    } 2>/dev/null | sort -u | while IFS= read -r f; do
+      jq -e --arg sid "$sid" --arg pid "$self_pid" --arg started "$self_started" '
+        (.provider // "claude") == "claude" and (.sessionId == $sid or ($pid != "" and (.pid | tostring) == $pid and
+          ($started == "" or .startedAt == null or ((.startedAt | floor | tostring) == $started))))' "$f" >/dev/null 2>&1 &&
+        printf '%s\n' "$f"
+    done)
+  role_label() { # role_label <claim>
+    local s
+    s=$(jq -r '.scope // empty' "$1" 2>/dev/null)
+    if [ -n "$s" ]; then printf "project %s's Anderton role" "$s"; else printf "this repository's Anderton role"; fi
   }
-  record="" pid="" reg=""
-  find_role() { # find_role <claims> [this-process]: true once one is held by the process running this session now, and
-    # with this-process only by the process this hook runs under, since two processes can run one session
+  # A session that holds or held a role and gets no watch is told so once per process and reason: an exit 2 wakes it,
+  # and its next turn's end would otherwise tell it again.
+  not_running() { # not_running <reason> <claim>
+    local mark root scope restart key=$sid
+    case $key in *[!A-Za-z0-9-]*) key=$(printf '%s' "$sid" | cksum | cut -d' ' -f1) ;; esac
+    mkdir -p "$holders" 2>/dev/null
+    mark="$holders/.not-running.$key.${self_pid:-unknown}"
+    [ "$(cat "$mark" 2>/dev/null)" != "$1" ] || exit 0
+    printf '%s\n' "$1" > "$mark" 2>/dev/null || exit 0
+    root=$(jq -r '.root // empty' "$2" 2>/dev/null)
+    scope=$(jq -r '.scope // empty' "$2" 2>/dev/null)
+    printf -v restart 'cd %q && %q%s' "${root:-$cwd_root}" "$(cd "$(dirname "$0")" && pwd)/claim.sh" \
+      "${scope:+ --project $(printf '%q' "$scope")}"
+    echo "Anderton watch not running: $1; run $restart to restart it." >&2
+    exit 2
+  }
+  record="" pid="" reg="" why=""
+  find_role() { # find_role <claims>: true once one is held by this hook's own process, running this session
     local r p
+    [ -n "$self_pid" ] || return 1
     while IFS= read -r r; do
       [ -n "$r" ] || continue
       p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
-      [ -n "$p" ] || continue
-      if [ -n "${2:-}" ] && [ -n "$hook_pid" ] && [ "$p" != "$hook_pid" ]; then continue; fi
+      [ "$p" = "$self_pid" ] || continue
       if [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] && is_holder "$sessions/$p.json" "$r"; then
         record=$r pid=$p reg="$sessions/$p.json"
         return 0
@@ -353,44 +392,57 @@ EOF
   # The record follows the session, not only its process: after /clear the process has a new session id,
   # and after a resume or restart the session has a new process or start time. claim.sh --rebind brings
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
-  rebind() { # rebind <record>: as this session; true once this session's process holds it
-    local p scope args dir
-    p=$(session_pid "$sid")
-    [ -n "$p" ] || return 1
+  rebind() { # rebind <record>: to this hook's process, in the claim's own repository; true once it holds it
+    local scope args dir out
+    [ -n "$self_pid" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
     if [ -n "$scope" ]; then args+=(--project "$scope"); fi
     dir=$(jq -r '.root // empty' "$1" 2>/dev/null)
-    if [ -z "$dir" ] || [ "$dir" = "$cwd_root" ]; then dir=$cwd; fi
-    (cd "$dir" && CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$p" "$(dirname "$0")/claim.sh" "${args[@]}") >/dev/null 2>&1 &&
-      is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
-  }
-  rebind_role() { # rebind_role <claims>: rebinds the first that names this session
-    local r
-    while IFS= read -r r; do
-      [ -n "$r" ] || continue
-      if [ "$(jq -r '.sessionId // empty' "$r" 2>/dev/null)" = "$sid" ] && rebind "$r"; then return 0; fi
-    done <<EOF
-$1
-EOF
+    dir=${dir:-$cwd_root}
+    if out=$(cd "$dir" && ANDERTON_ROLE_ROOT=$dir CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$self_pid" \
+      "$(dirname "$0")/claim.sh" "${args[@]}" 2>&1) && is_holder "$sessions/$self_pid.json" "$1"; then
+      record=$1 pid=$self_pid reg="$sessions/$self_pid.json"
+      return 0
+    fi
+    why="could not move $(role_label "$1") to this process: $(printf '%s' "$out" | grep . | tail -n 1 | cut -c 1-200)"
     return 1
   }
-  local_claims=$(project_holders "$cwd_root")
-  other_claims=""
-  if ! find_role "$local_claims"; then
-    # Not the local claims again: a rebind that failed on one would wait on its lock a second time.
-    other_claims=$(session_claims | grep -vxF -e "${local_claims:-/nonexistent}" || true)
-    find_role "$other_claims" this-process || true
-  fi
-  if [ -n "$record" ]; then
+  if find_role "$(project_holders "$cwd_root")" || find_role "$mine"; then
     if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ]; then rebind "$record" || true; fi
-  else
-    rebind_role "$local_claims" || rebind_role "$other_claims" || true
+  elif [ -n "$mine" ]; then
+    while IFS= read -r r; do
+      [ "$(jq -r '.sessionId // empty' "$r" 2>/dev/null)" = "$sid" ] || continue
+      if [ -z "$self_pid" ]; then
+        if [ "$self_count" -gt 1 ]; then why="$self_count processes run this session, and this hook cannot tell which it runs under"
+        else why="no live process is registered for this session"; fi
+        continue
+      fi
+      p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+      if [ -n "$p" ] && [ "$p" != "$self_pid" ] && is_holder "$sessions/$p.json" "$r"; then
+        why="$(role_label "$r") is held by process $p, which runs this same session"
+        continue
+      fi
+      if rebind "$r"; then break; fi
+    done <<EOF
+$mine
+EOF
   fi
-  # From here on the role's own repository: its blocks are listed, its probe runs and its locks are taken there.
   if [ -n "$record" ]; then
+    rm -f "$holders/.not-running.$sid".* "$holders/.not-running.$(printf '%s' "$sid" | cksum | cut -d' ' -f1)".* 2>/dev/null
     role_root=$(jq -r '.root // empty' "$record" 2>/dev/null)
-    if [ -n "$role_root" ] && [ "$role_root" != "$cwd_root" ]; then cwd=$role_root; fi
+    if [ -z "$role_root" ] && [ "$record" = "$legacy_holder" ]; then
+      # A claim from an earlier version names no repository: it is found only from its own.
+      [ -n "$(holder_record "$cwd_root")" ] || not_running "this session's claim is in $legacy_holder, from an earlier version, and is read only from its own repository" "$record"
+      role_root=$cwd_root
+    fi
+    # From here on the role's own repository, for this watch and every command it runs: its blocks are listed, its
+    # probe runs and its locks are taken there, whatever directory the turn ended in or the registry recorded.
+    cwd=$role_root
+    ANDERTON_ROLE_ROOT=$role_root
+    export ANDERTON_ROLE_ROOT
+  elif [ -n "$mine" ]; then
+    not_running "${why:-no claim naming this session is held by this process}" "$(printf '%s\n' "$mine" | head -n 1)"
   fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then

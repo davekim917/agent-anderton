@@ -898,6 +898,8 @@ project_root() {
 # The project of the calling Claude Code session: the cwd its registry entry records, else this shell's.
 invoking_root() {
   local pid cwd=""
+  # Set by a role's watch for the commands it runs: the claim's own repository, whatever the registry recorded.
+  if [ -n "${ANDERTON_ROLE_ROOT:-}" ]; then printf '%s\n' "$ANDERTON_ROLE_ROOT"; return; fi
   pid=$(invoking_pid)
   if [ -n "$pid" ]; then cwd=$(jq -r '.cwd // empty' "$sessions/$pid.json" 2>/dev/null || true); fi
   project_root "${cwd:-$PWD}"

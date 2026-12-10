@@ -774,9 +774,14 @@ A Claude holder's watch also reads its own sub-agents' transcripts, beside the h
 still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes the holder once per turn, to let it
 finish its current change and send the rest to a `spawn.sh` worker. A transcript nothing has written to for an
 hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code marks finished.
-The watch finds the role from the session, not from the directory the turn ended in: a turn that ends with the shell in
-another repository, or in one nested inside the role's, still starts the role's watch, which lists blocks, runs the probe
-and takes its locks in the role's own repository.
+The watch finds the role from the session and the hook's own process (`CLAUDE_PID`), not from the directory the turn
+ended in: a turn that ends with the shell in another repository, or in one nested inside the role's, still starts the
+role's watch. It acts only on a claim that process holds, and passes the claim's repository to every command it runs
+(`ANDERTON_ROLE_ROOT`), so blocks, the probe and its locks are the role's own, whatever directory the registry recorded.
+A session that holds or held a claim and gets no watch is never left in silence: the hook wakes it once per process and
+reason with `Anderton watch not running: <reason>` and the `claim.sh` command that restarts it. That covers another
+live process running the same session (a second resume), a rebind that fails, and a claim from an earlier version read
+from outside its repository.
 One watch runs per role. A second `Stop` from the same install leaves at once, but one from another
 install path, after a plugin update and `/reload-plugins`, replaces the running watch and its probe, so an
 update reaches a live role without a restart.
