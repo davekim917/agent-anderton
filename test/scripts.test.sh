@@ -1958,12 +1958,20 @@ jq -nc --arg d "$watched" '{name: "other", dir: $d, spawner: "holder"}' > "$CLAU
 holder_file=$(jq -rn --arg d "$CLAUDE_CONFIG_DIR/anderton" --arg k "$(project_key "$(project_root "$watched")")" '"\($d)/\($k).json"')
 watcher_file="${holder_file%.json}.watch"
 watch_in() { printf '{"session_id":"%s","cwd":"%s","hook_event_name":"Stop"}' "$1" "$2"; }
+stop_start() { # stop_start <output file> <session id> <cwd> [env...]: one Stop hook in the background; sets $stop_pid
+  local o=$1 s=$2 d=$3
+  shift 3
+  watch_in "$s" "$d" | env "$@" "$scripts/watch.sh" >"$o" 2>&1 &
+  stop_pid=$!
+  sleepers="$sleepers $stop_pid"
+}
 stop_once() { # stop_once <session id> <cwd> [env...]: one Stop hook, given 30 seconds to end; sets $out and $status
-  local w s=$1 d=$2
-  shift 2
-  watch_in "$s" "$d" | env "$@" "$scripts/watch.sh" >"$work/stop.out" 2>&1 &
-  w=$!
-  sleepers="$sleepers $w"
+  stop_start "$work/stop.out" "$@"
+  stop_wait "$stop_pid"
+  out=$(cat "$work/stop.out")
+}
+stop_wait() { # stop_wait <pid>: gives that Stop hook 30 seconds to end; sets $status
+  local w=$1
   for _ in $(seq 1 300); do
     kill -0 "$w" 2>/dev/null || break
     sleep 0.1
@@ -2028,18 +2036,11 @@ marks="$CLAUDE_CONFIG_DIR/anderton/.watch-not-running"
 rm -rf "$marks".*
 stop_once wa-1 "$elsewhere" CLAUDE_PID="$p_wh"
 check "nor is another session's turn end paired with the holder's process" eval '[ "$status" = 0 ] && [ -z "$out" ]'
-mkdir "$marks.$p_wh.1.$(basename "$holder_file" .json)"
+stale="$marks.$p_wh.another-boot.1.$(basename "$holder_file" .json)"
+mkdir "$stale"
 stop_once wh-1 "$watched/nested"
-check "and the nested repository is told too, past a mark an earlier process with the same pid left" eval \
-  '[ "$status" = 2 ] && [ "$out" = "$outside" ]'
-rm -rf "$marks".*
-watch_in wh-1 "$elsewhere" | "$scripts/watch.sh" >/dev/null 2>&1 &
-overlap_1=$!
-watch_in wh-1 "$elsewhere" | "$scripts/watch.sh" >/dev/null 2>&1 &
-overlap_2=$!
-# shellcheck disable=SC2034 # read by the checks' eval
-{ set +e; wait "$overlap_1"; s1=$?; wait "$overlap_2"; s2=$?; set -e; }
-check "of two overlapping turn ends, one wakes the holder" eval '[ "$s1$s2" = 20 ] || [ "$s1$s2" = 02 ]'
+check "and the nested repository is told too, past a mark an earlier process with the same pid left, which goes" eval \
+  '[ "$status" = 2 ] && [ "$out" = "$outside" ] && [ ! -e "$stale" ]'
 rm -rf "$marks".*
 chmod a-w "$CLAUDE_CONFIG_DIR/anderton"
 stop_once wh-1 "$elsewhere"
@@ -2047,9 +2048,10 @@ stop_once wh-1 "$elsewhere"
 s1=$status o1=$out
 stop_once wh-1 "$elsewhere"
 chmod u+w "$CLAUDE_CONFIG_DIR/anderton"
-check "where no mark can be written, the holder is told without a wake, every time" eval \
+check "where no mark can be written, the holder is never woken" eval \
   '[ "$s1" = 0 ] && [ "$o1" = "$outside" ] && [ "$status" = 0 ] && [ "$out" = "$outside" ]'
-# One process holding two roles in two repositories is told of each, and returning to one tells it of that one again.
+# One process holding two roles in two repositories is woken once, told of each, and returning to one tells it of that
+# one again.
 second="$work/second"
 mkdir -p "$second"
 git -C "$second" init -q
@@ -2057,10 +2059,20 @@ second_file=$(holder_path "$(project_root "$second")")
 jq --arg root "$(project_root "$second")" \
   '{root: $root, scope: null, provider: "claude", sessionId: .sessionId, claimId: "second-claim", pid: .pid, startedAt: .startedAt}' \
   "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" >"$second_file"
-stop_once wh-1 "$elsewhere"
 # shellcheck disable=SC2034 # read by the checks' eval
 outside_second="Anderton watch not running: this turn ended outside $(project_root "$second"); it resumes when a turn ends there, or run /anderton there."
-check "a holder of two roles is told of both" eval '[ "$status" = 2 ] && contains "$outside" && contains "$outside_second"'
+rm -rf "$marks".*
+stop_start "$work/stop.1.out" wh-1 "$elsewhere"
+overlap_1=$stop_pid
+stop_start "$work/stop.2.out" wh-1 "$elsewhere"
+stop_wait "$stop_pid"
+# shellcheck disable=SC2034 # read by the checks' eval
+s2=$status
+stop_wait "$overlap_1"
+s1=$status
+if [ "$s1" = 2 ]; then out=$(cat "$work/stop.1.out"); else out=$(cat "$work/stop.2.out"); fi
+check "of two overlapping turn ends by a holder of two roles, one wakes it, told of both" eval \
+  '{ [ "$s1$s2" = 20 ] || [ "$s1$s2" = 02 ]; } && contains "$outside" && contains "$outside_second"'
 watch_in wh-1 "$second" | "$scripts/watch.sh" >/dev/null 2>&1 &
 second_watch=$!
 sleepers="$sleepers $second_watch"

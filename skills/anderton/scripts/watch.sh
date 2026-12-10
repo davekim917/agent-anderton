@@ -278,9 +278,13 @@ watch_claude_worker() {
   return 0
 }
 
-# not_running_mark <pid> <claim>: the mark that process <pid>, by its start, was told the claim's watch is not running.
+# not_running_key <pid>: process <pid> by its start, which on Linux counts from boot, so the boot is part of it.
+not_running_key() {
+  printf '%s.%s.%s\n' "$1" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" "$(proc_start "$1" | tr ' :' '__')"
+}
+# not_running_mark <pid> <claim>: the mark that process <pid> was told the claim's watch is not running.
 not_running_mark() {
-  printf '%s/.watch-not-running.%s.%s.%s\n' "$holders" "$1" "$(proc_start "$1" | tr ' :' '__')" "$(basename "$2" .json)"
+  printf '%s/.watch-not-running.%s.%s\n' "$holders" "$(not_running_key "$1")" "$(basename "$2" .json)"
 }
 
 runtime=claude
@@ -358,7 +362,8 @@ EOF
   # rather than left unwatched in silence. The claim must be live and this session's, by the same test that grants
   # ownership, so a reused pid or another session matches nothing. Nothing here writes a claim.
   outside_role() {
-    local r p root mark text matched="" told="" untold=""
+    local r p root key lock m i lp="" told="" untold=""
+    local marks=() texts=()
     for r in "$holders"/*.json "$legacy_holder"; do
       [ -f "$r" ] || continue
       p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
@@ -366,21 +371,39 @@ EOF
       if [ -n "$hook_pid" ] && [ "$p" != "$hook_pid" ]; then continue; fi
       [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || continue
       is_holder "$sessions/$p.json" "$r" || continue
-      matched=1
+      lp=${lp:-$p}
       root=$(jq -r '.root // empty' "$r" 2>/dev/null)
       if [ -z "$root" ]; then root=$(project_root "$(jq -r '.cwd // empty' "$sessions/$p.json" 2>/dev/null)"); fi
-      text="Anderton watch not running: this turn ended outside $root; it resumes when a turn ends there, or run /anderton there."
-      mark=$(not_running_mark "$p" "$r")
-      # mkdir is atomic: of two overlapping Stops, only the one that creates the mark wakes the holder.
-      if mkdir "$mark" 2>/dev/null; then
-        told="$told$text"$'\n'
-      elif [ ! -d "$mark" ]; then
-        untold="$untold$text"$'\n'
+      marks+=("$(not_running_mark "$p" "$r")")
+      texts+=("Anderton watch not running: this turn ended outside $root; it resumes when a turn ends there, or run /anderton there.")
+    done
+    [ -n "$lp" ] || return 0
+    # One Stop at a time marks and tells a process, so overlapping Stops wake it once. A lock a killed Stop left behind
+    # is taken over after a minute, by rename, so only one Stop takes it.
+    key=$(not_running_key "$lp")
+    lock="$holders/.watch-not-running.$key.lock"
+    if ! mkdir "$lock" 2>/dev/null; then
+      if [ ! -d "$lock" ]; then
+        # With no mark the next Stop would wake it again, so it is not woken; Claude Code shows nothing for exit 0.
+        printf '%s\n' "${texts[@]}" >&2
+        exit 0
+      fi
+      [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && mv "$lock" "$lock.$$" 2>/dev/null &&
+        rmdir "$lock.$$" 2>/dev/null && mkdir "$lock" 2>/dev/null || exit 0
+    fi
+    trap 'rmdir "$lock" 2>/dev/null' EXIT
+    # Marks of an earlier process that had this pid.
+    for m in "$holders/.watch-not-running.$lp."*; do
+      case $m in "$holders/.watch-not-running.$key".*) ;; *) rmdir "$m" 2>/dev/null ;; esac
+    done
+    for i in "${!marks[@]}"; do
+      if mkdir "${marks[$i]}" 2>/dev/null; then
+        told="$told${texts[$i]}"$'\n'
+      elif [ ! -d "${marks[$i]}" ]; then
+        untold="$untold${texts[$i]}"$'\n'
       fi
     done
-    [ -n "$matched" ] || return 0
     printf '%s' "$told$untold" >&2
-    # A wake needs a mark to stop the next Stop waking it again, so without one the holder is only told.
     if [ -n "$told" ]; then exit 2; fi
     exit 0
   }
