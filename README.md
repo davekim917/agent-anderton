@@ -675,10 +675,13 @@ startup details for the operator. Existing background sessions use `claude attac
   variables, else the herdr or tmux pane herdr reports with its session id or whose shell it runs
   under. A Codex caller's tool shells run under the Codex daemon, which may carry no pane's variables
   or another pane's, so for Codex those variables only name which herdr socket and tmux server to ask
-  (else herdr's default socket and tmux's default server), and the pane must be bound to the thread:
-  herdr's session id for it, or the thread id in its title, as `codex-anderton.sh` sets it. A Codex
-  opened some other way is refused, with a request to reopen it with `codex-anderton.sh resume <thread>`.
-  No pane, or two that match equally, refuses the spawn: the Anderton stops and tells you, and never
+  (else herdr's default socket and tmux's default server), and the pane is chosen only by the thread
+  id in its title, as `spawn.sh` and `codex-anderton.sh` set it. herdr's reported session does not
+  count for Codex: its Codex hook runs in the daemon too. A Codex opened some other way is refused,
+  with a request to reopen it with `codex-anderton.sh resume <thread>`. A shell with a Codex thread
+  id is a Codex caller even when it carries a Claude session's variables.
+  A pane moved to another tmux session or herdr workspace before the window or tab opens refuses
+  too. No pane, or two that match equally, refuses the spawn: the Anderton stops and tells you, and never
   creates a tmux server, tmux session or herdr workspace to host workers.
 - Inside herdr, the worker opens in a new tab of the caller's workspace, labelled
   `<name>`, or `<caller>/<name>` when the caller is a named project's Anderton, its name folded to

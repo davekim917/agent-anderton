@@ -76,10 +76,10 @@ legacy_holder="$home/anderton.json"
 anderton_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # An agy session's tool shells get ANDERTON_AGY_SESSION from agy-anderton.sh, or else from agy_session_env below, and
-# then carry neither of the other two runtimes' variables.
+# then carry neither of the other two runtimes' variables. A Codex tool shell can inherit a Claude session's variables
+# from whatever started its daemon, so a Codex thread id outranks them.
 invoking_provider() {
   if [ -n "${ANDERTON_AGY_SESSION:-}" ]; then printf 'agy\n'
-  elif [ -n "${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}" ]; then printf 'claude\n'
   elif [ -n "${CODEX_THREAD_ID:-}" ]; then printf 'codex\n'
   else printf 'claude\n'; fi
 }
@@ -258,10 +258,10 @@ shell_ancestors() {
 # was found); returns 1 with mux_why saying why when no single pane is found. Arguments, all optional: the session
 # id, the provider, and a Codex thread's current name and directory.
 # A Codex session's tool shells run under its app-server daemon, not its pane: they may lack the pane's variables, or
-# carry those of whichever pane started the daemon, and run under that pane's shell. So for Codex the variables name
-# only which herdr and tmux servers to ask, and a pane is chosen only by what binds it to the thread: herdr's session id
-# for it, or the thread id Codex titles the pane with when spawn.sh or codex-anderton.sh started it. A pane that only
-# shows the thread's name in its directory is not enough, since another thread can show that name there.
+# carry those of whichever pane started the daemon, and run under that pane's shell; herdr's Codex hook runs there too,
+# so the session herdr reports for a pane can be another pane's. For Codex the variables name only which herdr and
+# tmux servers to ask, and the one thing that chooses a pane is the thread id Codex titles it with when spawn.sh or
+# codex-anderton.sh started it. A pane that only shows the thread's name in its directory is not enough either.
 # shellcheck disable=SC2034 # the scripts that source this file read what it sets
 mux_context() {
   local sid=${1:-} provider=${2:-} tname=${3:-} tdir=${4:-} panes="" found socket
@@ -331,15 +331,11 @@ mux_context() {
   return 1
 }
 
-# Sets mux_hit to the one pane of $1 (JSON lines) that hosts the calling session, tried in order: herdr's session id
-# for it; for Codex then the thread's id in the title, for others a pane whose shell this shell runs under. The first
-# test any pane passes decides: two panes passing it is ambiguous, and none is picked.
+# Sets mux_hit to the one pane of $1 (JSON lines) that hosts the calling session: for Codex the one titled with the
+# thread's id; for others herdr's session id for it, then a pane whose shell this shell runs under. The first test any
+# pane passes decides: two panes passing it is ambiguous, and none is picked.
 mux_host_pane() {
   local panes=$1 sid=$2 provider=$3 found="" line title shell ancestors
-  if [ -n "$sid" ]; then
-    mux_pick "$(printf '%s\n' "$panes" | jq -c --arg s "$sid" 'select(.session == $s)')" "herdr's session id" && return 0
-    [ -z "$mux_why" ] || return 1
-  fi
   if [ "$provider" = codex ]; then
     [ -n "$sid" ] || return 1
     while IFS= read -r line; do
@@ -353,6 +349,10 @@ $panes
 EOF
     mux_pick "$found" "the thread id in its title"
     return
+  fi
+  if [ -n "$sid" ]; then
+    mux_pick "$(printf '%s\n' "$panes" | jq -c --arg s "$sid" 'select(.session == $s)')" "herdr's session id" && return 0
+    [ -z "$mux_why" ] || return 1
   fi
   ancestors=$(shell_ancestors)
   while IFS= read -r line; do
