@@ -283,6 +283,11 @@ Never create a tmux server, tmux session or herdr workspace to host workers, or
 wrap spawn.sh in one: when spawn.sh cannot find your pane, stop and tell the user. A project's Anderton
 labels the tab with its own name, as `<its name>/<worker>`.
 
+Run each of these scripts as one plain command by its absolute path, one script call
+per command, with no loop, chain or check of your own around it: the scripts make
+their own checks, and under Codex the rules your claim writes let a command through
+without approval only when it is that script call alone.
+
 The default worker runtime is the one you run on, whether you hold the
 repository's role or a project's; a Codex worker starts on your own Codex home.
 Pass `--provider claude`, `--provider codex` or `--provider agy` when picking a

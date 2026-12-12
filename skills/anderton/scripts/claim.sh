@@ -331,6 +331,11 @@ if [ -z "$rebind" ]; then emit_event "$claim_id" "$scope" start; fi
 if [ "$provider" = codex ]; then
   "$anderton_scripts/codex-worker.py" start-watch "$anderton_scripts/watch.sh" "$state"
   echo "$role claimed by Codex thread $sid."
+  if ! write_codex_rules "$codex_home"; then
+    echo "Warning: could not write $codex_home/rules/$codex_rules_name, the Codex rules that let this session run its lifecycle scripts without approval, so Codex asks before each." >&2
+  elif [ -n "$codex_rules_changed" ]; then
+    echo "Codex rules in $codex_home/rules/$codex_rules_name now allow this skill's lifecycle scripts, each run as one plain command. Codex reads rules when a thread starts or resumes, so they apply to this thread from its next resume."
+  fi
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"

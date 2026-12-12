@@ -127,8 +127,13 @@ state. NanoClaw deployment authority comes from `$HOME/.claude/anderton`.
 The Codex workflow uses the local thread APIs in Codex CLI 0.171.0 and needs
 Python 3. Anderton commands access the control socket, shared registry and worker
 worktrees. If the sandbox blocks that access, approve the specific host command
-through Codex's approval prompt. The launcher leaves your approval and sandbox
-settings alone. The sandbox also blocks the role's handoff file: to let the Anderton update it without an approval each
+through Codex's approval prompt. The launcher and `claim.sh` write one rules file of
+their own, `rules/agent-anderton.rules` in the Codex home, which allows the lifecycle scripts
+(`spawn.sh`, `retire.sh`, `adopt.sh`, `role-message.sh`, `waiting.sh`, and `worker.sh`
+with `status`, `output` or `message`) at their installed paths, each run as one plain command,
+without approval or sandbox. Codex reads it when a thread starts or resumes. Each of those
+scripts refuses a Codex thread that holds no Anderton role or acts on another role's workers.
+They leave every other approval and sandbox setting alone, `default.rules` included. The sandbox also blocks the role's handoff file: to let the Anderton update it without an approval each
 time, add the absolute path of `~/.local/state/anderton` to `writable_roots` under `[sandbox_workspace_write]` in that
 home's `config.toml`. Codex workers open with workspace writes and user-reviewed
 approvals. A Codex Anderton directs the operator to the worker pane for approvals

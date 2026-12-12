@@ -103,6 +103,11 @@ case $provider in
   claude | codex | agy) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+# A session holding no role starts only a Claude worker, and only from Claude: refused before anything is made.
+if [ -z "$role" ] && { [ "$provider" != claude ] || [ "$caller_provider" != claude ]; }; then
+  echo "Only the Anderton holding this repository or project can start this worker." >&2
+  exit 1
+fi
 if [ "$provider" != codex ] && [ -n "$speed" ]; then
   echo "Only Codex workers support --speed. Omit --speed for $provider workers." >&2
   exit 2
@@ -172,11 +177,6 @@ else
 fi
 if [ -z "$me" ]; then
   echo "This session has no name for the worker to report to. Name it with /rename, then rerun." >&2
-  exit 1
-fi
-
-if [ -z "$role" ] && { [ "$provider" != claude ] || [ "$caller_provider" != claude ]; }; then
-  echo "Only the Anderton holding this repository or project can start this worker." >&2
   exit 1
 fi
 
