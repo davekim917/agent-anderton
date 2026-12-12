@@ -95,8 +95,8 @@ esac
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/codex"
 # A fake herdr, so no check reaches this machine's own: with $FIXTURE_HERDR_PANES, its default server, at
-# $FIXTURE_HERDR_SOCKET, lists and shows those panes, and a tab created there is logged in $FIXTURE_HERDR_LOG; any
-# other command is logged in $FIXTURE_HERDR_LOG.other and fails.
+# $FIXTURE_HERDR_SOCKET, lists those panes, and a tab created there is logged in $FIXTURE_HERDR_LOG; any other
+# command is logged in $FIXTURE_HERDR_LOG.other and fails.
 export FIXTURE_HERDR_SOCKET="$tmp/herdr-default.sock" FIXTURE_HERDR_LOG="$tmp/herdr.log"
 cat > "$tmp/bin/herdr" <<'STUB'
 #!/usr/bin/env bash
@@ -104,11 +104,6 @@ case "$1 $2" in
   "status server") [ -n "${FIXTURE_HERDR_PANES:-}" ] || exit 1; printf 'status: running\nsocket: %s\n' "$FIXTURE_HERDR_SOCKET" ;;
   "pane list") [ -n "${FIXTURE_HERDR_PANES:-}" ] && [ "${HERDR_SOCKET_PATH:-}" = "$FIXTURE_HERDR_SOCKET" ] || exit 1; cat "$FIXTURE_HERDR_PANES" ;;
   "pane process-info") echo '{"result":{"process_info":{"shell_pid":1}}}' ;;
-  "pane get")
-    # A listed pane, in workspace w99 with $FIXTURE_HERDR_MOVED.
-    jq -ce --arg p "$3" --arg moved "${FIXTURE_HERDR_MOVED:-}" '.result.panes[] | select(.pane_id == $p)
-      | {result: {pane: (. + if $moved != "" then {workspace_id: "w99"} else {} end)}}' "$FIXTURE_HERDR_PANES" || exit 1
-    ;;
   "tab create")
     printf '%s\n' "${HERDR_SOCKET_PATH:-}" "$@" > "$FIXTURE_HERDR_LOG"
     echo '{"result":{"tab":{"tab_id":"w5:t9"},"root_pane":{"pane_id":"w5:p9"}}}'
@@ -207,15 +202,6 @@ printf 'Fixture task.\n' | codex_role env CLAUDE_PID="$claimer" CLAUDE_CODE_SESS
 jq -e '.spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-crossed.json" >/dev/null
 rm "$claims/workers/codex-crossed.json" "$FIXTURE_HERDR_LOG"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-crossed"
-# A herdr pane moved to another workspace since it was found opens no tab.
-status=0
-printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" FIXTURE_HERDR_MOVED=1 \
-  "$script/spawn.sh" --effort low --provider claude codex-herdr-moved > "$tmp/refused" 2>&1 || status=$?
-[ "$status" -eq 1 ]
-grep -q 'herdr pane w5:p1 is no longer in workspace w5' "$tmp/refused"
-[ ! -e "$FIXTURE_HERDR_LOG" ]
-[ ! -e "$claims/workers/codex-herdr-moved.json" ]
-[ ! -e "$ANDERTON_WORKTREES/wt-codex-herdr-moved" ]
 # Refused, with nothing opened and nothing offered in its place: a lone pane showing only the thread's name, which may be
 # another thread's (and the refusal names the one fix, reopening through codex-anderton.sh); inherited herdr or tmux
 # variables naming a pane of another thread; a pane herdr reports this thread's session for, untitled; and two panes

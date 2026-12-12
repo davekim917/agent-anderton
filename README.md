@@ -680,8 +680,7 @@ startup details for the operator. Existing background sessions use `claude attac
   count for Codex: its Codex hook runs in the daemon too. A Codex opened some other way is refused,
   with a request to reopen it with `codex-anderton.sh resume <thread>`. A shell with a Codex thread
   id is a Codex caller even when it carries a Claude session's variables.
-  A pane moved to another tmux session or herdr workspace before the window or tab opens refuses
-  too. No pane, or two that match equally, refuses the spawn: the Anderton stops and tells you, and never
+  A pane moved to another tmux session before the window opens refuses too. No pane, or two that match equally, refuses the spawn: the Anderton stops and tells you, and never
   creates a tmux server, tmux session or herdr workspace to host workers.
 - Inside herdr, the worker opens in a new tab of the caller's workspace, labelled
   `<name>`, or `<caller>/<name>` when the caller is a named project's Anderton, its name folded to

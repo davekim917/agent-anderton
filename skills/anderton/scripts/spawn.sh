@@ -388,11 +388,6 @@ if [ "$launcher" = herdr ]; then
   socket=$mux_socket
   # Every herdr call below, and the tab's own, goes to the server hosting this session.
   export HERDR_SOCKET_PATH=$socket
-  # The pane may have moved to another workspace since it was found: the tab opens only while it is still there.
-  if [ -n "$mux_pane" ] &&
-    [ "$(herdr pane get "$mux_pane" 2>/dev/null | jq -r '.result.pane.workspace_id // empty' 2>/dev/null || true)" != "$mux_workspace" ]; then
-    failed "herdr pane $mux_pane is no longer in workspace $mux_workspace, where spawn.sh found it, so no tab was opened."
-  fi
   # A tab's or window's process takes its environment from its multiplexer, not from this script: a non-default
   # Claude home is passed on, or the worker would register where neither the caller nor these scripts look.
   if [ -n "${config_env#*=}" ]; then

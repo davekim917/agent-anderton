@@ -111,7 +111,7 @@ case "$1 $2" in
   "agent get") cat "$FAKE/agent-get.$3" 2>/dev/null || { echo '{"error":{"code":"agent_not_found"}}' >&2; exit 1; } ;;
   "pane get")
     grep -qx "$3" "$FAKE/panes" 2>/dev/null || { echo '{"error":{"code":"pane_not_found"}}'; exit 1; }
-    printf '{"result":{"pane":{"pane_id":"%s","workspace_id":"%s"}}}\n' "$3" "${3%%:*}"
+    printf '{"result":{"pane":{"pane_id":"%s"}}}\n' "$3"
     ;;
   "pane process-info")
     pid=$(cat "$FAKE/pid.$4" 2>/dev/null) || { echo '{"error":{"code":"pane_not_found"}}'; exit 1; }
