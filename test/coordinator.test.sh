@@ -23,7 +23,7 @@ export ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_START_WAIT=1
 export ANDERTON_CODEX_ACCOUNTS="$tmp/no-codex-accounts"
 export FIXTURE_TMUX_LOG="$tmp/tmux.log"
 export FIXTURE_NOTICE_HOME="$tmp/notices"
-unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX HERDR_ENV ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
+unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
 export PATH="$tmp/bin:$PATH"
 mkdir -p "$HOME" "$tmp/bin" "$CLAUDE_CONFIG_DIR/sessions" "$CODEX_HOME/app-server-control" "$tmp/scripts" "$tmp/repo"
 cp "$repo"/skills/anderton/scripts/*.sh "$tmp/scripts/"
@@ -75,6 +75,24 @@ cat > "$tmp/bin/tmux" <<'STUB'
 case $1 in new-window) printf '%s\n' "$@" > "$FIXTURE_TMUX_LOG"; echo '@21 %21' ;; *) exit 2 ;; esac
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/codex"
+# A fake herdr, so no check reaches this machine's own: with $FIXTURE_HERDR_PANES, its default server, at
+# $FIXTURE_HERDR_SOCKET, lists those panes, and a tab created there is logged in $FIXTURE_HERDR_LOG; any other
+# command is logged in $FIXTURE_HERDR_LOG.other and fails.
+export FIXTURE_HERDR_SOCKET="$tmp/herdr-default.sock" FIXTURE_HERDR_LOG="$tmp/herdr.log"
+cat > "$tmp/bin/herdr" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "status server") [ -n "${FIXTURE_HERDR_PANES:-}" ] || exit 1; printf 'status: running\nsocket: %s\n' "$FIXTURE_HERDR_SOCKET" ;;
+  "pane list") [ -n "${FIXTURE_HERDR_PANES:-}" ] && [ "${HERDR_SOCKET_PATH:-}" = "$FIXTURE_HERDR_SOCKET" ] || exit 1; cat "$FIXTURE_HERDR_PANES" ;;
+  "pane process-info") echo '{"result":{"process_info":{"shell_pid":1}}}' ;;
+  "tab create")
+    printf '%s\n' "${HERDR_SOCKET_PATH:-}" "$@" > "$FIXTURE_HERDR_LOG"
+    echo '{"result":{"tab":{"tab_id":"w5:t9"},"root_pane":{"pane_id":"w5:p9"}}}'
+    ;;
+  "agent start" | "agent prompt") ;;
+  *) printf '%s\n' "$*" >> "$FIXTURE_HERDR_LOG.other"; exit 1 ;;
+esac
+STUB
 chmod +x "$tmp/scripts/codex-worker.py" "$tmp/bin/"*
 python3 - "$CODEX_HOME/app-server-control/app-server-control.sock" <<'PY'
 import socket
@@ -104,7 +122,7 @@ for provider in claude codex; do
   status=0
   codex_role "$script/spawn.sh" --effort low --provider "$provider" "no-mux-$provider" </dev/null > "$tmp/refused" 2>&1 || status=$?
   [ "$status" -eq 2 ]
-  grep -q 'inside herdr or tmux' "$tmp/refused"
+  grep -q 'Stop and tell the user. Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
   status=0
   codex_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --effort low --provider "$provider" --bg "bg-$provider" \
     </dev/null > "$tmp/refused" 2>&1 || status=$?
@@ -114,6 +132,50 @@ done
 [ ! -e "$ANDERTON_WORKTREES" ]
 [ ! -e "$claims/workers" ]
 [ ! -e "$FIXTURE_TMUX_LOG" ]
+# A Codex Anderton's tool shells run under its daemon, with none of its pane's variables. Its worker opens in the
+# workspace of the herdr pane that shows the thread (here by its name, in its directory, as a Codex started without
+# a thread-id title shows), on herdr's default server; a pane in another directory or running another agent does not.
+herdr_panes() { # herdr_panes <pane id> <agent> <cwd> <title>...: one pane per four arguments
+  local panes="[]"
+  while [ $# -ge 4 ]; do
+    panes=$(printf '%s' "$panes" | jq -c --arg p "$1" --arg a "$2" --arg c "$3" --arg t "$4" \
+      '. + [{pane_id: $p, workspace_id: ($p | split(":")[0]), agent: $a, cwd: $c, foreground_cwd: $c, terminal_title: ("⠴ " + $t), terminal_title_stripped: $t}]')
+    shift 4
+  done
+  printf '%s' "$panes" | jq -c '{result: {panes: .}}' > "$tmp/herdr-panes.json"
+}
+herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo" w6:p1 codex "$tmp" "fixture-codex | other" \
+  w8:p1 claude "$FIXTURE_ROOT" "fixture-codex | repo"
+printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" \
+  "$script/spawn.sh" --effort low --provider claude codex-in-herdr
+jq -e --arg socket "$FIXTURE_HERDR_SOCKET" '.launcher == "herdr" and .socket == $socket and .tab == "w5:t9"' \
+  "$claims/workers/codex-in-herdr.json" >/dev/null
+[ "$(head -n 1 "$FIXTURE_HERDR_LOG")" = "$FIXTURE_HERDR_SOCKET" ]
+[ "$(grep -A1 -x -- --workspace "$FIXTURE_HERDR_LOG" | tail -n 1)" = w5 ]
+[ ! -e "$FIXTURE_TMUX_LOG" ]
+rm "$claims/workers/codex-in-herdr.json" "$FIXTURE_HERDR_LOG"
+git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-in-herdr"
+# Two panes that match alike, or none, refuse: nothing opens, and nothing is offered in its place.
+mkdir -p "$FIXTURE_ROOT/sub"
+for panes in two none; do
+  if [ "$panes" = two ]; then
+    herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo" w6:p1 codex "$FIXTURE_ROOT/sub" "fixture-codex | repo"
+  else
+    herdr_panes w6:p1 codex "$tmp" "fixture-codex | other"
+  fi
+  status=0
+  printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" \
+    "$script/spawn.sh" --effort low --provider claude "codex-$panes-panes" > "$tmp/refused" 2>&1 || status=$?
+  [ "$status" -eq 2 ]
+  grep -q 'Stop and tell the user. Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
+  if [ "$panes" = two ]; then grep -q '2 panes match' "$tmp/refused"; fi
+  [ ! -e "$claims/workers/codex-$panes-panes.json" ] && [ ! -e "$ANDERTON_WORKTREES/wt-codex-$panes-panes" ]
+  [ ! -e "$FIXTURE_HERDR_LOG" ] && [ ! -e "$FIXTURE_TMUX_LOG" ]
+done
+rmdir "$FIXTURE_ROOT/sub"
+# Workers open only in the hosting pane's own herdr workspace or tmux session: no script makes a multiplexer for them.
+[ ! -e "$FIXTURE_HERDR_LOG.other" ]
+if grep -nE 'new-session|new-server|start-server|tmux +-L|workspace +create' "$repo"/skills/anderton/scripts/*; then exit 1; fi
 # --provider overrides a Codex Anderton's own runtime, the default for its workers.
 printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 "$script/spawn.sh" --effort low --provider claude codex-lead-claude
 jq -e '(.provider // "claude") == "claude" and .spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-lead-claude.json" >/dev/null

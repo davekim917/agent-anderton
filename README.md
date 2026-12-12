@@ -668,10 +668,16 @@ changed.
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at
 `$ANDERTON_WORKTREES/wt-<name>` (default: the folder that holds the repository). The base is
 `origin/HEAD`, else `origin/main`, `origin/master` or `HEAD`.
-New Claude workers launch interactively from herdr or tmux. A failed launch stops there, with
+New workers open beside the herdr or tmux pane the caller runs in. A failed launch stops there, with
 startup details for the operator. Existing background sessions use `claude attach`.
 
-- Inside herdr (`HERDR_ENV=1`), the worker opens in a new tab of the caller's workspace, labelled
+- The pane is the caller's own: from its `HERDR_*` or `TMUX` variables, else, as in a Codex
+  session whose tool shells run under its daemon, the herdr pane (default socket) or default tmux
+  server pane that herdr reports with the caller's session id, whose shell the caller runs under, or
+  for Codex that is titled with the thread's id or shows the thread's name in its directory. No pane,
+  or two that match equally, refuses the spawn: the Anderton stops and tells you, and never creates
+  a tmux server, tmux session or herdr workspace to host workers.
+- Inside herdr, the worker opens in a new tab of the caller's workspace, labelled
   `<name>`, or `<caller>/<name>` when the caller is a named project's Anderton, its name folded to
   lowercase letters, digits and hyphens. If Claude Code stops at a startup prompt, the spawn shows
   the screen, closes the tab and fails. If it cannot confirm the session stopped, it keeps the

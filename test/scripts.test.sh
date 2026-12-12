@@ -179,6 +179,7 @@ if [ "$1" = -S ]; then sock=$2; shift 2; fi
 case $1 in
   new-window)
     printf '%s\n' "$@" > "$FAKE_LOG.window"
+    printf '%s\n' "$sock" > "$FAKE_LOG.window-socket"
     if [ -n "${FAKE_TMUX_FAIL:-}" ]; then echo "no server" >&2; exit 1; fi
     # A Claude session started with --session-id in the window's directory writes its transcript at its first prompt,
     # the brief given as the last argument.
@@ -216,6 +217,7 @@ case $1 in
   list-panes)
     # With titles, "<server pid> <pane id> <title>" for that server's panes in $FAKE_LOG.panes-open; else prompt.sh's panes.
     case "$*" in
+      *socket_path*) cat "$FAKE_LOG.tmux-hosts" 2>/dev/null || true ;;
       *pane_title*) awk -v s="$sock" '$1 == s { $1 = ""; sub(/^ /, ""); print }' "$FAKE_LOG.panes-open" 2>/dev/null || true ;;
       *) cat "$FAKE_LOG.tmux-panes" 2>/dev/null ;;
     esac
@@ -1373,15 +1375,28 @@ done
 run "$scripts/spawn.sh" --effort high no-mux <<'BRIEF'
 Task.
 BRIEF
-check "without herdr or tmux, spawning is refused" eval '[ "$status" -eq 2 ] && contains "inside herdr or tmux"'
+check "without herdr or tmux, spawning is refused" eval '[ "$status" -eq 2 ] && contains "Stop and tell the user"'
 check "without launching or allocating a worker" eval '[ ! -e "$FAKE_LOG.tab" ] && [ ! -e "$FAKE_LOG.window" ] &&
   [ ! -e "$FAKE_LOG.bg" ] && [ ! -e "$work/wt-no-mux" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-mux.json" ]'
 run env HERDR_ENV=1 "$scripts/spawn.sh" --effort high bare-herdr <<'BRIEF'
 Task.
 BRIEF
-check "incomplete herdr without tmux is refused" eval '[ "$status" -eq 2 ] && contains "inside herdr or tmux"'
+check "incomplete herdr without tmux is refused" eval '[ "$status" -eq 2 ] && contains "Stop and tell the user"'
 check "without launching or allocating a worker" eval '[ ! -e "$FAKE_LOG.tab" ] && [ ! -e "$FAKE_LOG.window" ] &&
   [ ! -e "$FAKE_LOG.bg" ] && [ ! -e "$work/wt-bare-herdr" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/bare-herdr.json" ]'
+# A shell without $TMUX that runs under a tmux pane's shell opens the worker in that pane's session and server.
+printf '/tmp/fake-tmux-default\t4242\t$3\t%%31\t%s\tbash\t%s\tlead\n' "$$" "$alpha" > "$FAKE_LOG.tmux-hosts"
+run env FAKE_TMUX_WINDOW=@14 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high hosted-tmux <<'BRIEF'
+Task.
+BRIEF
+check "without \$TMUX, the tmux pane whose shell hosts the caller opens the worker" eval '[ "$status" -eq 0 ] &&
+  [ "$(cat "$FAKE_LOG.window-socket")" = /tmp/fake-tmux-default ] &&
+  [ "$(sed -n 8,9p "$FAKE_LOG.window" | tr "\n" " ")" = "-t \$3: " ]'
+check "recording that pane's server, which retire.sh closes it in" \
+  [ "$(jq -r '"\(.launcher) \(.tab) \(.socket) \(.server)"' "$CLAUDE_CONFIG_DIR/anderton/workers/hosted-tmux.json")" = "tmux @14 /tmp/fake-tmux-default 4242" ]
+rm "$FAKE_LOG.tmux-hosts" "$FAKE_LOG.window" "$FAKE_LOG.window-socket"
+git -C "$alpha" worktree remove --force "$work/wt-hosted-tmux"
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/hosted-tmux.json"
 
 : > "$FAKE_LOG.closed"
 run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t6 FAKE_HERDR_START_FAIL=1 "$scripts/spawn.sh" --effort high stuck-tab <<'BRIEF'

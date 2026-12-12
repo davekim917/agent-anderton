@@ -92,6 +92,16 @@ fi
 set -- --remote "unix://$daemon" -c 'tui.terminal_title=["thread-id"]' "$@"
 # Its tool shells name the home its claim records.
 export CODEX_HOME=$codex_home
+# Its tool shells run under the Codex daemon, not this pane, so they are given the pane's context, found as spawn.sh
+# finds it.
+if mux_context; then
+  if [ "$mux_launcher" = herdr ]; then
+    export HERDR_ENV=1 HERDR_SOCKET_PATH=$mux_socket HERDR_WORKSPACE_ID=$mux_workspace
+    [ -z "$mux_pane" ] || export HERDR_PANE_ID=$mux_pane
+  elif [ -z "${TMUX:-}" ]; then
+    export TMUX="$mux_socket,$mux_server,${mux_session#\$}" TMUX_PANE=$mux_pane
+  fi
+fi
 for variable in CODEX_HOME ANDERTON_CODEX_ACCOUNTS TMUX TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_SOCKET_PATH CLAUDE_CONFIG_DIR ANDERTON_WORKTREES ANDERTON_HANDOFF_DIR; do
   value=${!variable:-}
   [ -n "$value" ] || continue

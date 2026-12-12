@@ -275,9 +275,11 @@ Work that owns a PR, builds, fixes or iterates goes to a spawn.sh worker, never 
 **Start a session** with `scripts/spawn.sh --effort <level> <name> <brief-file>`
 (`--model`, `--base <ref>`). It makes a worktree beside the repository (under
 `$ANDERTON_WORKTREES` when set), starts a full session there, and appends to the
-brief that the worker reports to you by name. Launch workers interactively
-from herdr or tmux. Each worker opens in a new tab or window
-the user can watch and type into. A project's Anderton
+brief that the worker reports to you by name. Each worker opens in a new tab or
+window beside the herdr or tmux pane you run in, which spawn.sh finds even when
+your shell lacks that pane's variables, and the user can watch and type into it.
+Never create a tmux server, tmux session or herdr workspace to host workers, or
+wrap spawn.sh in one: when spawn.sh cannot find your pane, stop and tell the user. A project's Anderton
 labels the tab with its own name, as `<its name>/<worker>`.
 
 The default worker runtime is the one you run on, whether you hold the
