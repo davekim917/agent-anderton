@@ -166,7 +166,8 @@ esac
 FAKE
 chmod +x "$work/bin/herdr"
 # A fake tmux. Open windows are lines "<server socket> <server pid> <window id> <name>" in
-# $FAKE_LOG.windows-open; `new-window` takes the server from -S (pid 4242, which display-message reports), else from
+# $FAKE_LOG.windows-open; `new-window` takes the server from -S (pid 4242, as display-message reports from
+# $FAKE_LOG.tmux-hosts), else from
 # $TMUX ("socket,pid,session"); the others from -S.
 # `new-window` logs its arguments and opens window $FAKE_TMUX_WINDOW (default @7); with $FAKE_TMUX_LIVE the
 # session in it registers, with $FAKE_TMUX_GONE the window has already closed. `list-windows` prints
@@ -231,7 +232,7 @@ case $1 in
     mv "$FAKE_LOG.panes-open.tmp" "$FAKE_LOG.panes-open"
     ;;
   capture-pane) cat "$FAKE_SCREEN" ;;
-  display-message) echo 4242 ;;
+  display-message) awk -F '\t' -v p="$4" '$4 == p { print $2, $3 }' "$FAKE_LOG.tmux-hosts" 2>/dev/null ;;
   respawn-pane)
     printf '%s\n' "$@" > "$FAKE_LOG.respawn"; echo respawn >>"$FAKE_LOG.order"; printf '%s\n' "$*" >>"$FAKE_LOG.respawns"
     # A placeholder shell retitles the pane, as tmux shows the new process.

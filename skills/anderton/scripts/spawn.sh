@@ -57,18 +57,21 @@ caller_provider=$(invoking_provider)
 role=$(caller_claim "$root")
 main=$(holder_record "$root")
 # Workers open beside the pane that hosts this session, found from that pane rather than from this shell's variables,
-# which a Codex session's tool shells lack (mux_context).
-thread_name="" thread_dir="" thread_note=""
+# which a Codex session's tool shells may lack or inherit from another pane (mux_context).
+thread_name="" thread_dir=""
 if [ "$caller_provider" = codex ] && [ -n "$role" ]; then
-  # The thread's name as it is now, which the user may have changed since the claim.
+  # The thread's name as it is now, which the user may have changed since the claim: only for saying which pane
+  # likely is this session's when none is bound to it.
   if identity=$("$anderton_scripts/codex-worker.py" identity "$(jq -r '.codexHome // empty' "$role")" "$(invoking_session)" 2>/dev/null); then
     thread_name=$(printf '%s' "$identity" | jq -r '.name // empty') thread_dir=$(printf '%s' "$identity" | jq -r '.dir // empty')
-  else
-    thread_note="; the Codex daemon did not name this thread, so no pane was matched by its name"
   fi
 fi
 if ! mux_context "$(invoking_session)" "$caller_provider" "$thread_name" "$thread_dir"; then
-  echo "spawn.sh: could not find the herdr or tmux pane this session runs in ($mux_why$thread_note), so no worker was started. Stop and tell the user. Never create a tmux server, tmux session or herdr workspace to host workers." >&2
+  fix="Stop and tell the user."
+  if [ "$caller_provider" = codex ]; then
+    fix="Stop and tell the user to reopen this Codex Anderton in its pane with $anderton_scripts/codex-anderton.sh resume $(invoking_session), which titles the pane with its thread id, then retry."
+  fi
+  echo "spawn.sh: could not find the herdr or tmux pane this session runs in ($mux_why), so no worker was started. $fix Never create a tmux server, tmux session or herdr workspace to host workers." >&2
   exit 2
 fi
 launcher=$mux_launcher
@@ -496,10 +499,11 @@ else
   done
   # Found by asking tmux rather than from $TMUX, the window opens in the hosting session of that server.
   window_dir=$(printf '%s' "$dir" | sed 's/#/##/g')
-  # A tmux restarted since its pane was found can reuse the socket and session id: the window opens only in the server
-  # the record names.
-  if [ -n "$mux_session" ] && [ "$(tmux -S "$socket" display-message -p -t "$mux_pane" '#{pid}' 2>/dev/null || true)" != "$server" ]; then
-    failed "The tmux server hosting pane $mux_pane changed after spawn.sh found it, so no window was opened."
+  # A tmux restarted since its pane was found can reuse the socket and session id, and the pane's window can move to
+  # another session: the window opens only while the pane is still in the server and session found.
+  if [ -n "$mux_session" ] &&
+    [ "$(tmux -S "$socket" display-message -p -t "$mux_pane" '#{pid} #{session_id}' 2>/dev/null || true)" != "$server $mux_session" ]; then
+    failed "tmux pane $mux_pane is no longer in the server and session spawn.sh found it in, so no window was opened."
   fi
   if [ -n "$mux_session" ]; then
     set -- -S "$socket" new-window -d -P -F '#{window_id} #{pane_id}' -n "$label" -t "$mux_session:" -c "$window_dir" "$@"

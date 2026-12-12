@@ -115,8 +115,8 @@ codex plugin add agent-anderton@agent-anderton
 
 With the local Codex daemon running, open `skills/anderton/scripts/codex-anderton.sh`
 from a herdr or tmux pane in the repository and invoke `$agent-anderton:anderton`.
-The launcher gives that interactive thread the current pane's context for opening
-workers. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
+The launcher titles the pane with the thread's id, which is how `spawn.sh` finds the pane
+to open that thread's workers beside, and gives its tool shells the pane's context. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
 uses before launching Codex. Both coordinators read their claims and worker
 records there, under `anderton/`. A custom directory isolates standalone plugin
 state. NanoClaw deployment authority comes from `$HOME/.claude/anderton`.
@@ -671,12 +671,15 @@ starts a full Claude Code or Codex worker labelled `<name>` in a new git worktre
 New workers open beside the herdr or tmux pane the caller runs in. A failed launch stops there, with
 startup details for the operator. Existing background sessions use `claude attach`.
 
-- The pane is the caller's own: from its `HERDR_*` or `TMUX` variables, else, as in a Codex
-  session whose tool shells run under its daemon, the herdr pane (default socket) or default tmux
-  server pane that herdr reports with the caller's session id, whose shell the caller runs under, or
-  for Codex that is titled with the thread's id or shows the thread's name in its directory. No pane,
-  or two that match equally, refuses the spawn: the Anderton stops and tells you, and never creates
-  a tmux server, tmux session or herdr workspace to host workers.
+- The pane is the caller's own. A Claude or agy caller's comes from its `HERDR_*` or `TMUX`
+  variables, else the herdr or tmux pane herdr reports with its session id or whose shell it runs
+  under. A Codex caller's tool shells run under the Codex daemon, which may carry no pane's variables
+  or another pane's, so for Codex those variables only name which herdr socket and tmux server to ask
+  (else herdr's default socket and tmux's default server), and the pane must be bound to the thread:
+  herdr's session id for it, or the thread id in its title, as `codex-anderton.sh` sets it. A Codex
+  opened some other way is refused, with a request to reopen it with `codex-anderton.sh resume <thread>`.
+  No pane, or two that match equally, refuses the spawn: the Anderton stops and tells you, and never
+  creates a tmux server, tmux session or herdr workspace to host workers.
 - Inside herdr, the worker opens in a new tab of the caller's workspace, labelled
   `<name>`, or `<caller>/<name>` when the caller is a named project's Anderton, its name folded to
   lowercase letters, digits and hyphens. If Claude Code stops at a startup prompt, the spawn shows
