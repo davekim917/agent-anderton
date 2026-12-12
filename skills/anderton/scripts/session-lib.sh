@@ -256,14 +256,14 @@ shell_ancestors() {
 # Where the calling session runs: the herdr or tmux pane that hosts it. Sets mux_launcher (herdr or tmux), mux_socket,
 # mux_workspace (herdr), mux_server and mux_session (tmux, when found by asking tmux), mux_pane and mux_found (how it
 # was found); returns 1 with mux_why saying why when no single pane is found. Arguments, all optional: the session
-# id, the provider, and a Codex thread's name and directory.
+# id, the provider, and a Codex thread's current name and directory.
 # A Codex session's tool shells run under its app-server daemon, not its pane, so they inherit none of the pane's
 # variables: the pane is then the one herdr or tmux shows hosting that session. herdr reports no session id for a
 # Codex pane (its Codex hook runs in the daemon too), so a Codex pane is told by the thread id Codex titles it with
 # when spawn.sh or codex-anderton.sh started it, else by the thread's name on a Codex pane in the thread's directory.
 # shellcheck disable=SC2034 # the scripts that source this file read what it sets
 mux_context() {
-  local sid=${1:-} provider=${2:-} tname=${3:-} tdir=${4:-} ancestors panes socket
+  local sid=${1:-} provider=${2:-} tname=${3:-} tdir=${4:-} panes="" found socket
   mux_launcher="" mux_socket="" mux_workspace="" mux_server="" mux_session="" mux_pane="" mux_found="" mux_why="" mux_hit=""
   if [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_WORKSPACE_ID:-}" ] && [ -n "${HERDR_SOCKET_PATH:-}" ] &&
     command -v herdr >/dev/null 2>&1; then
@@ -276,43 +276,42 @@ mux_context() {
     mux_found=environment
     return 0
   fi
-  ancestors=$(shell_ancestors)
+  # Both multiplexers' panes are judged together, so a strong sign in one outranks a weak one in the other.
   if command -v herdr >/dev/null 2>&1; then
     socket=${HERDR_SOCKET_PATH:-}
     # With no socket named, herdr's CLI uses its default one, which herdr status names.
     [ -n "$socket" ] || socket=$(herdr status server 2>/dev/null | sed -n 's/^socket: //p' | head -n 1) || socket=""
-    if [ -n "$socket" ] &&
-      panes=$(HERDR_SOCKET_PATH=$socket herdr pane list 2>/dev/null | jq -c '.result.panes[]?
+    if [ -n "$socket" ]; then
+      found=$(HERDR_SOCKET_PATH=$socket herdr pane list 2>/dev/null | jq -c --arg socket "$socket" '.result.panes[]?
         | select((.pane_id | type) == "string" and (.workspace_id | type) == "string")
-        | {pane: .pane_id, workspace: .workspace_id, agent: (.agent // ""), session: (.agent_session.value // ""),
-           name: (.name // ""), cwd: (.foreground_cwd // .cwd // ""), title: (.terminal_title_stripped // .terminal_title // "")}' 2>/dev/null) &&
-      [ -n "$panes" ]; then
-      if mux_host_pane "$panes" "$ancestors" "$sid" "$provider" "$tname" "$tdir" herdr "$socket"; then
-        mux_launcher=herdr mux_socket=$socket
-        mux_pane=$(printf '%s' "$mux_hit" | jq -r .pane) mux_workspace=$(printf '%s' "$mux_hit" | jq -r .workspace)
-        return 0
-      fi
-      [ -z "$mux_why" ] || return 1
+        | {mux: "herdr", socket: $socket, pane: .pane_id, workspace: .workspace_id, agent: (.agent // ""),
+           session: (.agent_session.value // ""), name: (.name // ""), cwd: (.foreground_cwd // .cwd // ""),
+           title: (.terminal_title_stripped // .terminal_title // "")}' 2>/dev/null) || found=""
+      panes=$found
     fi
   fi
   if command -v tmux >/dev/null 2>&1; then
     # Only the default server is asked: a session another server hosts carries $TMUX. Codex draws a spinner before
     # its title while it works.
-    if panes=$(tmux list-panes -a -F '#{socket_path}	#{pid}	#{session_id}	#{pane_id}	#{pane_pid}	#{pane_current_command}	#{pane_current_path}	#{pane_title}' 2>/dev/null |
+    found=$(tmux list-panes -a -F '#{socket_path}	#{pid}	#{session_id}	#{pane_id}	#{pane_pid}	#{pane_current_command}	#{pane_current_path}	#{pane_title}' 2>/dev/null |
       jq -Rc 'split("\t") | select(length >= 8)
-        | {socket: .[0], server: .[1], session_id: .[2], pane: .[3], shell: .[4], agent: (if .[5] == "codex" then "codex" else "" end),
-           session: "", name: "", cwd: .[6], title: (.[7:] | join("\t")
-             | if length > 1 and .[1:2] == " " and (.[0:1] | explode[0]) >= 10240 and (.[0:1] | explode[0]) <= 10495 then .[2:] else . end)}' 2>/dev/null) &&
-      [ -n "$panes" ]; then
-      if mux_host_pane "$panes" "$ancestors" "$sid" "$provider" "$tname" "$tdir" tmux ""; then
-        mux_launcher=tmux mux_socket=$(printf '%s' "$mux_hit" | jq -r .socket) mux_server=$(printf '%s' "$mux_hit" | jq -r .server)
-        mux_session=$(printf '%s' "$mux_hit" | jq -r .session_id) mux_pane=$(printf '%s' "$mux_hit" | jq -r .pane)
-        return 0
-      fi
-      [ -z "$mux_why" ] || return 1
-    fi
+        | {mux: "tmux", socket: .[0], server: .[1], session_id: .[2], pane: .[3], shell: .[4],
+           agent: (if .[5] == "codex" then "codex" else "" end), session: "", name: "", cwd: .[6], title: (.[7:] | join("\t")
+             | if length > 1 and .[1:2] == " " and (.[0:1] | explode[0]) >= 10240 and (.[0:1] | explode[0]) <= 10495 then .[2:] else . end)}' 2>/dev/null) || found=""
+    if [ -n "$found" ]; then panes="$panes${panes:+
+}$found"; fi
   fi
-  mux_why="no herdr or tmux pane shows this session"
+  if [ -n "$panes" ] && mux_host_pane "$panes" "$(shell_ancestors)" "$sid" "$provider" "$tname" "$tdir"; then
+    mux_launcher=$(printf '%s' "$mux_hit" | jq -r .mux) mux_socket=$(printf '%s' "$mux_hit" | jq -r .socket)
+    mux_pane=$(printf '%s' "$mux_hit" | jq -r .pane)
+    if [ "$mux_launcher" = herdr ]; then
+      mux_workspace=$(printf '%s' "$mux_hit" | jq -r .workspace)
+    else
+      mux_server=$(printf '%s' "$mux_hit" | jq -r .server) mux_session=$(printf '%s' "$mux_hit" | jq -r .session_id)
+    fi
+    return 0
+  fi
+  [ -n "$mux_why" ] || mux_why="no herdr or tmux pane shows this session"
   return 1
 }
 
@@ -320,16 +319,15 @@ mux_context() {
 # for it, a pane whose shell this shell runs under, and for Codex the thread's id in the title, then its name on a Codex
 # pane in its directory. The first test any pane passes decides: two panes passing it is ambiguous, and none is picked.
 mux_host_pane() {
-  local panes=$1 ancestors=$2 sid=$3 provider=$4 tname=$5 tdir=$6 launcher=$7 socket=$8 found="" line pane title shell
+  local panes=$1 ancestors=$2 sid=$3 provider=$4 tname=$5 tdir=$6 found="" line title shell
   if [ -n "$sid" ]; then
     mux_pick "$(printf '%s\n' "$panes" | jq -c --arg s "$sid" 'select(.session == $s)')" "herdr's session id" && return 0
     [ -z "$mux_why" ] || return 1
   fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    if [ "$launcher" = herdr ]; then
-      pane=$(printf '%s' "$line" | jq -r .pane)
-      shell=$(HERDR_SOCKET_PATH=$socket herdr pane process-info --pane "$pane" 2>/dev/null |
+    if [ "$(printf '%s' "$line" | jq -r .mux)" = herdr ]; then
+      shell=$(HERDR_SOCKET_PATH=$(printf '%s' "$line" | jq -r .socket) herdr pane process-info --pane "$(printf '%s' "$line" | jq -r .pane)" 2>/dev/null |
         jq -r '.result.process_info.shell_pid // empty' 2>/dev/null) || shell=""
     else
       shell=$(printf '%s' "$line" | jq -r .shell)

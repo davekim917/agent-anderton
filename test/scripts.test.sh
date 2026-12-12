@@ -166,7 +166,8 @@ esac
 FAKE
 chmod +x "$work/bin/herdr"
 # A fake tmux. Open windows are lines "<server socket> <server pid> <window id> <name>" in
-# $FAKE_LOG.windows-open; `new-window` takes the server from $TMUX ("socket,pid,session"), the others from -S.
+# $FAKE_LOG.windows-open; `new-window` takes the server from -S (pid 4242, which display-message reports), else from
+# $TMUX ("socket,pid,session"); the others from -S.
 # `new-window` logs its arguments and opens window $FAKE_TMUX_WINDOW (default @7); with $FAKE_TMUX_LIVE the
 # session in it registers, with $FAKE_TMUX_GONE the window has already closed. `list-windows` prints
 # "<pid> <id> <name>" for that server's windows, or reports it dead ($FAKE_TMUX_NO_SERVER, its socket left
@@ -201,7 +202,9 @@ case $1 in
       done
     fi
     window=${FAKE_TMUX_WINDOW:-@7}
-    if [ -z "${FAKE_TMUX_GONE:-}" ]; then
+    if [ -z "${FAKE_TMUX_GONE:-}" ] && [ -n "$sock" ]; then
+      echo "$sock 4242 $window $7" >> "$FAKE_LOG.windows-open"
+    elif [ -z "${FAKE_TMUX_GONE:-}" ]; then
       echo "${TMUX%%,*} $(printf '%s' "$TMUX" | cut -d, -f2) $window $7" >> "$FAKE_LOG.windows-open"
     fi
     echo "$window ${FAKE_TMUX_PANE:-%70}"
@@ -228,6 +231,7 @@ case $1 in
     mv "$FAKE_LOG.panes-open.tmp" "$FAKE_LOG.panes-open"
     ;;
   capture-pane) cat "$FAKE_SCREEN" ;;
+  display-message) echo 4242 ;;
   respawn-pane)
     printf '%s\n' "$@" > "$FAKE_LOG.respawn"; echo respawn >>"$FAKE_LOG.order"; printf '%s\n' "$*" >>"$FAKE_LOG.respawns"
     # A placeholder shell retitles the pane, as tmux shows the new process.
@@ -1395,8 +1399,10 @@ check "without \$TMUX, the tmux pane whose shell hosts the caller opens the work
 check "recording that pane's server, which retire.sh closes it in" \
   [ "$(jq -r '"\(.launcher) \(.tab) \(.socket) \(.server)"' "$CLAUDE_CONFIG_DIR/anderton/workers/hosted-tmux.json")" = "tmux @14 /tmp/fake-tmux-default 4242" ]
 rm "$FAKE_LOG.tmux-hosts" "$FAKE_LOG.window" "$FAKE_LOG.window-socket"
-git -C "$alpha" worktree remove --force "$work/wt-hosted-tmux"
-rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/hosted-tmux.json"
+: > "$FAKE_LOG.killed"
+run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" hosted-tmux
+check "and retire.sh closes that window in that server" eval '[ "$status" -eq 0 ] && grep -qx "/tmp/fake-tmux-default @14" "$FAKE_LOG.killed" &&
+  [ ! -e "$work/wt-hosted-tmux" ]'
 
 : > "$FAKE_LOG.closed"
 run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t6 FAKE_HERDR_START_FAIL=1 "$scripts/spawn.sh" --effort high stuck-tab <<'BRIEF'

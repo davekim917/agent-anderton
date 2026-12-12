@@ -70,9 +70,17 @@ cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 case $1 in agents) echo '[]' ;; *) exit 2 ;; esac
 STUB
+# A fake tmux: its default server lists the panes in $FIXTURE_TMUX_PANES, as server pid 77.
 cat > "$tmp/bin/tmux" <<'STUB'
 #!/usr/bin/env bash
-case $1 in new-window) printf '%s\n' "$@" > "$FIXTURE_TMUX_LOG"; echo '@21 %21' ;; *) exit 2 ;; esac
+sock=""
+if [ "$1" = -S ]; then sock=$2; shift 2; fi
+case $1 in
+  new-window) printf '%s\n' "$sock" "$@" > "$FIXTURE_TMUX_LOG"; echo '@21 %21' ;;
+  list-panes) [ -n "${FIXTURE_TMUX_PANES:-}" ] || exit 1; cat "$FIXTURE_TMUX_PANES" ;;
+  display-message) echo 77 ;;
+  *) exit 2 ;;
+esac
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/codex"
 # A fake herdr, so no check reaches this machine's own: with $FIXTURE_HERDR_PANES, its default server, at
@@ -169,9 +177,26 @@ for panes in two none; do
   [ "$status" -eq 2 ]
   grep -q 'Stop and tell the user. Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
   if [ "$panes" = two ]; then grep -q '2 panes match' "$tmp/refused"; fi
-  [ ! -e "$claims/workers/codex-$panes-panes.json" ] && [ ! -e "$ANDERTON_WORKTREES/wt-codex-$panes-panes" ]
-  [ ! -e "$FIXTURE_HERDR_LOG" ] && [ ! -e "$FIXTURE_TMUX_LOG" ]
+  [ ! -e "$claims/workers/codex-$panes-panes.json" ]
+  [ ! -e "$ANDERTON_WORKTREES/wt-codex-$panes-panes" ]
+  [ ! -e "$FIXTURE_HERDR_LOG" ]
+  [ ! -e "$FIXTURE_TMUX_LOG" ]
 done
+# Panes of both multiplexers are judged together: the tmux pane titled with the thread's id hosts it, not a herdr pane
+# that only carries its name.
+herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo"
+# shellcheck disable=SC2016 # $1 is a tmux session id, not a parameter
+printf '%s\t77\t$1\t%%4\t1\tcodex\t%s\t⠴ %.29s...\n' "$tmp/tmux-default" "$FIXTURE_ROOT" "$FIXTURE_THREAD" > "$tmp/tmux-panes"
+printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" FIXTURE_TMUX_PANES="$tmp/tmux-panes" ANDERTON_START_WAIT=0 \
+  "$script/spawn.sh" --effort low --provider claude codex-in-tmux
+jq -e --arg socket "$tmp/tmux-default" '.launcher == "tmux" and .socket == $socket and .server == "77"' \
+  "$claims/workers/codex-in-tmux.json" >/dev/null
+[ "$(head -n 1 "$FIXTURE_TMUX_LOG")" = "$tmp/tmux-default" ]
+# shellcheck disable=SC2016 # $1 is a tmux session id, not a parameter
+[ "$(grep -A1 -x -- -t "$FIXTURE_TMUX_LOG" | tail -n 1)" = '$1:' ]
+[ ! -e "$FIXTURE_HERDR_LOG" ]
+rm "$claims/workers/codex-in-tmux.json" "$FIXTURE_TMUX_LOG" "$tmp/tmux-panes"
+git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-in-tmux"
 rmdir "$FIXTURE_ROOT/sub"
 # Workers open only in the hosting pane's own herdr workspace or tmux session: no script makes a multiplexer for them.
 [ ! -e "$FIXTURE_HERDR_LOG.other" ]
