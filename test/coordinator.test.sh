@@ -23,7 +23,7 @@ export ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_START_WAIT=1
 export ANDERTON_CODEX_ACCOUNTS="$tmp/no-codex-accounts"
 export FIXTURE_TMUX_LOG="$tmp/tmux.log"
 export FIXTURE_NOTICE_HOME="$tmp/notices"
-unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX HERDR_ENV ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
+unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
 export PATH="$tmp/bin:$PATH"
 mkdir -p "$HOME" "$tmp/bin" "$CLAUDE_CONFIG_DIR/sessions" "$CODEX_HOME/app-server-control" "$tmp/scripts" "$tmp/repo"
 cp "$repo"/skills/anderton/scripts/*.sh "$tmp/scripts/"
@@ -70,11 +70,48 @@ cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 case $1 in agents) echo '[]' ;; *) exit 2 ;; esac
 STUB
+# A fake tmux. The server at socket -S <path> lists the panes in $FIXTURE_TMUX_SERVERS/<basename of path>, the default
+# server those in $FIXTURE_TMUX_PANES, as tab-separated list-panes fields. display-message reports a listed pane's server
+# pid and session, or with $FIXTURE_TMUX_MOVED the pane in session $9.
+export FIXTURE_TMUX_SERVERS="$tmp/tmux-servers"
 cat > "$tmp/bin/tmux" <<'STUB'
 #!/usr/bin/env bash
-case $1 in new-window) printf '%s\n' "$@" > "$FIXTURE_TMUX_LOG"; echo '@21 %21' ;; *) exit 2 ;; esac
+sock=""
+if [ "$1" = -S ]; then sock=$2; shift 2; fi
+case $1 in
+  new-window) printf '%s\n' "$sock" "$@" > "$FIXTURE_TMUX_LOG"; echo '@21 %21' ;;
+  list-panes)
+    if [ -n "$sock" ]; then panes="$FIXTURE_TMUX_SERVERS/${sock##*/}"; else panes=${FIXTURE_TMUX_PANES:-}; fi
+    [ -n "$panes" ] && [ -f "$panes" ] || exit 1
+    cat "$panes"
+    ;;
+  display-message)
+    found=$(cat "$FIXTURE_TMUX_SERVERS"/* ${FIXTURE_TMUX_PANES:+"$FIXTURE_TMUX_PANES"} 2>/dev/null | awk -F '\t' -v p="$4" '$4 == p { print $2, $3; exit }')
+    if [ -n "${FIXTURE_TMUX_MOVED:-}" ]; then found="${found% *} \$9"; fi
+    echo "$found"
+    ;;
+  *) exit 2 ;;
+esac
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/codex"
+# A fake herdr, so no check reaches this machine's own: with $FIXTURE_HERDR_PANES, its default server, at
+# $FIXTURE_HERDR_SOCKET, lists those panes, and a tab created there is logged in $FIXTURE_HERDR_LOG; any other
+# command is logged in $FIXTURE_HERDR_LOG.other and fails.
+export FIXTURE_HERDR_SOCKET="$tmp/herdr-default.sock" FIXTURE_HERDR_LOG="$tmp/herdr.log"
+cat > "$tmp/bin/herdr" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "status server") [ -n "${FIXTURE_HERDR_PANES:-}" ] || exit 1; printf 'status: running\nsocket: %s\n' "$FIXTURE_HERDR_SOCKET" ;;
+  "pane list") [ -n "${FIXTURE_HERDR_PANES:-}" ] && [ "${HERDR_SOCKET_PATH:-}" = "$FIXTURE_HERDR_SOCKET" ] || exit 1; cat "$FIXTURE_HERDR_PANES" ;;
+  "pane process-info") echo '{"result":{"process_info":{"shell_pid":1}}}' ;;
+  "tab create")
+    printf '%s\n' "${HERDR_SOCKET_PATH:-}" "$@" > "$FIXTURE_HERDR_LOG"
+    echo '{"result":{"tab":{"tab_id":"w5:t9"},"root_pane":{"pane_id":"w5:p9"}}}'
+    ;;
+  "agent start" | "agent prompt") ;;
+  *) printf '%s\n' "$*" >> "$FIXTURE_HERDR_LOG.other"; exit 1 ;;
+esac
+STUB
 chmod +x "$tmp/scripts/codex-worker.py" "$tmp/bin/"*
 python3 - "$CODEX_HOME/app-server-control/app-server-control.sock" <<'PY'
 import socket
@@ -104,7 +141,8 @@ for provider in claude codex; do
   status=0
   codex_role "$script/spawn.sh" --effort low --provider "$provider" "no-mux-$provider" </dev/null > "$tmp/refused" 2>&1 || status=$?
   [ "$status" -eq 2 ]
-  grep -q 'inside herdr or tmux' "$tmp/refused"
+  grep -q 'Stop and tell the user to reopen this Codex Anderton' "$tmp/refused"
+  grep -q 'Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
   status=0
   codex_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --effort low --provider "$provider" --bg "bg-$provider" \
     </dev/null > "$tmp/refused" 2>&1 || status=$?
@@ -114,6 +152,129 @@ done
 [ ! -e "$ANDERTON_WORKTREES" ]
 [ ! -e "$claims/workers" ]
 [ ! -e "$FIXTURE_TMUX_LOG" ]
+# A Codex Anderton's tool shells run under its daemon, which may carry none of its pane's variables or another pane's.
+# Its worker opens beside the pane bound to its thread, the one titled with the thread's id (as codex-anderton.sh
+# titles it), on herdr's default server; a pane that only shows the thread's name in its directory is never chosen.
+herdr_panes() { # herdr_panes <pane id> <agent> <cwd> <title>...: one pane per four arguments
+  local panes="[]"
+  while [ $# -ge 4 ]; do
+    panes=$(printf '%s' "$panes" | jq -c --arg p "$1" --arg a "$2" --arg c "$3" --arg t "$4" \
+      '. + [{pane_id: $p, workspace_id: ($p | split(":")[0]), agent: $a, cwd: $c, foreground_cwd: $c, terminal_title: ("⠴ " + $t), terminal_title_stripped: $t}]')
+    shift 4
+  done
+  printf '%s' "$panes" | jq -c '{result: {panes: .}}' > "$tmp/herdr-panes.json"
+}
+titled() { printf '%.29s...' "$1"; } # titled <thread>: the title Codex gives a pane showing that thread
+other_thread=019a0000-2222-7222-8333-444455556666
+herdr_panes w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")" w6:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo" \
+  w8:p1 claude "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")"
+printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" \
+  "$script/spawn.sh" --effort low --provider claude codex-in-herdr
+jq -e --arg socket "$FIXTURE_HERDR_SOCKET" '.launcher == "herdr" and .socket == $socket and .tab == "w5:t9"' \
+  "$claims/workers/codex-in-herdr.json" >/dev/null
+[ "$(head -n 1 "$FIXTURE_HERDR_LOG")" = "$FIXTURE_HERDR_SOCKET" ]
+[ "$(grep -A1 -x -- --workspace "$FIXTURE_HERDR_LOG" | tail -n 1)" = w5 ]
+[ ! -e "$FIXTURE_TMUX_LOG" ]
+rm "$claims/workers/codex-in-herdr.json" "$FIXTURE_HERDR_LOG"
+git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-in-herdr"
+# Variables the daemon inherited from another pane only say which herdr to ask: the worker still opens beside the pane
+# titled with this thread, not the pane they name.
+herdr_panes w6:p1 codex "$FIXTURE_ROOT" "$(titled "$other_thread")" w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")"
+printf 'Fixture task.\n' | codex_role env HERDR_ENV=1 HERDR_WORKSPACE_ID=w6 HERDR_PANE_ID=w6:p1 HERDR_SOCKET_PATH="$FIXTURE_HERDR_SOCKET" \
+  FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" "$script/spawn.sh" --effort low --provider claude codex-inherited
+[ "$(grep -A1 -x -- --workspace "$FIXTURE_HERDR_LOG" | tail -n 1)" = w5 ]
+rm "$claims/workers/codex-inherited.json" "$FIXTURE_HERDR_LOG"
+git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-inherited"
+# herdr's Codex hook runs in the daemon too, so the session herdr reports for a pane can be another pane's: that
+# report never chooses a pane, the title does. And a Codex shell carrying an inherited Claude session's variables is
+# still this Codex thread's.
+with_session() { # with_session <pane> <session>: herdr reports that session for that pane
+  jq -c --arg p "$1" --arg s "$2" '.result.panes |= map(if .pane_id == $p then . + {agent_session: {agent: "codex", value: $s}} else . end)' \
+    "$tmp/herdr-panes.json" > "$tmp/herdr-panes.tmp" && mv "$tmp/herdr-panes.tmp" "$tmp/herdr-panes.json"
+}
+herdr_panes w6:p1 codex "$FIXTURE_ROOT" "$(titled "$other_thread")" w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")"
+with_session w6:p1 "$FIXTURE_THREAD"
+with_session w5:p1 "$other_thread"
+printf 'Fixture task.\n' | codex_role env CLAUDE_PID="$claimer" CLAUDE_CODE_SESSION_ID=fixture-claude HERDR_ENV=1 HERDR_WORKSPACE_ID=w6 \
+  HERDR_PANE_ID=w6:p1 HERDR_SOCKET_PATH="$FIXTURE_HERDR_SOCKET" FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" \
+  "$script/spawn.sh" --effort low --provider claude codex-crossed
+[ "$(grep -A1 -x -- --workspace "$FIXTURE_HERDR_LOG" | tail -n 1)" = w5 ]
+jq -e '.spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-crossed.json" >/dev/null
+rm "$claims/workers/codex-crossed.json" "$FIXTURE_HERDR_LOG"
+git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-crossed"
+# Refused, with nothing opened and nothing offered in its place: a lone pane showing only the thread's name, which may be
+# another thread's (and the refusal names the one fix, reopening through codex-anderton.sh); inherited herdr or tmux
+# variables naming a pane of another thread; a pane herdr reports this thread's session for, untitled; and two panes
+# titled with the thread.
+mkdir -p "$tmp/tmux-servers"
+# shellcheck disable=SC2016 # $0 is a tmux session id, not a parameter
+printf '/tmp/other-tmux\t20\t$0\t%%2\t1\tcodex\t%s\t%s\n' "$FIXTURE_ROOT" "$(titled "$other_thread")" > "$tmp/tmux-servers/other-tmux"
+for case in name-only session-only inherited-herdr inherited-tmux two; do
+  set -- FIXTURE_HERDR_PANES="$tmp/herdr-panes.json"
+  case $case in
+    name-only) herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo" ;;
+    session-only) herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo"; with_session w5:p1 "$FIXTURE_THREAD" ;;
+    inherited-herdr)
+      herdr_panes w6:p1 codex "$FIXTURE_ROOT" "$(titled "$other_thread")"
+      set -- HERDR_ENV=1 HERDR_WORKSPACE_ID=w6 HERDR_PANE_ID=w6:p1 HERDR_SOCKET_PATH="$FIXTURE_HERDR_SOCKET" "$@"
+      ;;
+    inherited-tmux) herdr_panes; set -- TMUX=/tmp/other-tmux,20,0 TMUX_PANE=%2 "$@" ;;
+    two) herdr_panes w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")" w6:p1 codex "$FIXTURE_ROOT" "Action Required | $(titled "$FIXTURE_THREAD")" ;;
+  esac
+  status=0
+  printf 'Fixture task.\n' | codex_role env "$@" "$script/spawn.sh" --effort low --provider claude "codex-$case" > "$tmp/refused" 2>&1 || status=$?
+  [ "$status" -eq 2 ]
+  grep -q 'Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
+  case $case in
+    name-only)
+      grep -q "w5:p1 only shows its name" "$tmp/refused"
+      grep -qF "codex-anderton.sh resume $FIXTURE_THREAD" "$tmp/refused"
+      ;;
+    two) grep -q '2 panes match' "$tmp/refused" ;;
+    *) grep -q 'no herdr or tmux pane is titled with this thread' "$tmp/refused" ;;
+  esac
+  [ ! -e "$claims/workers/codex-$case.json" ]
+  [ ! -e "$ANDERTON_WORKTREES/wt-codex-$case" ]
+  [ ! -e "$FIXTURE_HERDR_LOG" ]
+  [ ! -e "$FIXTURE_TMUX_LOG" ]
+done
+set --
+rm "$tmp/tmux-servers/other-tmux"
+# Panes of both multiplexers are judged together: the tmux pane titled with the thread's id hosts it.
+herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo"
+# shellcheck disable=SC2016 # $1 is a tmux session id, not a parameter
+printf '%s\t77\t$1\t%%4\t1\tcodex\t%s\t⠴ %s\n' "$tmp/tmux-default" "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")" > "$tmp/tmux-panes"
+printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" FIXTURE_TMUX_PANES="$tmp/tmux-panes" ANDERTON_START_WAIT=0 \
+  "$script/spawn.sh" --effort low --provider claude codex-in-tmux
+jq -e --arg socket "$tmp/tmux-default" '.launcher == "tmux" and .socket == $socket and .server == "77"' \
+  "$claims/workers/codex-in-tmux.json" >/dev/null
+[ "$(head -n 1 "$FIXTURE_TMUX_LOG")" = "$tmp/tmux-default" ]
+# shellcheck disable=SC2016 # $1 is a tmux session id, not a parameter
+[ "$(grep -A1 -x -- -t "$FIXTURE_TMUX_LOG" | tail -n 1)" = '$1:' ]
+[ ! -e "$FIXTURE_HERDR_LOG" ]
+rm "$claims/workers/codex-in-tmux.json" "$FIXTURE_TMUX_LOG"
+git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-in-tmux"
+# A pane whose window moved to another session since it was found opens nothing.
+status=0
+printf 'Fixture task.\n' | codex_role env FIXTURE_TMUX_PANES="$tmp/tmux-panes" FIXTURE_TMUX_MOVED=1 ANDERTON_START_WAIT=0 \
+  "$script/spawn.sh" --effort low --provider claude codex-moved > "$tmp/refused" 2>&1 || status=$?
+[ "$status" -eq 1 ]
+grep -q 'no longer in the server and session spawn.sh found it in' "$tmp/refused"
+[ ! -e "$FIXTURE_TMUX_LOG" ]
+[ ! -e "$claims/workers/codex-moved.json" ]
+[ ! -e "$ANDERTON_WORKTREES/wt-codex-moved" ]
+rm "$tmp/tmux-panes"
+# The other tests' Codex Andertons run in the fixture tmux server their $TMUX names, each in a pane titled with its
+# thread.
+other_scoped_thread=019a0000-cccc-7222-8333-444455556666
+# shellcheck disable=SC2016 # $0 is a tmux session id, not a parameter
+{
+  printf '/tmp/fixture-tmux\t10\t$0\t%%10\t1\tcodex\t%s\t%s\n' "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")"
+  printf '/tmp/fixture-tmux\t10\t$0\t%%11\t1\tcodex\t%s\t%s\n' "$FIXTURE_ROOT" "$(titled "$other_scoped_thread")"
+} > "$tmp/tmux-servers/fixture-tmux"
+# Workers open only in the hosting pane's own herdr workspace or tmux session: no script makes a multiplexer for them.
+[ ! -e "$FIXTURE_HERDR_LOG.other" ]
+if grep -nE 'new-session|new-server|start-server|tmux +-L|workspace +create' "$repo"/skills/anderton/scripts/*; then exit 1; fi
 # --provider overrides a Codex Anderton's own runtime, the default for its workers.
 printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 "$script/spawn.sh" --effort low --provider claude codex-lead-claude
 jq -e '(.provider // "claude") == "claude" and .spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-lead-claude.json" >/dev/null

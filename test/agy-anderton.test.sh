@@ -78,10 +78,13 @@ eventually() { # eventually <command...>: true once it is, within five seconds
 export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_WATCH_TICK=0.2
 export FAKE="$tmp/fake"
 unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX ANDERTON_AGY_SESSION ANDERTON_AGY_NAME ANDERTON_AGY_DIR ANDERTON_AGY_PID \
-  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SANDBOXED
+  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SANDBOXED TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH
 mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli/presence" "$tmp/bin" "$FAKE" "$CLAUDE_CONFIG_DIR/sessions" \
   "$tmp/guard/plugins/workflow-agents/hooks" "$tmp/repo"
 export PATH="$tmp/bin:$PATH"
+# No check reaches this machine's tmux: spawn.sh asks tmux for the pane hosting a caller without multiplexer variables.
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/tmux"
+chmod +x "$tmp/bin/tmux"
 
 # A fake herdr: one tab per create, its root pane w9:p5. agent get answers from $FAKE/agent-get.<pane>, else
 # agent_not_found; pane get from $FAKE/panes; pane process-info names the process in $FAKE/pid.<pane> as the pane's agy; prompts are logged one per line as "<pane> <text>".

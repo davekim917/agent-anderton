@@ -15,7 +15,7 @@ usage="usage: spawn.sh --effort low|medium|high|xhigh|max [--provider claude|cod
 model="" effort="" mode="" speed="" base="" provider="" codex_home="" launched_at="" launch_token="" claude_launch=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --bg) echo "spawn.sh: --bg is unsupported. Start workers inside herdr or tmux." >&2; exit 2 ;;
+    --bg) echo "spawn.sh: --bg is unsupported: workers open in a tab or window beside this session's herdr or tmux pane." >&2; exit 2 ;;
     --model | --effort | --mode | --speed | --base | --provider)
       [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
       case $1 in
@@ -52,25 +52,36 @@ case $effort in
   low | medium | high | xhigh | max) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
-if [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_WORKSPACE_ID:-}" ] && [ -n "${HERDR_SOCKET_PATH:-}" ] &&
-  command -v herdr >/dev/null 2>&1; then
-  launcher=herdr
+root=$(invoking_root)
+caller_provider=$(invoking_provider)
+role=$(caller_claim "$root")
+main=$(holder_record "$root")
+# Workers open beside the pane that hosts this session, found from that pane rather than from this shell's variables,
+# which a Codex session's tool shells may lack or inherit from another pane (mux_context).
+thread_name="" thread_dir=""
+if [ "$caller_provider" = codex ] && [ -n "$role" ]; then
+  # The thread's name as it is now, which the user may have changed since the claim: only for saying which pane
+  # likely is this session's when none is bound to it.
+  if identity=$("$anderton_scripts/codex-worker.py" identity "$(jq -r '.codexHome // empty' "$role")" "$(invoking_session)" 2>/dev/null); then
+    thread_name=$(printf '%s' "$identity" | jq -r '.name // empty') thread_dir=$(printf '%s' "$identity" | jq -r '.dir // empty')
+  fi
+fi
+if ! mux_context "$(invoking_session)" "$caller_provider" "$thread_name" "$thread_dir"; then
+  fix="Stop and tell the user."
+  if [ "$caller_provider" = codex ]; then
+    fix="Stop and tell the user to reopen this Codex Anderton in its pane with $anderton_scripts/codex-anderton.sh resume $(invoking_session), which titles the pane with its thread id, then retry."
+  fi
+  echo "spawn.sh: could not find the herdr or tmux pane this session runs in ($mux_why), so no worker was started. $fix Never create a tmux server, tmux session or herdr workspace to host workers." >&2
+  exit 2
+fi
+launcher=$mux_launcher
+if [ "$launcher" = herdr ]; then
   # herdr refuses an agent name that does not start with a letter or is over 32 characters.
   case $name in
     [a-z]*) [ ${#name} -le 32 ] || { echo "spawn.sh: inside herdr a worker name is at most 32 characters." >&2; exit 2; } ;;
     *) echo "spawn.sh: inside herdr a worker name starts with a letter." >&2; exit 2 ;;
   esac
-elif [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
-  launcher=tmux
-else
-  echo "spawn.sh: Start workers inside herdr or tmux." >&2
-  exit 2
 fi
-
-root=$(invoking_root)
-caller_provider=$(invoking_provider)
-role=$(caller_claim "$root")
-main=$(holder_record "$root")
 # An Anderton's workers run on its own runtime unless --provider names another. A Codex caller's claim names the
 # caller's own home (caller_matches_claim), which the Codex setup below resolves.
 if [ -z "$provider" ]; then
@@ -374,14 +385,16 @@ fi
 # A tab or window id is unique only within its server, so the record keeps which server it was opened in.
 write_record
 if [ "$launcher" = herdr ]; then
-  socket="${HERDR_SOCKET_PATH:-}"
+  socket=$mux_socket
+  # Every herdr call below, and the tab's own, goes to the server hosting this session.
+  export HERDR_SOCKET_PATH=$socket
   # A tab's or window's process takes its environment from its multiplexer, not from this script: a non-default
   # Claude home is passed on, or the worker would register where neither the caller nor these scripts look.
   if [ -n "${config_env#*=}" ]; then
-    out=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$dir" --label "$label" --no-focus \
+    out=$(herdr tab create --workspace "$mux_workspace" --cwd "$dir" --label "$label" --no-focus \
       --env "$config_env" 2>&1) || failed "Could not open a herdr tab: $out"
   else
-    out=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$dir" --label "$label" --no-focus 2>&1) ||
+    out=$(herdr tab create --workspace "$mux_workspace" --cwd "$dir" --label "$label" --no-focus 2>&1) ||
       failed "Could not open a herdr tab: $out"
   fi
   tab=$(printf '%s' "$out" | jq -r '.result.tab.tab_id // empty' 2>/dev/null || true)
@@ -474,8 +487,7 @@ $present" >&2
   fi
   where="herdr tab '$label' ($tab)"
 else
-  socket="${TMUX%%,*}"
-  server=$(printf '%s' "$TMUX" | cut -d, -f2)
+  socket=$mux_socket server=$mux_server
   # Given as separate arguments, the window's command runs without a shell, so the brief needs no quoting. tmux still
   # parses each argument: one ending in ";" ends the command unless written "\;", and -c expands formats, so "#" is "##".
   set -- "$provider" "$@" "$brief"
@@ -485,7 +497,20 @@ else
     case $arg in *';') arg="${arg%;}\\;" ;; esac
     set -- "$@" "$arg"
   done
-  out=$(tmux new-window -d -P -F '#{window_id} #{pane_id}' -n "$label" -c "$(printf '%s' "$dir" | sed 's/#/##/g')" "$@" 2>&1) ||
+  # Found by asking tmux rather than from $TMUX, the window opens in the hosting session of that server.
+  window_dir=$(printf '%s' "$dir" | sed 's/#/##/g')
+  # A tmux restarted since its pane was found can reuse the socket and session id, and the pane's window can move to
+  # another session: the window opens only while the pane is still in the server and session found.
+  if [ -n "$mux_session" ] &&
+    [ "$(tmux -S "$socket" display-message -p -t "$mux_pane" '#{pid} #{session_id}' 2>/dev/null || true)" != "$server $mux_session" ]; then
+    failed "tmux pane $mux_pane is no longer in the server and session spawn.sh found it in, so no window was opened."
+  fi
+  if [ -n "$mux_session" ]; then
+    set -- -S "$socket" new-window -d -P -F '#{window_id} #{pane_id}' -n "$label" -t "$mux_session:" -c "$window_dir" "$@"
+  else
+    set -- new-window -d -P -F '#{window_id} #{pane_id}' -n "$label" -c "$window_dir" "$@"
+  fi
+  out=$(tmux "$@" 2>&1) ||
     failed "Could not open a tmux window: $out"
   tab=$(printf '%s\n' "$out" | awk '$1 ~ /^@[0-9]+$/ && $2 ~ /^%[0-9]+$/ { t = $1; p = $2 } END { if (t != "") print t, p }' || true)
   pane=${tab#* } tab=${tab%% *}

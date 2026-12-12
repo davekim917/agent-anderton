@@ -33,8 +33,8 @@ reopen it in the pane with `agy --dangerously-skip-permissions --conversation=<i
 where `<id>` is this conversation's (`$ANTIGRAVITY_CONVERSATION_ID`, which agy also
 prints as it quits), then run `/anderton` again. Never retry outside the sandbox, and never change agy's
 mode or settings yourself. If `claim.sh` says this agy prompts, pass that on once. In Codex, use an interactive thread opened
-from herdr or tmux with `scripts/codex-anderton.sh` so its tools receive the pane's
-multiplexer context. Its tools need access to the selected Codex daemon socket,
+from herdr or tmux with `scripts/codex-anderton.sh`, which titles its pane with the
+thread id: that is how spawn.sh finds the pane your workers open beside. Its tools need access to the selected Codex daemon socket,
 the shared Anderton files, and the worker worktrees. Ask the operator to approve
 the specific host command if Codex's sandbox requires it. Use
 `$agent-anderton:anderton` in Codex and `/anderton` in Claude Code. The operator
@@ -275,9 +275,11 @@ Work that owns a PR, builds, fixes or iterates goes to a spawn.sh worker, never 
 **Start a session** with `scripts/spawn.sh --effort <level> <name> <brief-file>`
 (`--model`, `--base <ref>`). It makes a worktree beside the repository (under
 `$ANDERTON_WORKTREES` when set), starts a full session there, and appends to the
-brief that the worker reports to you by name. Launch workers interactively
-from herdr or tmux. Each worker opens in a new tab or window
-the user can watch and type into. A project's Anderton
+brief that the worker reports to you by name. Each worker opens in a new tab or
+window beside the herdr or tmux pane you run in, which spawn.sh finds even when
+your shell lacks that pane's variables, and the user can watch and type into it.
+Never create a tmux server, tmux session or herdr workspace to host workers, or
+wrap spawn.sh in one: when spawn.sh cannot find your pane, stop and tell the user. A project's Anderton
 labels the tab with its own name, as `<its name>/<worker>`.
 
 The default worker runtime is the one you run on, whether you hold the
