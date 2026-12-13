@@ -473,19 +473,10 @@ fixture_groups="$fixture_groups $unnamed_watch"
 printf '%s %s 0 %s\n' "$unnamed_watch" "$(agy_id "$record")" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$unnamed_watch")" \
   > "${record%.json}.watch"
 echo "$unnamed_watch" > "${record%.json}.watch.agy-inbox"
-# What it staged, read for no role in particular, names another role's session.
-rm -rf "$lead_pending"
-mkdir -p "$lead_pending"
-printf '%s\n' 00000000-0000-4000-8000-0000000000aa > "$lead_pending/id"
-printf 'Anderton notice 00000000-0000-4000-8000-0000000000aa.\n\n=== stale-foreign (worker)  /example  (waiting: permission prompt)\n' > "$lead_pending/message"
-printf '=== stale-foreign (worker)  /example  (waiting: permission prompt)' > "$lead_pending/blocked"
-printf '=== stale-foreign (worker)  /example  (waiting: permission prompt)\n' > "${lead_pending%.pending}.blocked"
 in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh"
 check "a reclaim replaces a watch that names no agy process" eventually eval '! kill -0 "$unnamed_watch" 2>/dev/null &&
   replacement=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) && [ -n "$replacement" ] && [ "$replacement" != "$unnamed_watch" ] &&
   grep -qF " $(agy_id "$record")@$lead_agy " "${record%.json}.watch"'
-check "and drops what that watch staged, which no listener then offers" eventually eval '
-  ! grep -qsF "stale-foreign" "$lead_pending/message" "${lead_pending%.pending}.blocked"'
 rm -f "$FAKE/screen.w9:p77"
 # The input box is read as empty only when it plainly is; worker.sh message types an Anderton's direction into an agy
 # worker's pane only then.

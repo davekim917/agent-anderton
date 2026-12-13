@@ -449,7 +449,6 @@ until take_watch; do
           case $owner in *@*) false ;; *) true ;; esac; }; }; then
         # A watch from another install of the plugin, one an update or a reload left running, would keep the job
         # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
-        case $runtime:$owner in agy:*@*) ;; agy:*) unscoped_stage=1 ;; esac
         kill -TERM "$other" 2>/dev/null
         for _ in $(seq 1 50); do
           kill -0 "$other" 2>/dev/null || break
@@ -468,10 +467,6 @@ until take_watch; do
   esac
 done
 [ "$runtime" != agy ] || echo "$$" > "$watcher.agy-inbox"
-# What an agy watch from before it named its agy process staged may name other roles' sessions: under these scripts it
-# could not tell which role it served. Nothing in it was committed and its sources stay where they were, so it is
-# dropped, and what still stands is staged again for this role.
-if [ -n "${unscoped_stage:-}" ]; then rm -rf "$pending" "$blocked_backlog"; fi
 probe_pid=""
 # A probe runs in its own process group, so a watch that ends must end it too.
 trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
