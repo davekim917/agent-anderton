@@ -20,7 +20,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 
 usage="usage: prompt.sh <name> [yes|no <fingerprint>]"
 name="${1:-}" answer="${2:-}" expected="${3:-}"
-if [ -z "$name" ] || [ $# -gt 3 ]; then
+case $name in -h | --help) echo "$usage"; exit 0 ;; esac
+if [ -z "$name" ] || [ $# -gt 3 ] || case $name in -*) true ;; *) false ;; esac; then
   echo "$usage" >&2
   exit 2
 fi

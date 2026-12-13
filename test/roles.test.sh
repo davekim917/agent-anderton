@@ -108,6 +108,47 @@ repository_mailbox=$(lib mailbox_dir "$repo" "")
 check "a message to a project role whose claim names no scope is refused, not put in the repository's mailbox" eval '
   [ "$status" -ne 0 ] && ! grep -qsF "Example question for a project role." "$repository_mailbox"/[0-9]*.json'
 
+# Asking a script how to use it sends nothing: -h and --help print the usage, and a message that is only an option, or
+# empty, is refused. A message that starts with a dash goes after --.
+spawn; helpee=$pid; session "$helpee" helpee-1 helpee
+claim "$helpee" helpee-1 --project helpee
+helpee_mailbox=$(lib mailbox_dir "$repo" helpee)
+send_as_sender() { (cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/role-message.sh" "$@"); }
+for flag in --help -h; do
+  set +e
+  out=$(send_as_sender --to helpee "$flag" 2>/dev/null)
+  status=$?
+  bare=$(send_as_sender "$flag" 2>/dev/null)
+  bare_status=$?
+  set -e
+  check "role-message.sh $flag prints its usage and exits 0" eval '[ "$status" -eq 0 ] && [ "$bare_status" -eq 0 ] &&
+    contains "usage: role-message.sh" && case $bare in "usage: role-message.sh"*) true ;; *) false ;; esac'
+done
+for body in --verbose -x ''; do
+  set +e
+  out=$(send_as_sender --to helpee "$body" 2>&1 >/dev/null)
+  status=$?
+  set -e
+  check "role-message.sh refuses the message '$body' with its usage" eval '[ "$status" -eq 2 ] && contains "usage: role-message.sh"'
+done
+check "and none of those reached the role's mailbox" eval '! ls "$helpee_mailbox"/[0-9]*.json >/dev/null 2>&1'
+set +e
+out=$(send_as_sender --to helpee -- '-- Example: a message that starts with dashes.' 2>&1)
+status=$?
+set -e
+check "a message that starts with a dash is sent after --" eval '[ "$status" -eq 0 ] &&
+  grep -qF -- "-- Example: a message that starts with dashes." "$helpee_mailbox"/[0-9]*.json'
+set +e
+out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/prompt.sh" --help 2>/dev/null)
+status=$?
+set -e
+check "prompt.sh --help prints its usage, not a search for a session named --help" eval '[ "$status" -eq 0 ] && contains "usage: prompt.sh"'
+set +e
+out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/worker.sh" message example-worker --help 2>&1)
+status=$?
+set -e
+check "worker.sh message refuses a direction that is only an option" eval '[ "$status" -eq 2 ] && contains "usage: worker.sh"'
+
 # A project may be named "repository": waiting.sh's release command for it names the project, not the repository's role.
 spawn; named=$pid; session "$named" named-1 named
 claim "$named" named-1 --project repository

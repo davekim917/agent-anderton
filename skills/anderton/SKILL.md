@@ -104,7 +104,7 @@ your judgment.
 Send with `scripts/role-message.sh --to <name or scope> '<message>'`. It reaches an Anderton
 in your own claim's repository, wherever you run it from, whatever runtime either of you runs; `--root <path>` reaches one in
 another repository, and with no `--to` it goes to the repository's Anderton of `--root`, or of
-your own repository. A name or scope is never looked up machine-wide. A role with no live holder
+your own repository. `-h` prints the usage; a message that starts with `-` goes after `--`. A name or scope is never looked up machine-wide. A role with no live holder
 keeps the message for whoever claims it next. The message goes into the role's mailbox, and the
 recipient's watch delivers it, oldest first, when that Anderton is idle. It is the role's, so
 whoever holds the role then receives it; one delivered as the role changes hands can arrive

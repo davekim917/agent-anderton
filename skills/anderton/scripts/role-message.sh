@@ -9,18 +9,25 @@ set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
+help() {
+  echo "usage: role-message.sh [--to <name or scope> | --project <scope>] [--root <path>] [--] '<message>'"
+  echo "With neither --to nor --project it goes to the repository Anderton of --root, or of this session's repository."
+  echo "A message that starts with '-' goes after --, so it is never read as an option."
+}
 usage() {
-  echo "usage: role-message.sh [--to <name or scope> | --project <scope>] [--root <path>] '<message>'" >&2
-  echo "With neither --to nor --project it goes to the repository Anderton of --root, or of this session's repository." >&2
+  help >&2
   exit 2
 }
 to="" scope="" target_root=""
-while [ "$#" -gt 1 ]; do
+while [ "$#" -gt 0 ]; do
   case $1 in
+    -h | --help) help; exit 0 ;;
     --to) [ -n "${2:-}" ] || usage; to=$2; shift 2 ;;
     --project) [ -n "${2:-}" ] || usage; scope=$2; shift 2 ;;
     --root) [ -n "${2:-}" ] || usage; target_root=$(project_root "$2"); shift 2 ;;
-    *) usage ;;
+    --) shift; break ;;
+    -*) usage ;;
+    *) break ;;
   esac
 done
 [ "$#" -eq 1 ] || usage

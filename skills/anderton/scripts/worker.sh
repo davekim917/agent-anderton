@@ -37,6 +37,8 @@ RECORDS
 fi
 case $name in '' | -* | *[!a-z0-9-]*) usage ;; esac
 case "$action:$#" in status:2 | output:2 | message:3) ;; *) usage ;; esac
+# A direction that is one dash-led word is an option typed in the wrong place, not something to send.
+if [ "$action" = message ]; then case $3 in '' | -*[[:space:]]*) ;; -*) usage ;; esac; fi
 root=$(invoking_root)
 role=$(caller_claim "$root")
 record="$holders/workers/$name.json"
