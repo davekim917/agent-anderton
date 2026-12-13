@@ -137,15 +137,7 @@ claims="$CLAUDE_CONFIG_DIR/anderton"
 root_claim="$claims/$(printf '%s' "$PWD" | git hash-object --stdin).json"
 claude_role "$script/claim.sh"
 refused_claim codex_role "$script/claim.sh"
-# A Codex claim makes its home title panes with the thread id, which mux_context finds a Codex Anderton by, and says
-# once how this running TUI picks that up; claiming again finds it in place and says nothing.
-codex_role "$script/claim.sh" --project tools > "$tmp/claimed" 2>&1
-grep -qxF '[tui]' "$CODEX_HOME/config.toml"
-grep -qxF 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]' "$CODEX_HOME/config.toml"
-[ "$(grep -c 'thread-id' "$tmp/claimed")" = 1 ]
-grep -qF "resume it in its pane before spawning a worker: CODEX_HOME=$CODEX_HOME codex resume $FIXTURE_THREAD --remote unix://$CODEX_HOME/app-server-control/app-server-control.sock" "$tmp/claimed"
-codex_role "$script/claim.sh" --project tools > "$tmp/claimed" 2>&1
-if grep -q 'thread-id' "$tmp/claimed"; then exit 1; fi
+codex_role "$script/claim.sh" --project tools
 refused_claim codex_role "$script/claim.sh" --take-over
 for provider in claude codex; do
   status=0
@@ -1217,5 +1209,19 @@ touch "$FIXTURE_NOTICE_HOME/finish"
 wait_for_file "$FIXTURE_NOTICE_HOME/second"
 [ "$(grep -c 'delayed-fixture.*waiting on approval' "$FIXTURE_NOTICE_HOME/second")" = 2 ]
 if grep -q 'the first message' "$FIXTURE_NOTICE_HOME/second"; then exit 1; fi
+
+# A Codex claim makes its home title panes with the thread id, which mux_context finds a Codex Anderton by, and says
+# once how the running TUI picks that up; claiming again finds it in place and says nothing.
+title_home="$tmp/title-home"
+title_thread=019a0000-7777-7222-8333-444455556666
+mkdir -p "$title_home"
+title_claim() { env CODEX_HOME="$title_home" CODEX_THREAD_ID="$title_thread" "$script/claim.sh" --project title-fixture > "$tmp/claimed" 2>&1; }
+title_claim
+grep -qxF '[tui]' "$title_home/config.toml"
+grep -qxF 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]' "$title_home/config.toml"
+[ "$(grep -c 'thread-id' "$tmp/claimed")" = 1 ]
+grep -qF "resume it in its pane before spawning a worker: CODEX_HOME=$title_home codex resume $title_thread --remote unix://$title_home/app-server-control/app-server-control.sock" "$tmp/claimed"
+title_claim
+if grep -q 'thread-id' "$tmp/claimed"; then exit 1; fi
 
 echo "coordinator: mixed claims, provider selection, adoption, handoff, and receipts passed"
