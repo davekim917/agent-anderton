@@ -236,23 +236,28 @@ herdr_claude_pane() {
   echo "${state:-unknown}"
 }
 
-# True when codex_pane's answer $1 is a pane whose title shows thread $2 as Codex's thread-id item does: its id cut to
-# 29 characters and "...", as an item of its own. Codex joins title items with " | ", or with a space beside its activity
-# spinner (a braille frame, or / - \ | where it writes titles in ASCII, after a microphone mark while listening), so
-# the id can come first, last or between other items; a thread name that only contains the id is not this thread.
+# True when codex_pane's answer $1 is the pane titled as Codex titles thread $2: its id cut to 29 characters and
+# "...", after "Action Required | " while it waits on the user.
 shows_thread() {
-  local id title before after mark left="" right=""
+  [ ${#2} -ge 29 ] || return 1
+  case $1 in "present $(printf '%.29s' "$2")..." | "present "*" | $(printf '%.29s' "$2")...") return 0 ;; esac
+  return 1
+}
+
+# True when title $1, as herdr or tmux reports it, holds thread $2's id as one of its items, as Codex renders an
+# operator's own terminal_title: its items joined with " | ", its activity spinner and a listening microphone's mark
+# joined to their neighbours with a space. Only for finding a Codex session's own pane (mux_host_pane), where two
+# matching panes refuse: closing a pane goes by shows_thread, since spawn.sh starts each worker with the id as its whole
+# title.
+title_names_thread() {
+  local title="| $1 |" id mark
   [ ${#2} -ge 29 ] || return 1
   id="$(printf '%.29s' "$2")..."
-  case $1 in "present "*"$id"*) title=${1#present } ;; *) return 1 ;; esac
-  before=${title%%"$id"*} after=${title#*"$id"}
-  [ -n "$before" ] || left=1
-  [ -n "$after" ] || right=1
-  for mark in "|" "/" "-" "\\" "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
-    case $before in *"$mark ") left=1 ;; esac
-    case $after in " $mark"*) right=1 ;; esac
+  for mark in "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
+    title=${title//" $mark "/" | "}
   done
-  [ -n "$left" ] && [ -n "$right" ]
+  case $title in *"| $id |"*) return 0 ;; esac
+  return 1
 }
 
 # The pids from this shell up to init, one per line.
@@ -353,7 +358,7 @@ mux_host_pane() {
       [ -n "$line" ] || continue
       [ "$(printf '%s' "$line" | jq -r .agent)" = codex ] || continue
       title=$(printf '%s' "$line" | jq -r .title)
-      if shows_thread "present $title" "$sid"; then found="$found$line
+      if title_names_thread "$title" "$sid"; then found="$found$line
 "; fi
     done <<EOF
 $panes

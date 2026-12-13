@@ -760,9 +760,11 @@ def _escaped(text, j):
 def _string_value(token):
     if token.startswith(('"""', "'''")):
         raise ConfigShape("a multi-line string where a name was expected")
-    if token.startswith("'"):
-        return token[1:-1]
     inner, out, i = token[1:-1], [], 0
+    if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", inner):
+        raise ConfigShape("a string holding a control character")
+    if token.startswith("'"):
+        return inner
     while i < len(inner):
         if inner[i] != "\\":
             out.append(inner[i])
@@ -955,6 +957,10 @@ def with_title_item(text):
     return body + "[tui]" + newline + line + newline, None, added
 
 
+def _file_state(status):
+    return status.st_mode, status.st_uid, status.st_gid, status.st_nlink
+
+
 def _same(left, right):
     """Equal as TOML values, a nan included."""
     return json.dumps(left, sort_keys=True, default=str) == json.dumps(right, sort_keys=True, default=str)
@@ -1024,7 +1030,8 @@ def ensure_title_item(home):
             now = target.read_bytes()
         except FileNotFoundError:
             now = None
-        if now != original:
+        later = target.stat() if now is not None else None
+        if now != original or (status is not None and (later is None or _file_state(later) != _file_state(status))):
             raise ValueError(f"{path} changed while it was being edited, so it was left alone; claim again")
         os.replace(temporary, target)
     except BaseException:

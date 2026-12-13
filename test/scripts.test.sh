@@ -436,22 +436,24 @@ EOF
 }
 no_match() { ! grep -q -- "$1" "$2"; } # no_match <pattern> <file>
 
-# A Codex pane's title shows its thread id, cut to 29 characters and "...", as a word among the operator's other title
-# items: joined with " | ", or a space beside the activity spinner. The id glued into a longer word, or another id, is
-# not this thread's pane, which retire.sh would close.
+# A Codex Anderton's own pane is found by its thread id, cut to 29 characters and "...", as one item of the operator's
+# title: Codex joins items with " | ", and its activity spinner and microphone mark with a space. A thread name that only
+# contains another thread's id is not that thread's pane.
 title_id=019a0000-1111-7222-8333-444455556666
-not_shows_thread() { ! shows_thread "$@"; }
-check "a title that is only the thread id" shows_thread "present 019a0000-1111-7222-8333-44445..." "$title_id"
-check "a title with the id last" shows_thread "present [ ! ] Action Required | fixture | 019a0000-1111-7222-8333-44445..." "$title_id"
-check "a title with the id first" shows_thread "present 019a0000-1111-7222-8333-44445... | fixture" "$title_id"
-check "a title with the id between items" shows_thread "present fixture | 019a0000-1111-7222-8333-44445... | main" "$title_id"
-check "a title with the id after the activity spinner" shows_thread "present fixture ⠴ 019a0000-1111-7222-8333-44445..." "$title_id"
-check "a title with the id before the activity spinner" shows_thread "present 019a0000-1111-7222-8333-44445... ⠴ fixture" "$title_id"
-check "a title with the id after a microphone mark" shows_thread "present ● 019a0000-1111-7222-8333-44445... | fixture" "$title_id"
-check "a title whose thread name only contains the id" not_shows_thread "present See 019a0000-1111-7222-8333-44445... logs | fixture" "$title_id"
-check "a title with the id glued into a longer word" not_shows_thread "present x019a0000-1111-7222-8333-44445...x" "$title_id"
-check "a title with another thread's id" not_shows_thread "present fixture | 019a0000-1111-7222-8333-55555..." "$title_id"
-check "a pane that is gone" not_shows_thread "gone" "$title_id"
+not_titled() { ! title_names_thread "$@"; }
+check "a title that is only the thread id" title_names_thread "019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with the id after Codex's default items, waiting on the user" \
+  title_names_thread "[ ! ] Action Required | fixture name | fixture | 019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with the id first" title_names_thread "019a0000-1111-7222-8333-44445... | fixture" "$title_id"
+check "a title with the id after the activity spinner" title_names_thread "fixture ⠴ 019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with the id before the activity spinner" title_names_thread "019a0000-1111-7222-8333-44445... ⠴ fixture" "$title_id"
+check "a title with the id after a microphone mark and the spinner" title_names_thread "● ⠋ 019a0000-1111-7222-8333-44445... | fixture" "$title_id"
+check "a title whose thread name holds the id before the id item itself" \
+  title_names_thread "See 019a0000-1111-7222-8333-44445... logs | fixture | 019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title whose thread name only contains the id" not_titled "See 019a0000-1111-7222-8333-44445... logs | fixture" "$title_id"
+check "a title whose thread name sets the id between dashes" not_titled "See - 019a0000-1111-7222-8333-44445... - logs | fixture" "$title_id"
+check "a title with the id glued into a longer word" not_titled "fixture |019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with another thread's id" not_titled "fixture | 019a0000-1111-7222-8333-55555..." "$title_id"
 
 # A holder left by an earlier version in the machine-wide file still holds its project.
 printf '{"pid":%s,"sessionId":"cccc-3","claimedAt":"%s"}\n' "$p_holder" "$recent" > "$CLAUDE_CONFIG_DIR/anderton.json"

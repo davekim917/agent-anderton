@@ -1023,6 +1023,7 @@ class TitleConfigTest(unittest.TestCase):
                      '[tui]\nterminal_title = "thread-id"\n',
                      '[tui]\nanimations = false\n[tui]\nx = 1\n',
                      '[[tui]]\nx = 1\n',
+                     '[tui]\nterminal_title = ["a\tb\x01"]\n',
                      # JSON reads this escape, TOML has no such escape.
                      '[tui]\nterminal_title = ["thread-id", "a\\/b"]\n'):
             with self.subTest(text):
