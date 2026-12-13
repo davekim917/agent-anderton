@@ -130,9 +130,11 @@ worktrees. If the sandbox blocks that access, approve the specific host command
 through Codex's approval prompt. The launcher leaves your approval and sandbox
 settings alone. The sandbox also blocks the role's handoff file: to let the Anderton update it without an approval each
 time, add the absolute path of `~/.local/state/anderton` to `writable_roots` under `[sandbox_workspace_write]` in that
-home's `config.toml`. Codex workers open with workspace writes and user-reviewed
-approvals. A Codex Anderton directs the operator to the worker pane for approvals
-and input requests.
+home's `config.toml`. Codex workers open with workspace writes and request Codex's automatic
+approval reviewer, which approves or denies their escalations. A command your
+managed Codex requirements (`/etc/codex/requirements.toml`) mark `prompt-user`
+still needs you; a Codex Anderton directs the operator to the worker pane for
+those and for input requests.
 
 The watcher commits a Codex notification after its exact input is visible in a
 terminal turn on the claimed thread. A turn the operator interrupted still
@@ -703,7 +705,7 @@ startup details for the operator. Existing background sessions use `claude attac
   supplied. A Codex or agy Anderton starts them with no `--permission-mode`, so Claude applies
   your settings' `permissions.defaultMode`, unless `--mode auto`, `default`, `acceptEdits` or `plan`
   names one. `--mode bypassPermissions` is refused there, and the worker starts with
-  `disableBypassPermissionsMode` set on its command line, so a settings default of bypass does not apply. Codex workers use workspace writes and user-reviewed approvals.
+  `disableBypassPermissionsMode` set on its command line, so a settings default of bypass does not apply. Codex workers use workspace writes and request Codex's automatic approval reviewer; managed `prompt-user` rules still need you.
 - `--effort` is required (`low`, `medium`, `high`, `xhigh` or `max`), so a worker never runs at the
   default just because nobody chose. The Anderton picks it from your request and says so; a level you
   name wins.
