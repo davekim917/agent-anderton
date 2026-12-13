@@ -145,6 +145,15 @@ out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$s
 status=$?
 set -e
 check "prompt.sh --help prints its usage, not a search for a session named --help" eval '[ "$status" -eq 0 ] && contains "usage: prompt.sh"'
+# No path names a session with a leading dash: spawn.sh and adopt.sh refuse to make one, and prompt.sh refuses to look one up.
+for argv in "spawn.sh --effort high -example" "adopt.sh -example" "adopt.sh --provider codex -example example-thread" "prompt.sh -example" "prompt.sh --help yes example-fingerprint"; do
+  set +e
+  # shellcheck disable=SC2086 # one argument per word, as typed
+  out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts"/$argv 2>&1 </dev/null)
+  status=$?
+  set -e
+  check "$argv refuses a dash-led session name with the usage" eval '[ "$status" -eq 2 ] && contains "usage: ${argv%% *}"'
+done
 set +e
 out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/worker.sh" message example-worker --help 2>&1)
 status=$?
