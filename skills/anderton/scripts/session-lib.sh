@@ -244,23 +244,6 @@ shows_thread() {
   return 1
 }
 
-# True when title $1, as herdr or tmux reports it, has an item that is exactly thread $2's id, whole or cut to the 29
-# characters and "..." of Codex's thread-id item, as Codex renders an operator's own terminal_title: its items joined
-# with " | ", its activity spinner and a listening microphone's mark joined to their neighbours with a space. Only for finding a Codex session's own pane (mux_host_pane), where two
-# matching panes refuse: closing a pane goes by shows_thread, since spawn.sh starts each worker with the id as its whole
-# title.
-title_names_thread() {
-  local title="| $1 |" id mark
-  [ ${#2} -ge 29 ] || return 1
-  id="$(printf '%.29s' "$2")..."
-  # Twice, since two marks side by side share the space between them.
-  for mark in "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏" "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
-    title=${title//" $mark "/" | "}
-  done
-  case $title in *"| $id |"* | *"| $2 |"*) return 0 ;; esac
-  return 1
-}
-
 # The pids from this shell up to init, one per line.
 shell_ancestors() {
   local p=$$
@@ -322,7 +305,7 @@ mux_context() {
     if [ -n "$found" ]; then panes="$panes${panes:+
 }$found"; fi
   fi
-  if [ -n "$panes" ] && mux_host_pane "$panes" "$sid" "$provider"; then
+  if [ -n "$panes" ] && mux_host_pane "$panes" "$sid" "$provider" "$tdir"; then
     mux_launcher=$(printf '%s' "$mux_hit" | jq -r .mux) mux_socket=$(printf '%s' "$mux_hit" | jq -r .socket)
     mux_pane=$(printf '%s' "$mux_hit" | jq -r .pane)
     if [ "$mux_launcher" = herdr ]; then
@@ -348,24 +331,43 @@ mux_context() {
   return 1
 }
 
-# Sets mux_hit to the one pane of $1 (JSON lines) that hosts the calling session: for Codex the one titled with the
-# thread's id; for others herdr's session id for it, then a pane whose shell this shell runs under. The first test any
-# pane passes decides: two panes passing it is ambiguous, and none is picked.
+# Sets mux_hit to the one pane of $1 (JSON lines) that hosts the calling session: for Codex the one whose title has the
+# thread's whole id as an item, else the one Codex pane in the thread's directory $4 showing the id's first 29
+# characters and "..."; for others herdr's session id for it, then a pane whose shell this shell runs under. The first
+# test any pane passes decides: two panes passing it is ambiguous, and none is picked.
 mux_host_pane() {
-  local panes=$1 sid=$2 provider=$3 found="" line title shell ancestors
+  local panes=$1 sid=$2 provider=$3 dir=${4:-} found="" line shell ancestors
   if [ "$provider" = codex ]; then
     [ -n "$sid" ] || return 1
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      [ "$(printf '%s' "$line" | jq -r .agent)" = codex ] || continue
-      title=$(printf '%s' "$line" | jq -r .title)
-      if title_names_thread "$title" "$sid"; then found="$found$line
-"; fi
-    done <<EOF
-$panes
-EOF
-    mux_pick "$found" "the thread id in its title"
-    return
+    # A title's items, as Codex joins them: with " | ", and its spinner and microphone marks with a space. Its thread-id
+    # item is the id cut to 29 characters and "...", which another thread's id can share; the whole id shows only in a
+    # thread-title item.
+    found=$(printf '%s\n' "$panes" | jq -c --arg id "$sid" --arg cut "$(printf '%.29s' "$sid")..." '
+      select(.agent == "codex")
+      | (.title | gsub(" [|] "; "\t") | gsub("(^|[ \t])[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?=$|[ \t])"; "\t") | gsub(" *\t *"; "\t")
+         | split("\t") | map(select(. != ""))) as $items
+      | if any($items[]; . == $id) then . + {hit: "id"}
+        elif any($items[]; . == $cut) then
+          . + {hit: "cut", others: ([$items[] | select(test("^[0-9a-f-]{29}[.]{3}$") and . != $cut)] | length)}
+        else empty end' 2>/dev/null) || found=""
+    line=$(printf '%s\n' "$found" | jq -c 'select(.hit == "id")')
+    if [ -n "$line" ]; then
+      mux_pick "$line" "the thread id in its title"
+      return
+    fi
+    # The cut form alone names this thread only in the one Codex pane showing it, in the thread's directory, with no
+    # other thread's id in its title.
+    if [ "$(printf '%s\n' "$found" | grep -c .)" -gt 1 ]; then
+      mux_pick "$found" "the thread id in its title"
+      return
+    elif [ -n "$found" ]; then
+      if [ -n "$dir" ] && printf '%s' "$found" | jq -e --arg d "$dir" '.cwd == $d and .others == 0' >/dev/null; then
+        mux_pick "$found" "the thread id in its title, in the thread's directory"
+        return
+      fi
+      mux_why="a pane title shows only the first 29 characters of this thread's id, which another thread's id can share, and not in exactly one Codex pane in the thread's directory (${dir:-unknown}) with no other thread's id"
+    fi
+    return 1
   fi
   if [ -n "$sid" ]; then
     mux_pick "$(printf '%s\n' "$panes" | jq -c --arg s "$sid" 'select(.session == $s)')" "herdr's session id" && return 0

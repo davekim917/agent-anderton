@@ -1094,6 +1094,55 @@ class TitleConfigTest(unittest.TestCase):
                     if file.exists() and change is not save_meanwhile:
                         self.assertEqual(file.read_text(), text)
 
+    def test_replaced_while_waiting_for_the_lock_is_refused(self):
+        text = '[tui]\nanimations = false\n'
+        self.config.write_text(text)
+        real = worker_api.fcntl.flock
+
+        def replace_then_lock(descriptor, operation):
+            saved = self.home / "saved.toml"
+            saved.write_text(text)
+            os.replace(saved, self.config)
+            return real(descriptor, operation)
+
+        with patch.object(worker_api.fcntl, "flock", side_effect=replace_then_lock):
+            with self.assertRaisesRegex(ValueError, "changed while it was being edited"):
+                self.run_on(None)
+        self.assertEqual(self.config.read_text(), text)
+
+    def test_a_failed_write_puts_the_original_back(self):
+        text = '# operator notes\nmodel = "m"\n[tui]\nterminal_title = ["spinner", "project"]\n'
+        self.config.write_text(text)
+        real = os.fdopen
+
+        class RunsOutOfSpace:
+            """The first write lands half its bytes, then fails as a full disk does."""
+
+            def __init__(self, inner):
+                self.inner, self.failed = inner, False
+
+            def write(self, data):
+                if not self.failed:
+                    self.failed = True
+                    self.inner.write(data[:len(data) // 2])
+                    self.inner.flush()
+                    raise OSError(28, "No space left on device")
+                return self.inner.write(data)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *details):
+                self.inner.close()
+
+        with patch.object(worker_api.os, "fdopen", side_effect=lambda *a, **k: RunsOutOfSpace(real(*a, **k))):
+            with self.assertRaisesRegex(ValueError, "No space left on device.*original content was put back"):
+                self.run_on(None)
+        self.assertEqual(self.config.read_text(), text)
+
     def test_cli_prints_the_outcome(self):
         def cli():
             out = subprocess.run([sys.executable, str(path), "title-config", str(self.home)],

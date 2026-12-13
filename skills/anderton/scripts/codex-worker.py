@@ -958,6 +958,14 @@ def with_title_item(text):
     return body + "[tui]" + newline + line + newline, None, added
 
 
+def _overwrite(file, content):
+    file.seek(0)
+    file.write(content)
+    file.truncate()
+    file.flush()
+    os.fsync(file.fileno())
+
+
 def _same(left, right):
     """Equal as TOML values, a nan included."""
     return json.dumps(left, sort_keys=True, default=str) == json.dumps(right, sort_keys=True, default=str)
@@ -967,7 +975,8 @@ def ensure_title_item(home):
     """Adds "thread-id" to [tui] terminal_title in home's config.toml unless it is there. Returns "added" or "present".
 
     The file is edited in place, so its inode, owner, mode, ACLs and links stay as they are, under an advisory lock and
-    only while config.toml still resolves to the file that was read and still holds what was read. A symlinked
+    only while config.toml still names the file that was read and it still holds what was read; a write that fails puts
+    the original content back. A symlinked
     config.toml is edited at its target. Where Python has its TOML reader (3.11 and later), an edit that reads
     differently from this scan or would differ in anything but tui.terminal_title is refused."""
     path = Path(home) / "config.toml"
@@ -1019,15 +1028,27 @@ def ensure_title_item(home):
         raise ValueError(f"{path} was left alone: it is not writable; {manual}") from None
     with os.fdopen(descriptor, "r+b") as file:
         fcntl.flock(file.fileno(), fcntl.LOCK_EX)
-        if os.path.realpath(path) != target or \
-                (read_inode is not None and os.fstat(file.fileno()).st_ino != read_inode) or \
-                file.read() != (original or b""):
+        # An editor may have saved by putting a new file at the path while this waited for the lock.
+        held = os.fstat(file.fileno())
+        try:
+            named = os.stat(target)
+        except FileNotFoundError:
+            named = None
+        if os.path.realpath(path) != target or named is None or \
+                (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) or \
+                (read_inode is not None and held.st_ino != read_inode) or file.read() != (original or b""):
             raise ValueError(changed)
-        file.seek(0)
-        file.write(updated.encode("utf-8"))
-        file.truncate()
-        file.flush()
-        os.fsync(file.fileno())
+        try:
+            _overwrite(file, updated.encode("utf-8"))
+        except OSError as error:
+            try:
+                if original is None:
+                    os.unlink(target)
+                else:
+                    _overwrite(file, original)
+            except OSError as again:
+                raise ValueError(f"{path} could not be written ({error}) nor restored ({again}); check it by hand") from None
+            raise ValueError(f"{path} could not be written ({error}), so its original content was put back") from None
     return "added"
 
 

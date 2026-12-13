@@ -680,7 +680,8 @@ startup details for the operator. Existing background sessions use `claude attac
   or another pane's, so for Codex those variables only name which herdr socket and tmux server to ask
   (else herdr's default socket and tmux's default server), and the pane is chosen only by the thread
   id in its title, as `spawn.sh` and `codex-anderton.sh` set it and as `claim.sh` configures it for
-  the claiming Codex home, as one of the title's items. herdr's reported session
+  the claiming Codex home: a title item that is the whole id, or else Codex's 29-character cut of it in the
+  one Codex pane in the thread's directory whose title names no other thread's id. herdr's reported session
   does not count for Codex: its Codex hook runs in the daemon too. A Codex whose title does not show
   its id is refused, with a request to reopen it with `codex-anderton.sh resume <thread>`. A shell with a Codex thread
   id is a Codex caller even when it carries a Claude session's variables.
