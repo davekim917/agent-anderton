@@ -341,13 +341,15 @@ mux_host_pane() {
     [ -n "$sid" ] || return 1
     # A title's items, as Codex joins them: with " | ", and its spinner and microphone marks with a space. A pane is
     # this thread's only when exactly one item is a thread id, whole or as Codex's thread-id item shows it (cut to 29
-    # characters and "...", which another thread's id can share), and that one is this thread's.
+    # characters and "...", which another thread's id can share), and that one is this thread's and the title's last
+    # item, where codex-anderton.sh and claim.sh's advice put it: a thread name equal to an id comes earlier.
     found=$(printf '%s\n' "$panes" | jq -c --arg id "$sid" --arg cut "$(printf '%.29s' "$sid")..." '
       select(.agent == "codex") | . as $pane
       | (.title | gsub(" [|] "; "\t") | gsub("(^|[ \t])[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?=$|[ \t])"; "\t") | gsub(" *\t *"; "\t")
          | split("\t") | map(select(. != ""))) as $items
       | [$items[] | select(test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") or test("^[0-9a-f-]{29}[.]{3}$"))]
-      | if . == [$id] then $pane + {hit: "id"} elif . == [$cut] then $pane + {hit: "cut"} else empty end' 2>/dev/null) || found=""
+      | if . == [$id] and $items[-1] == $id then $pane + {hit: "id"}
+        elif . == [$cut] and $items[-1] == $cut then $pane + {hit: "cut"} else empty end' 2>/dev/null) || found=""
     line=$(printf '%s\n' "$found" | jq -c 'select(.hit == "id")')
     if [ -n "$line" ]; then
       mux_pick "$line" "the thread id in its title"

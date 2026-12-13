@@ -436,8 +436,8 @@ EOF
 }
 no_match() { ! grep -q -- "$1" "$2"; } # no_match <pattern> <file>
 
-# A Codex Anderton's own pane is the Codex pane whose title has exactly one thread id among its items, and that one its
-# thread's: whole, or as the id's first 29 characters and "..." (Codex's thread-id item) in the one such pane in the
+# A Codex Anderton's own pane is the Codex pane whose title has exactly one thread id among its items, its last, and
+# that one its thread's: whole, or as the id's first 29 characters and "..." (Codex's thread-id item) in the one such pane in the
 # thread's directory. Codex joins title items with " | ", and its spinner and microphone marks with a space.
 title_id=019a0000-1111-7222-8333-444455556666
 title_dir=/tmp/fixture-repo
@@ -456,11 +456,13 @@ not_titled_as() { refuses_pane "$(title_pane w1:p1 codex "$1")"; }
 check "a title that is only the cut id" titled_as "019a0000-1111-7222-8333-44445..."
 check "a title with the cut id after Codex's default items, waiting on the user" \
   titled_as "[ ! ] Action Required | fixture name | fixture | 019a0000-1111-7222-8333-44445..."
-check "a title with the cut id first" titled_as "019a0000-1111-7222-8333-44445... | fixture"
+check "a title with the cut id first, before other items" not_titled_as "019a0000-1111-7222-8333-44445... | fixture"
+check "a title whose thread name is the whole id, before other items" not_titled_as "$title_id | fixture"
 check "a title with the cut id after the activity spinner" titled_as "fixture ⠴ 019a0000-1111-7222-8333-44445..."
-check "a title with the cut id before the activity spinner" titled_as "019a0000-1111-7222-8333-44445... ⠴ fixture"
+check "a title with the cut id before the activity spinner and another item" not_titled_as "019a0000-1111-7222-8333-44445... ⠴ fixture"
+check "a title with the cut id last, the activity spinner after it" titled_as "fixture | 019a0000-1111-7222-8333-44445... ⠴"
 check "a title with the cut id after two spinner items" titled_as "⠋ ⠋ 019a0000-1111-7222-8333-44445..."
-check "a title with the cut id after a microphone mark and the spinner" titled_as "● ⠋ 019a0000-1111-7222-8333-44445... | fixture"
+check "a title with the cut id after a microphone mark and the spinner" titled_as "fixture ● ⠋ 019a0000-1111-7222-8333-44445..."
 check "a title whose thread name holds the cut id before the id item itself" titled_as "See 019a0000-1111-7222-8333-44445... logs | fixture | 019a0000-1111-7222-8333-44445..."
 check "a title whose thread name only contains the cut id" not_titled_as "See 019a0000-1111-7222-8333-44445... logs | fixture"
 check "a title whose thread name sets the cut id between dashes" not_titled_as "See - 019a0000-1111-7222-8333-44445... - logs | fixture"
@@ -472,8 +474,10 @@ check "a title that is the whole id beside another thread's cut id" not_titled_a
 check "a title that is the whole id and its cut form" not_titled_as "$title_id | 019a0000-1111-7222-8333-44445..."
 check "the pane with the cut id alone, over one with the whole id beside another thread's cut id" picks_pane w1:p1 \
   "$(title_pane w1:p1 codex "019a0000-1111-7222-8333-44445...")" "$(title_pane w1:p2 codex "$title_id | 019a0000-2222-7222-8333-44445..." /tmp/elsewhere)"
-check "the pane whose second item, after its thread name, is the cut id" picks_pane w1:p2 \
-  "$(title_pane w1:p1 codex "fixture | other")" "$(title_pane w1:p2 codex "fixture name | 019a0000-1111-7222-8333-44445... | fixture")"
+check "the pane whose last item, after its thread name, is the cut id" picks_pane w1:p2 \
+  "$(title_pane w1:p1 codex "fixture | other")" "$(title_pane w1:p2 codex "fixture name | fixture | 019a0000-1111-7222-8333-44445...")"
+check "the pane with the cut id, over another thread's named with the whole id" picks_pane w1:p1 \
+  "$(title_pane w1:p1 codex "fixture | 019a0000-1111-7222-8333-44445...")" "$(title_pane w1:p2 codex "$title_id | fixture" /tmp/elsewhere)"
 check "the whole id as an item picks its pane in any directory, over the cut id elsewhere" picks_pane w1:p2 \
   "$(title_pane w1:p1 codex "019a0000-1111-7222-8333-44445...")" "$(title_pane w1:p2 codex "fixture | $title_id" /tmp/elsewhere)"
 check "no pane when two show the cut id" refuses_pane \

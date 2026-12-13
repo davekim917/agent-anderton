@@ -1216,7 +1216,7 @@ mkdir -p "$title_home"
 env CODEX_HOME="$title_home" CODEX_THREAD_ID="$title_thread" "$script/claim.sh" --project title-fixture > "$tmp/claimed" 2>&1
 [ "$(grep -cxF 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]' "$tmp/claimed")" = 1 ]
 grep -qF "under [tui] in $title_home/config.toml" "$tmp/claimed"
-[ "$(grep -cF "codex-anderton.sh resume $title_thread" "$tmp/claimed")" = 1 ]
+[ "$(grep -cF "CODEX_HOME=$title_home $script/codex-anderton.sh resume $title_thread" "$tmp/claimed")" = 1 ]
 [ ! -e "$title_home/config.toml" ]
 
 echo "coordinator: mixed claims, provider selection, adoption, handoff, and receipts passed"
