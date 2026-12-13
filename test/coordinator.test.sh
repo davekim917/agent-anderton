@@ -594,7 +594,7 @@ cp "$script"/* "$moved_cached/"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
 handed_over "$moved_home"
 # The home the thread resumes on has the rules for its own cached copy before Codex reads them.
-grep -qF "prefix_rule(pattern=[\"bash\", \"$moved_cached/spawn.sh\"], decision=\"allow\")" "$moved_home/rules/agent-anderton.rules"
+grep -qF "prefix_rule(pattern=[\"$moved_cached/spawn.sh\"], decision=\"allow\")" "$moved_home/rules/agent-anderton.rules"
 grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\"thread-id\"]" "$tmp/accounts.log"
 [ "$(grep -c -- --move-thread "$tmp/accounts.log")" -eq 1 ]
 [ "$(head -n 2 "$tmp/codex.args" | tr '\n' ' ')" = "resume $FIXTURE_THREAD " ]
@@ -697,6 +697,27 @@ jq -e --arg home "$moved_home" '
   "$claims/workers/codex-side-default.json" >/dev/null
 rm "$claims/workers/codex-side-default.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-side-default"
+# A take-over while spawn.sh waits for its brief starts nothing: the role is read again before the worker is reserved.
+mkfifo "$tmp/brief-fifo"
+(
+  code=0
+  env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" TMUX=/tmp/fixture-tmux,10,0 \
+    "$script/spawn.sh" --effort low taken-mid-brief "$tmp/brief-fifo" > "$tmp/taken.out" 2>&1 || code=$?
+  echo "$code" > "$tmp/taken.rc"
+) &
+taken_spawn=$!
+# Opening the pipe waits until spawn.sh opens it to read the brief, after it has read the role it acts for.
+exec 7> "$tmp/brief-fifo"
+env CODEX_THREAD_ID=019a0000-abab-7222-8333-444455556666 CODEX_HOME="$moved_home" \
+  "$script/claim.sh" --project codex-side --take-over > /dev/null
+printf 'Fixture task.\n' >&7
+exec 7>&-
+wait "$taken_spawn"
+[ "$(cat "$tmp/taken.rc")" = 1 ]
+grep -qF "no longer holds the role it was starting 'taken-mid-brief' for" "$tmp/taken.out"
+[ ! -e "$claims/workers/taken-mid-brief.json" ]
+[ ! -e "$ANDERTON_WORKTREES/wt-taken-mid-brief" ]
+env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" "$script/claim.sh" --project codex-side --take-over > /dev/null
 printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --effort low --provider codex claude-lead-codex
 jq -e --arg id "$FIXTURE_WORKER" --arg home "$CODEX_HOME" '
   .provider == "codex" and .id == $id and .codexHome == $home and .spawnerProvider == "claude" and .spawnerScope == "tools"' "$claims/workers/claude-lead-codex.json" >/dev/null
@@ -755,6 +776,31 @@ refused_as_stranger 1 'lists sessions only for a Codex thread holding an Anderto
 [ -z "$(env CODEX_THREAD_ID="$stranger" "$script/waiting.sh" --handoff)" ]
 [ -z "$(env CODEX_THREAD_ID="$stranger" "$script/waiting.sh" --workers)" ]
 refused_as_stranger 1 'holds no Anderton role' "$script/role-message.sh" 'DIRECTION: from a thread with no role'
+[ "$(cat "$claims/workers/existing.json")" = "$worker_before" ]
+# A thread holding another live role, the project codex-side's, is refused too, and neither a refusal nor that one takes
+# a lock: no lock file or folder is made for the repository or the worker.
+no_locks() {
+  [ ! -e "$root_claim.lock.flock" ] || return 1
+  [ ! -e "$root_claim.lock" ] || return 1
+  [ ! -e "$claims/workers/existing.json.lock" ]
+}
+rm -f "$root_claim.lock.flock"
+refused_as_stranger 1 "does not own worker 'existing'" "$script/retire.sh" existing
+no_locks
+refused_as_stranger 1 'only a session holding an Anderton role adopts a session' \
+  "$script/adopt.sh" --provider codex stranger-adopt 019a0000-eeee-7222-8333-444455556666
+no_locks
+other_role() { env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" "$@"; }
+code=0
+other_role "$script/retire.sh" existing > "$tmp/refused" 2>&1 || code=$?
+[ "$code" = 1 ]
+grep -qF "does not own worker 'existing'" "$tmp/refused"
+no_locks
+code=0
+other_role "$script/adopt.sh" --provider codex existing 019a0000-ffff-7222-8333-444455556666 > "$tmp/refused" 2>&1 || code=$?
+[ "$code" = 1 ]
+grep -qF 'existing already reports to' "$tmp/refused"
+no_locks
 [ "$(cat "$claims/workers/existing.json")" = "$worker_before" ]
 # prompt.sh and release.sh are not in the rules: prompt.sh refuses any Codex caller, and release.sh acts on a role that
 # is not the caller's.

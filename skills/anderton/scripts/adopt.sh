@@ -26,10 +26,15 @@ refuse() { echo "Not adopted: $1" >&2; exit 1; }
 sid=$(invoking_session)
 caller_provider=$(invoking_provider)
 root=$(invoking_root)
-take_repository_lock "$root"
-records=$(project_holders "$root")
+# Refused before any lock is taken, and checked again under it.
 role=$(caller_claim "$root")
 [ -n "$role" ] || refuse "only a session holding an Anderton role adopts a session."
+if [ -e "$holders/workers/$name.json" ]; then
+  refuse "$name already reports to $(jq -r '.spawner // "another Anderton"' "$holders/workers/$name.json" 2>/dev/null); that Anderton releases it with retire.sh $name first."
+fi
+take_repository_lock "$root"
+records=$(project_holders "$root")
+[ "$(caller_claim "$root")" = "$role" ] || refuse "this session no longer holds the role it was adopting for."
 me=$(claim_name "$role")
 [ -n "$me" ] || refuse "this session has no name for the adopted one to report to. Name it with /rename, then rerun."
 [ "$name" != "$me" ] || refuse "an Anderton does not adopt itself."

@@ -48,6 +48,12 @@ same_record() {
 provider=$(jq -r '.provider // "claude"' "$record")
 mixed=""
 if [ "$(invoking_provider)" != claude ] || [ "$(jq -r '.spawnerProvider // "claude"' "$record")" != claude ]; then mixed=1; fi
+# Whose worker it is, before any lock is taken; checked again under the lock below.
+if { [ -n "$mixed" ] || [ "$provider" = agy ] || { [ "$provider" = codex ] && [ "$(jq -r '.adopted // false' "$record")" = true ]; }; } &&
+  ! worker_belongs "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")"; then
+  echo "This Anderton does not own worker '$name'." >&2
+  exit 1
+fi
 if [ "$provider" = codex ] || [ "$provider" = agy ] || [ -n "$mixed" ] ||
   jq -e '.claudeLaunchId != null' "$record" >/dev/null 2>&1; then
   take_repository_lock "$(invoking_root)"

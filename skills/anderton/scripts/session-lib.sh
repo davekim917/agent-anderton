@@ -168,10 +168,9 @@ stop_codex_watch() {
 codex_lifecycle_scripts="spawn.sh retire.sh worker.sh waiting.sh role-message.sh adopt.sh"
 codex_rules_name=agent-anderton.rules
 
-# Writes $1/rules/agent-anderton.rules, Codex rules that allow each lifecycle script, run directly or as
-# `bash <path>`, in each agent-anderton copy in $1's plugin cache, as named there and as resolved, and in this scripts
+# Writes $1/rules/agent-anderton.rules, Codex rules that allow each lifecycle script, run directly by its path, in each agent-anderton copy in $1's plugin cache, as named there and as resolved, and in this scripts
 # folder and each folder the file named before, while it is named and resolves inside that cache and holds the same
-# scripts as this folder: a copy that has gone or differs, such as an older plugin version's without a check these
+# scripts as this folder, none of them a link or a hard link: a copy that has gone or differs, such as an older plugin version's without a check these
 # rules rely on, is dropped. Only the cache counts, since an allowed script also runs outside the sandbox, and a
 # checkout a Codex session may write to would let it change what runs. Codex reads every *.rules file
 # in the folder when a thread starts or resumes, and one that does not parse leaves it with none of them, the operator's
@@ -215,20 +214,22 @@ write_codex_rules() {
       # be pointed elsewhere.
       for rules_own in "$anderton_scripts"/*; do
         [ -f "$rules_own" ] || continue
-        [ ! -L "$rules_dir/${rules_own##*/}" ] && cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" || continue 2
+        [ ! -L "$rules_dir/${rules_own##*/}" ] && cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" &&
+          [ -z "$(find "$rules_dir/${rules_own##*/}" -prune -links +1 2>/dev/null)" ] || continue 2
       done
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
-        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] || continue
+        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] &&
+          [ -z "$(find "$rules_dir/$rules_script" -prune -links +1 2>/dev/null)" ] || continue
         if [ -z "$rules_held" ]; then
           printf '# dir %s\n' "$rules_dir" || exit 1
           rules_held=1
         fi
         rules_args=""
         if [ "$rules_script" = worker.sh ]; then rules_args=', ["message", "output", "status"]'; fi
-        # Once as the command itself, once after bash.
-        printf 'prefix_rule(pattern=[%s"%s/%s"%s], decision="allow")\n' \
-          "" "$rules_dir" "$rules_script" "$rules_args" '"bash", ' "$rules_dir" "$rules_script" "$rules_args" || exit 1
+        # Only as the command itself: a rule after bare bash would also match any absolute path named bash, which Codex
+        # resolves by its basename, and run this script's path as that program's argument.
+        printf 'prefix_rule(pattern=["%s/%s"%s], decision="allow")\n' "$rules_dir" "$rules_script" "$rules_args" || exit 1
       done
     done
   ) > "$rules_tmp"; then

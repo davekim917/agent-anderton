@@ -25,8 +25,8 @@ copy_scripts() {
   mkdir -p "$1"
   cp "$scripts"/*.sh "$1/"
 }
-has_rule() { # has_rule <file> <path>: the path is allowed run directly and as bash <path>
-  grep -qF "prefix_rule(pattern=[\"$2\"" "$1" && grep -qF "prefix_rule(pattern=[\"bash\", \"$2\"" "$1"
+has_rule() { # has_rule <file> <path>: the path is allowed run directly
+  grep -qF "prefix_rule(pattern=[\"$2\"" "$1"
 }
 names() { grep -F "$2" "$1" >/dev/null; }
 # shellcheck disable=SC2012 # one known file name
@@ -46,13 +46,15 @@ copy_scripts "$v1"
 
 [ "$(write_rules "$v1" "$home")" = changed ] || fail "a first write reports a change"
 for s in $allowed; do
-  has_rule "$rules" "$v1/$s" || fail "$s is allowed at its absolute path, directly and through bash"
+  has_rule "$rules" "$v1/$s" || fail "$s is allowed at its absolute path"
 done
+# Never after bash: Codex resolves an absolute program by its basename, so any file named bash would match.
+if names "$rules" '"bash"'; then fail "no rule runs a script through bash"; fi
 names "$rules" "\"$v1/worker.sh\", [\"message\", \"output\", \"status\"]]" || fail "worker.sh is allowed only with status, output or message"
 for s in release.sh prompt.sh claim.sh session-lib.sh watch.sh; do
   if names "$rules" "/$s\""; then fail "$s is not in the rules"; fi
 done
-[ "$(grep -c '^prefix_rule(' "$rules")" -eq 12 ] || fail "six scripts, two rules each"
+[ "$(grep -c '^prefix_rule(' "$rules")" -eq 6 ] || fail "six scripts, one rule each"
 cmp -s "$work/default.before" "$home/rules/default.rules" || fail "default.rules is left as it was"
 cmp -s "$work/operator.before" "$home/rules/operator.rules" || fail "the operator's other rules files are left as they were"
 [ "$(listing "$home/rules")" = "agent-anderton.rules default.rules operator.rules " ] ||
@@ -107,6 +109,17 @@ ln -s "$checkout/adopt.sh" "$both/adopt.sh"
 write_rules "$partial" "$home" >/dev/null
 if names "$rules" "$both/adopt.sh"; then fail "a cached script that is a link is not allowed when the writer has none"; fi
 rm -rf "$cache/6.0.0" "$work/partial"
+# Nor a copy with a hard link to any of its files, which an edit through the other name would change.
+hard="$cache/7.0.0/skills/anderton/scripts"
+copy_scripts "$hard"
+ln "$hard/session-lib.sh" "$work/session-lib-alias.sh"
+write_rules "$v2" "$home" >/dev/null
+if names "$rules" "$cache/7.0.0/"; then fail "a cached copy with a hard-linked helper is not allowed"; fi
+rm "$work/session-lib-alias.sh"
+ln "$hard/retire.sh" "$work/retire-alias.sh"
+write_rules "$v2" "$home" >/dev/null
+if names "$rules" "$cache/7.0.0/"; then fail "a cached copy with a hard-linked script is not allowed"; fi
+rm -rf "$cache/7.0.0" "$work/retire-alias.sh"
 # Nor a copy whose helper, which every script sources, is a link, even to the same content.
 linked="$cache/5.0.0/skills/anderton/scripts"
 copy_scripts "$linked"
@@ -189,9 +202,15 @@ case $out in *"allows none of its lifecycle scripts"*) ;; *) fail "refresh_codex
 # command there too.
 write_rules "$v2" "$home" >/dev/null
 if command -v codex >/dev/null 2>&1 && codex execpolicy check --help >/dev/null 2>&1; then
-  decide() { codex execpolicy check -r "$home/rules/default.rules" -r "$rules" "$@" | jq -r '.decision // "none"'; }
+  # As Codex matches at run time: an absolute program is also looked up by its basename.
+  decide() { codex execpolicy check --resolve-host-executables -r "$home/rules/default.rules" -r "$rules" "$@" | jq -r '.decision // "none"'; }
   [ "$(decide "$v2/retire.sh" saint-vere)" = allow ] || fail "codex allows retire.sh <name>"
-  [ "$(decide bash "$v2/spawn.sh" --effort high fixture brief.md)" = allow ] || fail "codex allows bash spawn.sh"
+  [ "$(decide "$v2/spawn.sh" --effort high fixture brief.md)" = allow ] || fail "codex allows spawn.sh"
+  [ "$(decide "$v2/worker.sh" status fixture)" = allow ] || fail "codex allows worker.sh status"
+  [ "$(decide bash "$v2/spawn.sh" --effort high fixture brief.md)" = none ] || fail "codex leaves bash spawn.sh to approval"
+  [ "$(decide /bin/bash "$v2/retire.sh" x)" = none ] || fail "codex leaves /bin/bash retire.sh to approval"
+  [ "$(decide "$work/evil/bash" "$v2/retire.sh" x)" = none ] || fail "codex leaves a lookalike bash to approval"
+  [ "$(decide "$work/evil/retire.sh" x)" = none ] || fail "codex leaves a lookalike retire.sh to approval"
   [ "$(decide "$v2/worker.sh" sweep)" = none ] || fail "codex leaves worker.sh sweep to approval"
   [ "$(decide bash -lc "for w in a b; do $v2/retire.sh \$w; done")" = none ] || fail "codex leaves a loop around retire.sh to approval"
   [ "$(decide "$checkout/retire.sh" x)" = none ] || fail "codex leaves a checkout's copy to approval"
