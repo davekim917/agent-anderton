@@ -438,9 +438,12 @@ until take_watch; do
         rm -f "$watcher"
       # An agy watch an earlier version of this script started records no start time, so what it runs cannot read as
       # its claim: it is replaced too.
-      # And an agy watch that types: one whose inbox file does not name it predates the listener.
+      # And an agy watch that types: one whose inbox file does not name it predates the listener. And one that records
+      # its session with no agy process: it predates the watch naming the process it serves, and the claim's own holder
+      # re-claiming, which keeps every field it compares, would never see it leave.
       elif ! same_script "$command" || { [ "$runtime" = agy ] &&
-        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; }; then
+        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ] ||
+          case $owner in *@*) false ;; *) true ;; esac; }; }; then
         # A watch from another install of the plugin, one an update or a reload left running, would keep the job
         # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
         kill -TERM "$other" 2>/dev/null
@@ -832,7 +835,10 @@ while still_holds_role; do
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
     now=$(cd "$cwd" 2>/dev/null &&
       ANDERTON_PENDING_PROBE_STAGE="$pending/probe/stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
-        "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+        ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+    # What a watch that lost the role or its lock while waiting.sh ran found is not its to tell: waiting.sh, unable to
+    # confirm the role, says only that.
+    still_holds_role && [ "$(watch_owner)" = "$$" ] || exit 0
     # The receipt stays with the message already submitted. Keep later blockers for the next message,
     # even if the user answers them in their pane while this receipt is still pending.
     new=$(printf '%s\n' "$now" | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
@@ -844,7 +850,8 @@ while still_holds_role; do
     sleep "$tick"
     continue
   fi
-  now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+  now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+  still_holds_role && [ "$(watch_owner)" = "$$" ] || exit 0
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
