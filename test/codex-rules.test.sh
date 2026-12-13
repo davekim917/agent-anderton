@@ -90,6 +90,14 @@ if names "$rules" "$cache/9.9.9/"; then fail "a cached version that links out of
 if names "$rules" "$v2/adopt.sh"; then fail "a cached script that is a link is not allowed"; fi
 rm "$cache/9.9.9" "$v2/adopt.sh"
 mv "$work/adopt.sh" "$v2/adopt.sh"
+# Nor a copy whose helper, which every script sources, is a link, even to the same content.
+linked="$cache/5.0.0/skills/anderton/scripts"
+copy_scripts "$linked"
+rm "$linked/session-lib.sh"
+ln -s "$checkout/session-lib.sh" "$linked/session-lib.sh"
+write_rules "$v2" "$home" >/dev/null
+if names "$rules" "$cache/5.0.0/"; then fail "a cached copy with a linked helper is not allowed"; fi
+rm -rf "$cache/5.0.0"
 
 # A path into the cache through a link in a checkout is not allowed as that path: the link could be pointed elsewhere.
 ln -s "$cache/2.0.0" "$work/checkout-link"
@@ -151,6 +159,13 @@ home4="$work/home4"
 mkdir -p "$home4"
 : > "$home4/rules"
 if write_rules "$v2" "$home4" >/dev/null 2>&1; then fail "a rules folder that cannot be made fails"; fi
+
+# The callers' wrapper says when Codex will still ask: here a checkout whose scripts differ from every cached copy.
+printf '# a local edit\n' >> "$checkout/waiting.sh"
+if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$checkout" "$home" 2>&1); then
+  fail "refresh_codex_rules fails when no copy is allowed"
+fi
+case $out in *"allows none of its lifecycle scripts"*) ;; *) fail "refresh_codex_rules says why Codex will ask: $out" ;; esac
 
 # What Codex itself decides, where a codex CLI is installed (CI has none). execpolicy check matches the argv it is given;
 # at run time Codex splits a bash -lc script into plain commands only when it is a plain sequence, so a loop stays one

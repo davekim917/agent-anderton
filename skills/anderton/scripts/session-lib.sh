@@ -196,7 +196,8 @@ write_codex_rules() {
     if [ -f "$rules_file" ]; then sed -n 's/^# dir //p' "$rules_file"; fi
   )
   rules_tmp=$(mktemp "$rules_folder/.agent-anderton.XXXXXX") || return 1
-  if ! {
+  # A subshell, so a failed write ends only it.
+  if ! (
     printf '%s\n' "# Managed by agent-anderton: claim.sh and codex-anderton.sh rewrite this file whole, so an edit here is lost." \
       "# An Anderton runs its lifecycle scripts without approval, each as one plain command: the scripts make their own checks." || exit 1
     printf '%s\n' "$rules_dirs" | sort -u | while IFS= read -r rules_dir; do
@@ -205,15 +206,15 @@ write_codex_rules() {
       if [ -z "$rules_cache" ] || ! rules_real=$(cd "$rules_dir" 2>/dev/null && pwd -P); then continue; fi
       case $rules_dir/ in "$1/plugins/cache"/*/* | "$rules_cache"/*/*) ;; *) continue ;; esac
       case $rules_real/ in "$rules_cache"/*/*) ;; *) continue ;; esac
-      # The same scripts as the copy writing the rules, which vouches only for its own checks.
+      # The same scripts as the copy writing the rules, which vouches only for its own checks, and none a link that could
+      # be pointed elsewhere.
       for rules_own in "$anderton_scripts"/*; do
         [ -f "$rules_own" ] || continue
-        cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" || continue 2
+        [ ! -L "$rules_dir/${rules_own##*/}" ] && cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" || continue 2
       done
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
-        # A link could point the allowed path at a file outside the cache.
-        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] || continue
+        [ -f "$rules_dir/$rules_script" ] || continue
         if [ -z "$rules_held" ]; then
           printf '# dir %s\n' "$rules_dir" || exit 1
           rules_held=1
@@ -225,7 +226,7 @@ write_codex_rules() {
           "" "$rules_dir" "$rules_script" "$rules_args" '"bash", ' "$rules_dir" "$rules_script" "$rules_args" || exit 1
       done
     done
-  } > "$rules_tmp"; then
+  ) > "$rules_tmp"; then
     rm -f "$rules_tmp"
     return 1
   fi
@@ -236,6 +237,20 @@ write_codex_rules() {
   mv -f "$rules_tmp" "$rules_file" || { rm -f "$rules_tmp"; return 1; }
   # shellcheck disable=SC2034 # read by the script that sources this
   codex_rules_changed=1
+}
+
+# Writes home $1's Codex rules (write_codex_rules) and says on stderr when Codex will still ask before each lifecycle
+# script: the file could not be written, or allows none because the home's plugin cache holds no copy the same as this
+# one. Fails in those cases.
+refresh_codex_rules() {
+  if ! write_codex_rules "$1"; then
+    echo "Warning: could not write $1/rules/$codex_rules_name, the Codex rules that let an Anderton run its lifecycle scripts without approval, so Codex asks before each." >&2
+    return 1
+  fi
+  if ! grep -q '^prefix_rule' "$1/rules/$codex_rules_name"; then
+    echo "Warning: $1's plugin cache has no copy of this skill the same as $anderton_scripts, so $1/rules/$codex_rules_name allows none of its lifecycle scripts and Codex asks before each. Run the skill from the plugin installed in that home." >&2
+    return 1
+  fi
 }
 
 # Points claim or worker record $1 at home $2, atomically; the caller holds the repository lock.

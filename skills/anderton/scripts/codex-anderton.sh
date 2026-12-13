@@ -85,8 +85,7 @@ if { codex_accounts >/dev/null || [ ${#resume[@]} -gt 0 ]; } && ! codex_daemon_u
   exit 1
 fi
 # Rules written now are read by the thread this opens or resumes, which then runs its lifecycle scripts without approval.
-write_codex_rules "$codex_home" ||
-  echo "Warning: could not write $codex_home/rules/$codex_rules_name, so Codex will ask before each lifecycle script this Anderton runs." >&2
+refresh_codex_rules "$codex_home" || true
 daemon=$(codex_socket "$codex_home")
 if [ ! -S "$daemon" ]; then
   echo "Start the local Codex daemon for $codex_home before opening its Anderton." >&2
