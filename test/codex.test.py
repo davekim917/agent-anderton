@@ -954,8 +954,12 @@ class SlowDaemonTest(unittest.TestCase):
         self.assertLess(self.now, worker_api.DIRECTION_LOST_AFTER_SECONDS)
 
 
+UNSET_TITLE = 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]'
+
+
 class TitleConfigTest(unittest.TestCase):
-    """ensure_title_item edits a real config.toml in a temporary Codex home."""
+    """ensure_title_item edits a real config.toml in a temporary Codex home. A title the file does not set keeps Codex's
+    default items."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -970,24 +974,26 @@ class TitleConfigTest(unittest.TestCase):
 
     def test_edits(self):
         cases = [
-            ("no file", None, '[tui]\nterminal_title = ["thread-id"]\n'),
+            ("no file", None, f'[tui]\n{UNSET_TITLE}\n'),
             ("no [tui]: a new table at the end, beside a [tui.*] subtable and a profile's tui",
              'model = "m"\n\n[profiles.p.tui]\nterminal_title = ["spinner"]\n\n[tui.nux]\na = 1',
              'model = "m"\n\n[profiles.p.tui]\nterminal_title = ["spinner"]\n\n[tui.nux]\na = 1\n\n'
-             '[tui]\nterminal_title = ["thread-id"]\n'),
+             f'[tui]\n{UNSET_TITLE}\n'),
             ("[tui] without the key: added under the header; a commented-out key does not count",
              '# terminal_title = ["thread-id"]\n[tui] # mine\nanimations = false\n',
-             '# terminal_title = ["thread-id"]\n[tui] # mine\nterminal_title = ["thread-id"]\nanimations = false\n'),
+             f'# terminal_title = ["thread-id"]\n[tui] # mine\n{UNSET_TITLE}\nanimations = false\n'),
             ("an operator's title keeps its items and comment",
              '[tui]\nterminal_title = [ "spinner", \'project\' ] # mine\n',
              '[tui]\nterminal_title = [ "spinner", \'project\', "thread-id" ] # mine\n'),
             ("a trailing comma", '[tui]\nterminal_title = ["spinner",]\n', '[tui]\nterminal_title = ["spinner", "thread-id"]\n'),
             ("an empty title", '[tui]\nterminal_title = []\n', '[tui]\nterminal_title = ["thread-id"]\n'),
+            ("TOML escapes in the operator's items, and a nan elsewhere",
+             'x = nan\n[tui]\nterminal_title = ["\\u0070roject"]\n', 'x = nan\n[tui]\nterminal_title = ["\\u0070roject", "thread-id"]\n'),
             ("a multi-line string holding a [tui] line is not a table",
              'instructions = """\n[tui]\nterminal_title = []\n"""\n',
-             'instructions = """\n[tui]\nterminal_title = []\n"""\n\n[tui]\nterminal_title = ["thread-id"]\n'),
+             f'instructions = """\n[tui]\nterminal_title = []\n"""\n\n[tui]\n{UNSET_TITLE}\n'),
             ("CRLF line ends", 'model = "m"\r\n[tui]\r\nanimations = false\r\n',
-             'model = "m"\r\n[tui]\r\nterminal_title = ["thread-id"]\r\nanimations = false\r\n'),
+             f'model = "m"\r\n[tui]\r\n{UNSET_TITLE}\r\nanimations = false\r\n'),
         ]
         for name, before, after in cases:
             with self.subTest(name):
@@ -1016,7 +1022,9 @@ class TitleConfigTest(unittest.TestCase):
                      '[tui]\nterminal_title = [\n  "spinner",\n]\n',
                      '[tui]\nterminal_title = "thread-id"\n',
                      '[tui]\nanimations = false\n[tui]\nx = 1\n',
-                     '[[tui]]\nx = 1\n'):
+                     '[[tui]]\nx = 1\n',
+                     # JSON reads this escape, TOML has no such escape.
+                     '[tui]\nterminal_title = ["thread-id", "a\\/b"]\n'):
             with self.subTest(text):
                 self.config.write_text(text)
                 with self.assertRaisesRegex(ValueError, 'left alone.*add "thread-id" to terminal_title under \\[tui\\]'):
@@ -1030,8 +1038,16 @@ class TitleConfigTest(unittest.TestCase):
         self.config.symlink_to(shared)
         self.assertEqual(self.run_on(None), "added")
         self.assertTrue(self.config.is_symlink())
-        self.assertEqual(shared.read_text(), '[tui]\nterminal_title = ["thread-id"]\nanimations = false\n')
+        self.assertEqual(shared.read_text(), f'[tui]\n{UNSET_TITLE}\nanimations = false\n')
         self.assertEqual(shared.stat().st_mode & 0o777, 0o640)
+
+    def test_hard_linked_config_is_left_alone(self):
+        text = '[tui]\nanimations = false\n'
+        self.config.write_text(text)
+        os.link(self.config, self.home / "other.toml")
+        with self.assertRaisesRegex(ValueError, "hard-linked"):
+            self.run_on(None)
+        self.assertEqual(self.config.read_text(), text)
 
     def test_cli_prints_the_outcome(self):
         def cli():

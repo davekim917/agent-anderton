@@ -372,7 +372,7 @@ fi
 # A Codex Anderton's pane is found by the thread id in its title (mux_context), which Codex shows only when its config
 # asks for it; a TUI reads that config only when it starts or resumes.
 if [ "$provider" = codex ] && [ -z "$rebind" ]; then
-  resume_command="CODEX_HOME=$codex_home codex resume $sid --remote unix://$(codex_socket "$codex_home")"
+  resume_command="CODEX_HOME=$(printf '%q' "$codex_home") codex resume $(printf '%q' "$sid") --remote $(printf '%q' "unix://$(codex_socket "$codex_home")")"
   if ! title=$("$anderton_scripts/codex-worker.py" title-config "$codex_home"); then
     echo "Warning: spawn.sh finds a Codex Anderton's pane by the thread id in its title, which Codex shows only with \"thread-id\" in [tui] terminal_title of $codex_home/config.toml. Add it, then resume this thread in its pane: $resume_command" >&2
   elif [ "$title" = added ]; then

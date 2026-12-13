@@ -707,6 +707,9 @@ def sweep_worker(worker, state_dir, stage_dir, limited=None):
 # [tui] terminal_title, and mux_context finds a Codex Anderton's pane by nothing else.
 TITLE_ITEM = "thread-id"
 TITLE_ALIASES = {"thread-id", "session-id"}
+# What Codex shows when terminal_title is unset, which an added title keeps (DEFAULT_TERMINAL_TITLE_ITEMS in its TUI).
+CODEX_DEFAULT_TITLE = ["activity", "thread-name", "project-name"]
+TOML_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
 
 
 class ConfigShape(ValueError):
@@ -759,7 +762,25 @@ def _string_value(token):
         raise ConfigShape("a multi-line string where a name was expected")
     if token.startswith("'"):
         return token[1:-1]
-    return json.loads(token)
+    inner, out, i = token[1:-1], [], 0
+    while i < len(inner):
+        if inner[i] != "\\":
+            out.append(inner[i])
+            i += 1
+            continue
+        escape = inner[i + 1:i + 2]
+        if escape in TOML_ESCAPES:
+            out.append(TOML_ESCAPES[escape])
+            i += 2
+            continue
+        width = {"u": 4, "U": 8}.get(escape, 0)
+        digits = inner[i + 2:i + 2 + width]
+        point = int(digits, 16) if width and re.fullmatch(r"[0-9A-Fa-f]{%d}" % width, digits) else -1
+        if not (0 <= point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF):
+            raise ConfigShape("a string with an escape TOML does not have")
+        out.append(chr(point))
+        i += 2 + width
+    return "".join(out)
 
 
 def _key(text, i):
@@ -898,7 +919,8 @@ def with_title_item(text):
         raise ConfigShape("[tui] is declared more than once")
     found = [key for key in keys if key["table"] == ("tui",) and key["name"][0] == "terminal_title"]
     newline = "\r\n" if "\r\n" in text else "\n"
-    line = f'terminal_title = ["{TITLE_ITEM}"]'
+    added = CODEX_DEFAULT_TITLE + [TITLE_ITEM]
+    line = "terminal_title = [" + ", ".join(f'"{item}"' for item in added) + "]"
     if found:
         key = found[0]
         if len(found) > 1 or key["name"] != ("terminal_title",):
@@ -923,22 +945,27 @@ def with_title_item(text):
     if headers:
         end = headers[0]["end"]
         if end < len(text):
-            return text[:end + 1] + line + newline + text[end + 1:], None, [TITLE_ITEM]
-        return text + newline + line + newline, None, [TITLE_ITEM]
+            return text[:end + 1] + line + newline + text[end + 1:], None, added
+        return text + newline + line + newline, None, added
     body = text
     if body and not body.endswith("\n"):
         body += newline
     if body:
         body += newline
-    return body + "[tui]" + newline + line + newline, None, [TITLE_ITEM]
+    return body + "[tui]" + newline + line + newline, None, added
+
+
+def _same(left, right):
+    """Equal as TOML values, a nan included."""
+    return json.dumps(left, sort_keys=True, default=str) == json.dumps(right, sort_keys=True, default=str)
 
 
 def ensure_title_item(home):
     """Adds "thread-id" to [tui] terminal_title in home's config.toml unless it is there. Returns "added" or "present".
 
-    The edit goes through a symlinked config.toml to its target and keeps the file's mode. It is refused when the file
-    is read-only, changed meanwhile, or, where Python has its TOML reader (3.11 and later), reads differently from this
-    scan or would differ in anything but tui.terminal_title."""
+    The edit goes through a symlinked config.toml to its target and keeps the file's mode and group. It is refused when
+    the file is read-only, another user's, hard-linked, or changed meanwhile, or, where Python has its TOML reader (3.11
+    and later), reads differently from this scan or would differ in anything but tui.terminal_title."""
     path = Path(home) / "config.toml"
     target = Path(os.path.realpath(path))
     try:
@@ -961,12 +988,16 @@ def ensure_title_item(home):
         except tomllib.TOMLDecodeError as error:
             raise ValueError(f"{path} was left alone: it does not parse as TOML ({error}); {manual}") from None
         tui = before.get("tui")
-        if (tui.get("terminal_title") if isinstance(tui, dict) else None) != current:
+        if _same((tui.get("terminal_title") if isinstance(tui, dict) else None), current) is False:
             raise ValueError(f"{path} was left alone: its tui.terminal_title could not be read reliably; {manual}")
     if updated is None:
         return "present"
-    if original is not None and not os.access(target, os.W_OK):
+    status = target.stat() if original is not None else None
+    if status is not None and not os.access(target, os.W_OK):
         raise ValueError(f"{path} was left alone: it is read-only; {manual}")
+    # The edit replaces the file, which would give another user's file to this one or split a hard link.
+    if status is not None and (status.st_uid != os.getuid() or status.st_nlink > 1):
+        raise ValueError(f"{path} was left alone: it is another user's or hard-linked; {manual}")
     if tomllib is not None:
         expected = tomllib.loads(text)
         expected.setdefault("tui", {})["terminal_title"] = items
@@ -974,15 +1005,20 @@ def ensure_title_item(home):
             after = tomllib.loads(updated)
         except tomllib.TOMLDecodeError:
             after = None
-        if after != expected:
+        if not _same(after, expected):
             raise ValueError(f"{path} was left alone: the edit would change more than tui.terminal_title; {manual}")
-    mode = target.stat().st_mode & 0o7777 if original is not None else 0o600
+    mode = status.st_mode & 0o7777 if status is not None else 0o600
     descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".config.toml.")
     try:
         with os.fdopen(descriptor, "wb") as file:
             file.write(updated.encode("utf-8"))
             file.flush()
             os.fsync(file.fileno())
+        if status is not None:
+            try:
+                os.chown(temporary, -1, status.st_gid)
+            except OSError:
+                raise ValueError(f"{path} was left alone: its group could not be kept; {manual}") from None
         os.chmod(temporary, mode)
         try:
             now = target.read_bytes()

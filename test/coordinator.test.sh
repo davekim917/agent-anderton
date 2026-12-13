@@ -140,7 +140,8 @@ refused_claim codex_role "$script/claim.sh"
 # A Codex claim makes its home title panes with the thread id, which mux_context finds a Codex Anderton by, and says
 # once how this running TUI picks that up; claiming again finds it in place and says nothing.
 codex_role "$script/claim.sh" --project tools > "$tmp/claimed" 2>&1
-grep -qxF '[tui]' "$CODEX_HOME/config.toml" && grep -qxF 'terminal_title = ["thread-id"]' "$CODEX_HOME/config.toml"
+grep -qxF '[tui]' "$CODEX_HOME/config.toml"
+grep -qxF 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]' "$CODEX_HOME/config.toml"
 [ "$(grep -c 'thread-id' "$tmp/claimed")" = 1 ]
 grep -qF "resume it in its pane before spawning a worker: CODEX_HOME=$CODEX_HOME codex resume $FIXTURE_THREAD --remote unix://$CODEX_HOME/app-server-control/app-server-control.sock" "$tmp/claimed"
 codex_role "$script/claim.sh" --project tools > "$tmp/claimed" 2>&1

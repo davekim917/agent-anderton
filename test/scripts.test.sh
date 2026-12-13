@@ -447,6 +447,8 @@ check "a title with the id first" shows_thread "present 019a0000-1111-7222-8333-
 check "a title with the id between items" shows_thread "present fixture | 019a0000-1111-7222-8333-44445... | main" "$title_id"
 check "a title with the id after the activity spinner" shows_thread "present fixture ⠴ 019a0000-1111-7222-8333-44445..." "$title_id"
 check "a title with the id before the activity spinner" shows_thread "present 019a0000-1111-7222-8333-44445... ⠴ fixture" "$title_id"
+check "a title with the id after a microphone mark" shows_thread "present ● 019a0000-1111-7222-8333-44445... | fixture" "$title_id"
+check "a title whose thread name only contains the id" not_shows_thread "present See 019a0000-1111-7222-8333-44445... logs | fixture" "$title_id"
 check "a title with the id glued into a longer word" not_shows_thread "present x019a0000-1111-7222-8333-44445...x" "$title_id"
 check "a title with another thread's id" not_shows_thread "present fixture | 019a0000-1111-7222-8333-55555..." "$title_id"
 check "a pane that is gone" not_shows_thread "gone" "$title_id"

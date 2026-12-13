@@ -237,14 +237,22 @@ herdr_claude_pane() {
 }
 
 # True when codex_pane's answer $1 is a pane whose title shows thread $2 as Codex's thread-id item does: its id cut to
-# 29 characters and "...", as a word of its own. Codex joins the operator's title items with " | ", or a space beside
-# its activity spinner, so the id can come first, last or between other items.
+# 29 characters and "...", as an item of its own. Codex joins title items with " | ", or with a space beside its activity
+# spinner (a braille frame, or / - \ | where it writes titles in ASCII, after a microphone mark while listening), so
+# the id can come first, last or between other items; a thread name that only contains the id is not this thread.
 shows_thread() {
-  local id
+  local id title before after mark left="" right=""
   [ ${#2} -ge 29 ] || return 1
   id="$(printf '%.29s' "$2")..."
-  case $1 in "present $id" | "present $id "* | "present "*" $id" | "present "*" $id "*) return 0 ;; esac
-  return 1
+  case $1 in "present "*"$id"*) title=${1#present } ;; *) return 1 ;; esac
+  before=${title%%"$id"*} after=${title#*"$id"}
+  [ -n "$before" ] || left=1
+  [ -n "$after" ] || right=1
+  for mark in "|" "/" "-" "\\" "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
+    case $before in *"$mark ") left=1 ;; esac
+    case $after in " $mark"*) right=1 ;; esac
+  done
+  [ -n "$left" ] && [ -n "$right" ]
 }
 
 # The pids from this shell up to init, one per line.

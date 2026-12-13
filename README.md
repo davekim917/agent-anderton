@@ -118,7 +118,7 @@ from a herdr or tmux pane in the repository and invoke `$agent-anderton:anderton
 The launcher titles the pane with the thread's id, which is how `spawn.sh` finds the pane
 to open that thread's workers beside, and gives its tool shells the pane's context. A Codex
 opened another way shows the id once its home's `config.toml` has `"thread-id"` in `[tui]
-terminal_title`, which `claim.sh` adds, keeping any other items; Codex reads it when it starts
+terminal_title`, which `claim.sh` adds, keeping the other items (Codex's defaults when it sets none); Codex reads it when it starts
 or resumes, so the claim says to resume the thread once when it adds it. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
 uses before launching Codex. Both coordinators read their claims and worker
 records there, under `anderton/`. A custom directory isolates standalone plugin
