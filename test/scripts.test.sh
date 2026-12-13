@@ -876,6 +876,9 @@ check "a retry that holds it again lists the same line, so the watch, which tell
   eval '[ "$status" -eq 4 ] && [ "$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked | grep "^=== hc-typed")" = "$held_line" ]'
 hc_retire hc-typed --force
 check "--force does not clear it" eval '[ "$status" -eq 2 ] && [ -d "$work/wt-hc-typed" ]'
+hc_retire hc-typed --reviewed-through --help
+check "--reviewed-through takes only a time, so a flag in its place keeps the held worker open" eval '[ "$status" -eq 2 ] &&
+  [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-typed" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/hc-typed.json" ]'
 hc_retire hc-typed --reviewed-through 2099-01-01T00:00:00Z
 check "nor does a review through a time still to come" eval '[ "$status" -eq 2 ] && contains "in the future" && [ -d "$work/wt-hc-typed" ]'
 hc_retire hc-typed --reviewed-through 2020-01-01T00:00:00Z

@@ -20,7 +20,7 @@ usage="usage: adopt.sh [--provider claude] <name> | adopt.sh --provider codex <n
 case $name in
   '' | -* | *[!a-z0-9-]*) echo "$usage" >&2; exit 2 ;;
 esac
-case "$provider:$#:${2:-}" in claude:1: | codex:2:[!-]*) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case "$provider:$#" in claude:1 | codex:2) ;; *) echo "$usage" >&2; exit 2 ;; esac
 refuse() { echo "Not adopted: $1" >&2; exit 1; }
 
 sid=$(invoking_session)

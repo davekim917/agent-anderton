@@ -23,11 +23,11 @@ shift
 reviewed=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --reviewed-through) case ${2:-} in '' | -*) usage ;; esac; reviewed=$2; shift 2 ;;
+    --reviewed-through) [ $# -ge 2 ] || usage; reviewed=$2; shift 2 ;;
     *) usage ;;
   esac
 done
-if [ -n "$reviewed" ] && ! out=$("$anderton_scripts/claude-worker.py" reviewed-time "$reviewed" 2>&1); then
+if [ -n "$reviewed" ] && ! out=$("$anderton_scripts/claude-worker.py" reviewed-time -- "$reviewed" 2>&1); then
   echo "${out#Claude worker: }" >&2
   exit 2
 fi

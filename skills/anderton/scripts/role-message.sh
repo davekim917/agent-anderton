@@ -12,30 +12,28 @@ set -euo pipefail
 help() {
   echo "usage: role-message.sh [--to <name or scope> | --project <scope>] [--root <path>] [--] '<message>'"
   echo "With neither --to nor --project it goes to the repository Anderton of --root, or of this session's repository."
-  echo "A message that starts with '-' goes after --, so it is never read as an option."
+  echo "A message that is one word starting with '-' goes after --, so it is never taken for an option."
 }
 usage() {
   help >&2
   exit 2
 }
-# An option's value is never another option, so "--project --help" asks for help and names no project.
-value() { case $1 in '' | -h | --help) usage ;; esac; }
-to="" scope="" target_root=""
-while [ "$#" -gt 0 ]; do
+case "$#:${1:-}" in 1:-h | 1:--help) help; exit 0 ;; esac
+to="" scope="" target_root="" literal=""
+while [ "$#" -gt 1 ]; do
   case $1 in
-    -h | --help) help; exit 0 ;;
-    --to) value "${2:-}"; to=$2; shift 2 ;;
-    --project) value "${2:-}"; scope=$2; shift 2 ;;
-    --root) value "${2:-}"; target_root=$(project_root "$2"); shift 2 ;;
-    --) shift; break ;;
-    -*) usage ;;
-    *) break ;;
+    --) [ "$#" -eq 2 ] || usage; literal=1; shift ;;
+    --to) [ -n "${2:-}" ] || usage; to=$2; shift 2 ;;
+    --project) [ -n "${2:-}" ] || usage; scope=$2; shift 2 ;;
+    --root) [ -n "${2:-}" ] || usage; target_root=$(project_root "$2"); shift 2 ;;
+    *) usage ;;
   esac
 done
 [ "$#" -eq 1 ] || usage
 if [ -n "$to" ] && [ -n "$scope" ]; then usage; fi
 body=$1
 case $body in *[![:space:]]*) ;; *) usage ;; esac
+[ -n "$literal" ] || ! option_only "$body" || usage
 status=0
 kind=$(printf '%s' "$body" | "$anderton_scripts/claude-worker.py" report-kind "RESULT|QUESTION|BLOCKED|ANSWER|DIRECTION|DEPLOY|LOOKUP" 2>/dev/null) ||
   status=$?

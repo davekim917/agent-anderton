@@ -1042,6 +1042,14 @@ session_pid() {
 # The project directory $1 belongs to: its repository, named by the main checkout or, for a bare
 # repository or a separate git dir, by the git dir itself, so every worktree of one repository shares
 # a project. Outside a repository, the directory.
+# option_only <text>: true when the text, trimmed, is one word that starts with "-" — an option typed where a message
+# belongs.
+option_only() {
+  local t=$1
+  t=${t#"${t%%[![:space:]]*}"}
+  t=${t%"${t##*[![:space:]]}"}
+  case $t in -*[[:space:]]*) return 1 ;; -*) return 0 ;; *) return 1 ;; esac
+}
 project_root() {
   local common top
   if common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
