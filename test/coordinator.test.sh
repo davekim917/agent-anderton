@@ -63,11 +63,9 @@ case $1 in
     if [ -s "$3/blocked" ]; then cp "$3/message" "$FIXTURE_NOTICE_HOME/second"; fi
     ;;
   sweep) ;;
-  title-config) exec python3 -B "$FIXTURE_HELPER" "$@" ;;
   *) exit 2 ;;
 esac
 STUB
-export FIXTURE_HELPER="$repo/skills/anderton/scripts/codex-worker.py"
 cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 case $1 in agents) echo '[]' ;; *) exit 2 ;; esac
@@ -1210,18 +1208,15 @@ wait_for_file "$FIXTURE_NOTICE_HOME/second"
 [ "$(grep -c 'delayed-fixture.*waiting on approval' "$FIXTURE_NOTICE_HOME/second")" = 2 ]
 if grep -q 'the first message' "$FIXTURE_NOTICE_HOME/second"; then exit 1; fi
 
-# A Codex claim makes its home title panes with the thread id, which mux_context finds a Codex Anderton by, and says
-# once how the running TUI picks that up; claiming again finds it in place and says nothing.
+# A Codex claim whose own pane cannot be found says once what to add to the operator's title config and how to reopen
+# the thread, and changes no file.
 title_home="$tmp/title-home"
 title_thread=019a0000-7777-7222-8333-444455556666
 mkdir -p "$title_home"
-title_claim() { env CODEX_HOME="$title_home" CODEX_THREAD_ID="$title_thread" "$script/claim.sh" --project title-fixture > "$tmp/claimed" 2>&1; }
-title_claim
-grep -qxF '[tui]' "$title_home/config.toml"
-grep -qxF 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]' "$title_home/config.toml"
-[ "$(grep -c 'thread-id' "$tmp/claimed")" = 1 ]
-grep -qF "resume it in its pane before spawning a worker: CODEX_HOME=$title_home codex resume $title_thread --remote unix://$title_home/app-server-control/app-server-control.sock" "$tmp/claimed"
-title_claim
-if grep -q 'thread-id' "$tmp/claimed"; then exit 1; fi
+env CODEX_HOME="$title_home" CODEX_THREAD_ID="$title_thread" "$script/claim.sh" --project title-fixture > "$tmp/claimed" 2>&1
+[ "$(grep -cxF 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]' "$tmp/claimed")" = 1 ]
+grep -qF "under [tui] in $title_home/config.toml" "$tmp/claimed"
+[ "$(grep -cF "codex-anderton.sh resume $title_thread" "$tmp/claimed")" = 1 ]
+[ ! -e "$title_home/config.toml" ]
 
 echo "coordinator: mixed claims, provider selection, adoption, handoff, and receipts passed"

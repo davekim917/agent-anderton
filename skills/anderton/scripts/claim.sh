@@ -369,15 +369,12 @@ elif [ "$provider" = agy ]; then
 else
   echo "$role claimed by session $sid (pid $pid)."
 fi
-# A Codex Anderton's pane is found by the thread id in its title (mux_context), which Codex shows only when its config
-# asks for it; a TUI reads that config only when it starts or resumes.
-if [ "$provider" = codex ] && [ -z "$rebind" ]; then
-  resume_command="CODEX_HOME=$(printf '%q' "$codex_home") codex resume $(printf '%q' "$sid") --remote $(printf '%q' "unix://$(codex_socket "$codex_home")")"
-  if ! title=$("$anderton_scripts/codex-worker.py" title-config "$codex_home"); then
-    echo "Warning: spawn.sh finds a Codex Anderton's pane by the thread id in its title, which Codex shows only with \"thread-id\" in [tui] terminal_title of $codex_home/config.toml. Add it, then resume this thread in its pane: $resume_command" >&2
-  elif [ "$title" = added ]; then
-    echo "Added \"thread-id\" to [tui] terminal_title in $codex_home/config.toml, so Codex titles this thread's pane with its id, which spawn.sh finds the pane by. A running Codex reads it only when it restarts or resumes: unless this thread was opened with codex-anderton.sh, resume it in its pane before spawning a worker: $resume_command"
-  fi
+# A Codex Anderton's pane is found by the thread id in its title (mux_context), which Codex shows only when its
+# terminal_title includes "thread-id", read when it starts or resumes. The operator's config is theirs to change.
+if [ "$provider" = codex ] && [ -z "$rebind" ] && ! mux_context "$sid" codex "$name" "$codex_dir"; then
+  echo "spawn.sh cannot find this Codex Anderton's pane ($mux_why), so it cannot start workers beside it. Codex titles a pane with its thread id only when terminal_title includes \"thread-id\": add this line under [tui] in $codex_home/config.toml, or add \"thread-id\" to the terminal_title already there:
+terminal_title = [\"activity\", \"thread-name\", \"project-name\", \"thread-id\"]
+Then reopen this thread in its pane with: $(printf '%q' "$anderton_scripts/codex-anderton.sh") resume $sid"
 fi
 if [ -n "$displaced" ]; then
   trap '' PIPE

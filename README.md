@@ -117,9 +117,9 @@ With the local Codex daemon running, open `skills/anderton/scripts/codex-anderto
 from a herdr or tmux pane in the repository and invoke `$agent-anderton:anderton`.
 The launcher titles the pane with the thread's id, which is how `spawn.sh` finds the pane
 to open that thread's workers beside, and gives its tool shells the pane's context. A Codex
-opened another way shows the id once its home's `config.toml` has `"thread-id"` in `[tui]
-terminal_title`, which `claim.sh` adds, keeping the other items (Codex's defaults when it sets none); Codex reads it when it starts
-or resumes, so the claim says to resume the thread once when it adds it. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
+opened another way shows the id only when its home's `config.toml` has `"thread-id"` in `[tui]
+terminal_title`, read when Codex starts or resumes. When a Codex claim cannot find its pane, `claim.sh`
+prints the line to add and the `codex-anderton.sh resume` command, and changes no file. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
 uses before launching Codex. Both coordinators read their claims and worker
 records there, under `anderton/`. A custom directory isolates standalone plugin
 state. NanoClaw deployment authority comes from `$HOME/.claude/anderton`.
@@ -679,9 +679,9 @@ startup details for the operator. Existing background sessions use `claude attac
   under. A Codex caller's tool shells run under the Codex daemon, which may carry no pane's variables
   or another pane's, so for Codex those variables only name which herdr socket and tmux server to ask
   (else herdr's default socket and tmux's default server), and the pane is chosen only by the thread
-  id in its title, as `spawn.sh` and `codex-anderton.sh` set it and as `claim.sh` configures it for
-  the claiming Codex home: a title item that is the whole id, or else Codex's 29-character cut of it in the
-  one Codex pane in the thread's directory whose title names no other thread's id. herdr's reported session
+  id in its title, as `spawn.sh` and `codex-anderton.sh` set it: the title must hold exactly one thread
+  id among its items, and that one this thread's, either whole or as Codex's 29-character cut of it, which
+  counts only in the one such Codex pane in the thread's directory. herdr's reported session
   does not count for Codex: its Codex hook runs in the daemon too. A Codex whose title does not show
   its id is refused, with a request to reopen it with `codex-anderton.sh resume <thread>`. A shell with a Codex thread
   id is a Codex caller even when it carries a Claude session's variables.
