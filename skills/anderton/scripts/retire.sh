@@ -23,7 +23,7 @@ shift
 reviewed=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --reviewed-through) [ $# -ge 2 ] || usage; reviewed=$2; shift 2 ;;
+    --reviewed-through) case ${2:-} in '' | -*) usage ;; esac; reviewed=$2; shift 2 ;;
     *) usage ;;
   esac
 done

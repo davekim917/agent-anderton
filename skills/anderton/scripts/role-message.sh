@@ -18,13 +18,15 @@ usage() {
   help >&2
   exit 2
 }
+# An option's value is never another option, so "--project --help" asks for help and names no project.
+value() { case $1 in '' | -*) usage ;; esac; }
 to="" scope="" target_root=""
 while [ "$#" -gt 0 ]; do
   case $1 in
     -h | --help) help; exit 0 ;;
-    --to) [ -n "${2:-}" ] || usage; to=$2; shift 2 ;;
-    --project) [ -n "${2:-}" ] || usage; scope=$2; shift 2 ;;
-    --root) [ -n "${2:-}" ] || usage; target_root=$(project_root "$2"); shift 2 ;;
+    --to) value "${2:-}"; to=$2; shift 2 ;;
+    --project) value "${2:-}"; scope=$2; shift 2 ;;
+    --root) value "${2:-}"; target_root=$(project_root "$2"); shift 2 ;;
     --) shift; break ;;
     -*) usage ;;
     *) break ;;

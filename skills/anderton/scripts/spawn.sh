@@ -46,6 +46,7 @@ name="${1:-}"
 case $name in
   '' | -* | *[!a-z0-9-]*) echo "$usage" >&2; exit 2 ;;
 esac
+case "$#:${2:-}" in 1: | 2:[!-]*) ;; *) echo "$usage" >&2; exit 2 ;; esac
 # Required so a worker never runs at the default just because nobody chose: the user's level, else the caller's
 # judgment of the work.
 case $effort in

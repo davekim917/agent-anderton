@@ -27,7 +27,7 @@ if [ -z "$name" ] || [ $# -gt 3 ] || case $name in -*) true ;; *) false ;; esac;
 fi
 case $answer in
   '') [ -z "$expected" ] || { echo "$usage" >&2; exit 2; } ;;
-  yes | no) [ -n "$expected" ] || { echo "$usage" >&2; exit 2; } ;;
+  yes | no) case $expected in '' | -*) echo "$usage" >&2; exit 2 ;; esac ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 require_tools prompt.sh
