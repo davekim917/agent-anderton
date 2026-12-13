@@ -133,11 +133,16 @@ refused_claim() {
 script="$tmp/scripts"
 claims="$CLAUDE_CONFIG_DIR/anderton"
 root_claim="$claims/$(printf '%s' "$PWD" | git hash-object --stdin).json"
+cached_scripts="$CODEX_HOME/plugins/cache/fixture/agent-anderton/1.0.0/skills/anderton/scripts"
+mkdir -p "$cached_scripts"
+cp "$script"/*.sh "$cached_scripts/"
 claude_role "$script/claim.sh"
 refused_claim codex_role "$script/claim.sh"
 codex_role "$script/claim.sh" --project tools
-# The claim writes the Codex rules that let its thread run the lifecycle scripts from this copy without approval.
-grep -qF "prefix_rule(pattern=[\"$script/retire.sh\"], decision=\"allow\")" "$CODEX_HOME/rules/agent-anderton.rules"
+# The claim writes the Codex rules that let its thread run the lifecycle scripts of the home's cached plugin copy without
+# approval, and never this checkout's.
+grep -qF "prefix_rule(pattern=[\"$cached_scripts/retire.sh\"], decision=\"allow\")" "$CODEX_HOME/rules/agent-anderton.rules"
+if grep -qF "\"$script/" "$CODEX_HOME/rules/agent-anderton.rules"; then exit 1; fi
 refused_claim codex_role "$script/claim.sh" --take-over
 for provider in claude codex; do
   status=0
@@ -582,10 +587,11 @@ watcher="$(dirname "$root_claim")/$(basename "$root_claim" .json).watch"
 bash -c 'exec -a watch.sh sleep 60' &
 old_watch=$!
 echo "$old_watch $FIXTURE_THREAD 0" > "$watcher"
+rm -f "$moved_home/rules/agent-anderton.rules"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
 handed_over "$moved_home"
 # The home the thread resumes on has the rules before Codex reads them.
-grep -qF "\"bash\", \"$script/spawn.sh\"" "$moved_home/rules/agent-anderton.rules"
+grep -q '^# Managed by agent-anderton' "$moved_home/rules/agent-anderton.rules"
 grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\"thread-id\"]" "$tmp/accounts.log"
 [ "$(grep -c -- --move-thread "$tmp/accounts.log")" -eq 1 ]
 [ "$(head -n 2 "$tmp/codex.args" | tr '\n' ' ')" = "resume $FIXTURE_THREAD " ]
@@ -732,13 +738,19 @@ worker_before=$(cat "$claims/workers/existing.json")
 printf '%s\t77\t$1\t%%6\t1\tcodex\t%s\t%s\n' "$tmp/tmux-default" "$FIXTURE_ROOT" "$(titled "$stranger")" > "$tmp/stranger-panes"
 printf 'Fixture task.\n' | refused_as_stranger 1 'Only the Anderton holding this repository or project' \
   env FIXTURE_TMUX_PANES="$tmp/stranger-panes" "$script/spawn.sh" --effort low --provider claude stranger-spawn
-[ ! -e "$claims/workers/stranger-spawn.json" ] && [ ! -e "$ANDERTON_WORKTREES/wt-stranger-spawn" ]
+[ ! -e "$claims/workers/stranger-spawn.json" ]
+[ ! -e "$ANDERTON_WORKTREES/wt-stranger-spawn" ]
 refused_as_stranger 1 "does not own worker 'existing'" "$script/retire.sh" existing
 refused_as_stranger 1 'only a session holding an Anderton role adopts a session' \
   "$script/adopt.sh" --provider codex stranger-adopt 019a0000-eeee-7222-8333-444455556666
 [ ! -e "$claims/workers/stranger-adopt.json" ]
 refused_as_stranger 1 "No worker 'existing' owned by this Anderton" "$script/worker.sh" message existing 'stop now'
 refused_as_stranger 1 "No worker 'existing' owned by this Anderton" "$script/worker.sh" status existing
+refused_as_stranger 1 "No worker 'existing' owned by this Anderton" "$script/worker.sh" output existing
+refused_as_stranger 1 'lists sessions only for a Codex thread holding an Anderton role' "$script/waiting.sh"
+refused_as_stranger 1 'lists sessions only for a Codex thread holding an Anderton role' "$script/waiting.sh" --all
+[ -z "$(env CODEX_THREAD_ID="$stranger" "$script/waiting.sh" --handoff)" ]
+[ -z "$(env CODEX_THREAD_ID="$stranger" "$script/waiting.sh" --workers)" ]
 refused_as_stranger 1 'holds no Anderton role' "$script/role-message.sh" 'DIRECTION: from a thread with no role'
 [ "$(cat "$claims/workers/existing.json")" = "$worker_before" ]
 # prompt.sh and release.sh are not in the rules: prompt.sh refuses any Codex caller, and release.sh acts on a role that

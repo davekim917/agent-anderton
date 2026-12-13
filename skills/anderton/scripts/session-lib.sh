@@ -169,49 +169,53 @@ codex_lifecycle_scripts="spawn.sh retire.sh worker.sh waiting.sh role-message.sh
 codex_rules_name=agent-anderton.rules
 
 # Writes $1/rules/agent-anderton.rules, Codex rules that allow each lifecycle script, run directly or as
-# `bash <path>`, in this scripts folder (as invoked and as resolved), in each agent-anderton copy in $1's plugin cache,
-# and in each folder the file named before that still holds them: a folder that has gone, such as an older plugin
-# version's, is dropped. Codex reads every *.rules file in the folder when a thread starts or resumes, and one that does
-# not parse leaves it with none of them, the operator's own included, so each path is a JSON string literal, which
-# Starlark reads alike, a path with a control character is left out, and the file is replaced whole by a rename. Its
-# other files are never touched. Sets codex_rules_changed when the content changed; fails when it cannot be written.
+# `bash <path>`, in each agent-anderton copy in $1's plugin cache, as named there and as resolved, and in this scripts
+# folder and each folder the file named before, while it resolves into that cache and still holds them: a copy that has
+# gone, such as an older plugin version's, is dropped. Only the cache counts, since an allowed script also runs outside
+# the sandbox, and a checkout a Codex session may write to would let it change what runs. Codex reads every *.rules file
+# in the folder when a thread starts or resumes, and one that does not parse leaves it with none of them, the operator's
+# own included: so a path is written only when it holds nothing a string literal would have to escape, and the file is
+# replaced whole by a rename. Its other files are never touched. Sets codex_rules_changed when the content changed;
+# fails when it cannot be written, or its name is taken by anything but a plain file.
 write_codex_rules() {
-  local rules_folder="$1/rules" rules_file rules_dirs rules_dir rules_script rules_quoted rules_tmp rules_held rules_controls
+  local rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args
+  # Byte ranges in the patterns below, whatever the user's locale.
+  local LC_ALL=C
   codex_rules_changed=""
-  # Listed byte by byte, since [[:cntrl:]] follows the locale.
-  rules_controls=$(printf '\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037\177')
   rules_file="$rules_folder/$codex_rules_name"
+  rules_cache=$(cd "$1/plugins/cache" 2>/dev/null && pwd -P) || rules_cache=""
   mkdir -p "$rules_folder" 2>/dev/null || return 1
+  if [ -L "$rules_file" ] || { [ -e "$rules_file" ] && [ ! -f "$rules_file" ]; }; then return 1; fi
   rules_dirs=$(
     printf '%s\n' "$anderton_scripts"
-    (cd "$anderton_scripts" 2>/dev/null && pwd -P)
     for rules_dir in "$1"/plugins/cache/*/agent-anderton/*/skills/anderton/scripts; do
-      [ -d "$rules_dir" ] || continue
       printf '%s\n' "$rules_dir"
       (cd "$rules_dir" 2>/dev/null && pwd -P)
     done
-    if [ -f "$rules_file" ]; then
-      sed -n 's/^# dir //p' "$rules_file" | while IFS= read -r rules_quoted; do printf '%s' "$rules_quoted" | jq -r 'strings' 2>/dev/null || true; done
-    fi
+    if [ -f "$rules_file" ]; then sed -n 's/^# dir //p' "$rules_file"; fi
   )
   rules_tmp=$(mktemp "$rules_folder/.agent-anderton.XXXXXX") || return 1
   if ! {
-    echo "# Managed by agent-anderton: claim.sh and codex-anderton.sh rewrite this file whole, so an edit here is lost."
-    echo "# An Anderton runs its lifecycle scripts without approval, each as one plain command: the scripts make their own checks."
-    printf '%s\n' "$rules_dirs" | LC_ALL=C sort -u | while IFS= read -r rules_dir; do
+    printf '%s\n' "# Managed by agent-anderton: claim.sh and codex-anderton.sh rewrite this file whole, so an edit here is lost." \
+      "# An Anderton runs its lifecycle scripts without approval, each as one plain command: the scripts make their own checks."
+    printf '%s\n' "$rules_dirs" | sort -u | while IFS= read -r rules_dir; do
       case $rules_dir in /*) ;; *) continue ;; esac
-      case $rules_dir in *["$rules_controls"]*) continue ;; esac
+      case $rules_dir in *[!A-Za-z0-9._/@+=,:~\ -]*) continue ;; esac
+      if [ -z "$rules_cache" ] || ! rules_real=$(cd "$rules_dir" 2>/dev/null && pwd -P); then continue; fi
+      case $rules_real/ in "$rules_cache"/*/*) ;; *) continue ;; esac
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
-        [ -f "$rules_dir/$rules_script" ] || continue
+        # A link could point the allowed path at a file outside the cache.
+        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] || continue
         if [ -z "$rules_held" ]; then
-          echo "# dir $(printf '%s' "$rules_dir" | jq -Rs .)"
+          printf '# dir %s\n' "$rules_dir"
           rules_held=1
         fi
-        rules_quoted=$(printf '%s/%s' "$rules_dir" "$rules_script" | jq -Rs .)
-        if [ "$rules_script" = worker.sh ]; then rules_quoted="$rules_quoted, [\"message\", \"output\", \"status\"]"; fi
-        echo "prefix_rule(pattern=[$rules_quoted], decision=\"allow\")"
-        echo "prefix_rule(pattern=[\"bash\", $rules_quoted], decision=\"allow\")"
+        rules_args=""
+        if [ "$rules_script" = worker.sh ]; then rules_args=', ["message", "output", "status"]'; fi
+        # Once as the command itself, once after bash.
+        printf 'prefix_rule(pattern=[%s"%s/%s"%s], decision="allow")\n' \
+          "" "$rules_dir" "$rules_script" "$rules_args" '"bash", ' "$rules_dir" "$rules_script" "$rules_args"
       done
     done
   } > "$rules_tmp"; then

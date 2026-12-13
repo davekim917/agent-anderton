@@ -28,28 +28,29 @@ copy_scripts() {
 has_rule() { # has_rule <file> <path>: the path is allowed run directly and as bash <path>
   grep -qF "prefix_rule(pattern=[\"$2\"" "$1" && grep -qF "prefix_rule(pattern=[\"bash\", \"$2\"" "$1"
 }
+names() { grep -F "$2" "$1" >/dev/null; }
 # shellcheck disable=SC2012 # one known file name
 inode() { ls -i "$1" | awk '{ print $1 }'; }
 listing() { find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '; }
 
 home="$work/home"
 rules="$home/rules/agent-anderton.rules"
+cache="$home/plugins/cache/market/agent-anderton"
 mkdir -p "$home/rules"
 printf 'prefix_rule(pattern=["git", "status"], decision="allow")\n' > "$home/rules/default.rules"
 printf '# the operator'"'"'s own\nprefix_rule(pattern=["ls"], decision="allow")\n' > "$home/rules/operator.rules"
 cp "$home/rules/default.rules" "$work/default.before"
 cp "$home/rules/operator.rules" "$work/operator.before"
-v1="$work/cache/1.0.0/scripts"
+v1="$cache/1.0.0/skills/anderton/scripts"
 copy_scripts "$v1"
 
 [ "$(write_rules "$v1" "$home")" = changed ] || fail "a first write reports a change"
 for s in $allowed; do
   has_rule "$rules" "$v1/$s" || fail "$s is allowed at its absolute path, directly and through bash"
 done
-grep -qF "\"$v1/worker.sh\", [\"message\", \"output\", \"status\"]]" "$rules" ||
-  fail "worker.sh is allowed only with status, output or message"
+names "$rules" "\"$v1/worker.sh\", [\"message\", \"output\", \"status\"]]" || fail "worker.sh is allowed only with status, output or message"
 for s in release.sh prompt.sh claim.sh session-lib.sh watch.sh; do
-  if grep -qF "/$s\"" "$rules"; then fail "$s is not in the rules"; fi
+  if names "$rules" "/$s\""; then fail "$s is not in the rules"; fi
 done
 [ "$(grep -c '^prefix_rule(' "$rules")" -eq 12 ] || fail "six scripts, two rules each"
 cmp -s "$work/default.before" "$home/rules/default.rules" || fail "default.rules is left as it was"
@@ -62,64 +63,85 @@ before=$(inode "$rules")
 [ -z "$(write_rules "$v1" "$home")" ] || fail "an unchanged file reports no change"
 [ "$(inode "$rules")" = "$before" ] || fail "an unchanged file is not replaced"
 
-# A new plugin version: a folder still on disk is kept, one that has gone is dropped.
-v2="$work/cache/2.0.0/scripts"
+# A new plugin version: both copies while both are in the cache, then the old one is dropped once it has gone.
+v2="$cache/2.0.0/skills/anderton/scripts"
 copy_scripts "$v2"
-[ "$(write_rules "$v2" "$home")" = changed ] || fail "a new scripts folder changes the file"
-has_rule "$rules" "$v2/retire.sh" || fail "the claiming copy's scripts are allowed"
-has_rule "$rules" "$v1/retire.sh" || fail "an earlier folder still on disk is kept"
-rm -rf "$work/cache/1.0.0"
+[ "$(write_rules "$v2" "$home")" = changed ] || fail "a new plugin version changes the file"
+has_rule "$rules" "$v2/retire.sh" || fail "the new version's scripts are allowed"
+has_rule "$rules" "$v1/retire.sh" || fail "a version still in the cache is kept"
+rm -rf "$cache/1.0.0"
 write_rules "$v2" "$home" >/dev/null
-has_rule "$rules" "$v2/retire.sh" || fail "the current folder stays after the old one goes"
-if grep -qF "$v1/" "$rules"; then fail "a folder that has gone is dropped"; fi
+has_rule "$rules" "$v2/retire.sh" || fail "the current version stays after the old one goes"
+if names "$rules" "$cache/1.0.0/"; then fail "a version that has gone is dropped"; fi
 cmp -s "$work/default.before" "$home/rules/default.rules" || fail "default.rules is left as it was after a regeneration"
 
-# Every agent-anderton copy in the home's plugin cache, whichever copy writes.
-cached="$home/plugins/cache/market/agent-anderton/3.0.0/skills/anderton/scripts"
-copy_scripts "$cached"
+# A checkout outside the cache is never allowed, even as the claiming copy: a Codex session may write to it.
+checkout="$work/checkout/skills/anderton/scripts"
+copy_scripts "$checkout"
+write_rules "$checkout" "$home" >/dev/null
+if names "$rules" "$work/checkout/"; then fail "a checkout outside the plugin cache is not allowed"; fi
+has_rule "$rules" "$v2/spawn.sh" || fail "the cache's copy stays allowed when a checkout writes"
+# Nor through a link from the cache, to a folder or to one script.
+ln -s "$work/checkout" "$cache/9.9.9"
+mv "$v2/adopt.sh" "$work/adopt.sh"
+ln -s "$checkout/adopt.sh" "$v2/adopt.sh"
 write_rules "$v2" "$home" >/dev/null
-has_rule "$rules" "$cached/spawn.sh" || fail "the home's cached plugin copy is allowed"
+if names "$rules" "$cache/9.9.9/"; then fail "a cached version that links out of the cache is not allowed"; fi
+if names "$rules" "$v2/adopt.sh"; then fail "a cached script that is a link is not allowed"; fi
+rm "$cache/9.9.9" "$v2/adopt.sh"
+mv "$work/adopt.sh" "$v2/adopt.sh"
 
-# A scripts folder reached through a link is allowed as invoked and as resolved.
-ln -s "$work/cache/2.0.0" "$work/current"
-write_rules "$work/current/scripts" "$home" >/dev/null
-has_rule "$rules" "$work/current/scripts/adopt.sh" || fail "the folder as invoked is allowed"
-has_rule "$rules" "$v2/adopt.sh" || fail "the folder as resolved is allowed"
-
-# A home whose rules folder links to another home's writes through the link and keeps it.
+# A home whose rules and plugins link to another home's writes through the links, keeps them, and allows the cached
+# copy as that home names it and as it resolves.
 home2="$work/home2"
 mkdir -p "$home2"
 ln -s "$home/rules" "$home2/rules"
+ln -s "$home/plugins" "$home2/plugins"
 rm "$rules"
-write_rules "$v2" "$home2" >/dev/null
+write_rules "$home2/plugins/cache/market/agent-anderton/2.0.0/skills/anderton/scripts" "$home2" >/dev/null
 [ -L "$home2/rules" ] || fail "a linked rules folder stays a link"
-has_rule "$rules" "$v2/waiting.sh" || fail "the file is written into the linked folder"
+has_rule "$rules" "$home2/plugins/cache/market/agent-anderton/2.0.0/skills/anderton/scripts/waiting.sh" ||
+  fail "the copy is allowed as the linked home names it"
+has_rule "$rules" "$v2/waiting.sh" || fail "the copy is allowed as it resolves"
 cmp -s "$work/default.before" "$home/rules/default.rules" || fail "default.rules behind the link is left as it was"
 
-# A path is a valid string literal whatever it holds; one with a control character is left out.
-odd="$work/odd \"quote\" back\\slash/scripts"
+# A path a string literal would have to escape, or with a control character, is left out, so the file always parses.
+odd="$cache/odd\"quote\\back/skills/anderton/scripts"
 copy_scripts "$odd"
-write_rules "$odd" "$home" >/dev/null
-grep -qF 'odd \"quote\" back\\slash/scripts/retire.sh"' "$rules" || fail "a quote or backslash in a path is escaped"
-tabbed="$work/tab$(printf '\t')here/scripts"
+tabbed="$cache/tab$(printf '\t')here/skills/anderton/scripts"
 copy_scripts "$tabbed"
-write_rules "$tabbed" "$home" >/dev/null
-if grep -q 'tab.here' "$rules"; then fail "a path with a control character is left out"; fi
+write_rules "$v2" "$home" >/dev/null
+if names "$rules" 'odd'; then fail "a path with a quote or backslash is left out"; fi
+if names "$rules" 'tab'; then fail "a path with a control character is left out"; fi
+has_rule "$rules" "$v2/retire.sh" || fail "the other copies stay allowed beside a path left out"
+rm -rf "$cache/odd\"quote\\back" "$cache/tab$(printf '\t')here"
 
-# A rules folder that cannot be written fails, and nothing else is touched.
+# Its name taken by anything but a plain file, or a rules folder that cannot be made, fails and changes nothing.
 home3="$work/home3"
-mkdir -p "$home3"
-: > "$home3/rules"
-if write_rules "$v2" "$home3" >/dev/null 2>&1; then fail "a rules folder that cannot be made fails"; fi
+mkdir -p "$home3/rules/agent-anderton.rules"
+if write_rules "$v2" "$home3" >/dev/null 2>&1; then fail "a folder under the file's name fails"; fi
+[ -z "$(listing "$home3/rules/agent-anderton.rules")" ] || fail "nothing is written into a folder under the file's name"
+rm -r "$home3/rules/agent-anderton.rules"
+printf 'kept\n' > "$work/target"
+ln -s "$work/target" "$home3/rules/agent-anderton.rules"
+if write_rules "$v2" "$home3" >/dev/null 2>&1; then fail "a link under the file's name fails"; fi
+[ "$(cat "$work/target")" = kept ] && [ -L "$home3/rules/agent-anderton.rules" ] || fail "a link under the file's name is left as it was"
+home4="$work/home4"
+mkdir -p "$home4"
+: > "$home4/rules"
+if write_rules "$v2" "$home4" >/dev/null 2>&1; then fail "a rules folder that cannot be made fails"; fi
 
-# What Codex itself decides, where a codex CLI is installed (CI has none).
+# What Codex itself decides, where a codex CLI is installed (CI has none). execpolicy check matches the argv it is given;
+# at run time Codex splits a bash -lc script into plain commands only when it is a plain sequence, so a loop stays one
+# command there too.
+write_rules "$v2" "$home" >/dev/null
 if command -v codex >/dev/null 2>&1 && codex execpolicy check --help >/dev/null 2>&1; then
   decide() { codex execpolicy check -r "$home/rules/default.rules" -r "$rules" "$@" | jq -r '.decision // "none"'; }
   [ "$(decide "$v2/retire.sh" saint-vere)" = allow ] || fail "codex allows retire.sh <name>"
   [ "$(decide bash "$v2/spawn.sh" --effort high fixture brief.md)" = allow ] || fail "codex allows bash spawn.sh"
   [ "$(decide "$v2/worker.sh" sweep)" = none ] || fail "codex leaves worker.sh sweep to approval"
   [ "$(decide bash -lc "for w in a b; do $v2/retire.sh \$w; done")" = none ] || fail "codex leaves a loop around retire.sh to approval"
-  [ "$(decide "$work/elsewhere/scripts/retire.sh" x)" = none ] || fail "codex leaves a lookalike path to approval"
+  [ "$(decide "$checkout/retire.sh" x)" = none ] || fail "codex leaves a checkout's copy to approval"
 else
   echo "codex-rules: no codex CLI, so Codex's own decisions were not checked"
 fi

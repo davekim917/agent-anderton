@@ -91,6 +91,13 @@ if [ -n "$worker_list" ]; then
   exit 0
 fi
 
+# A Codex thread runs this without approval under the rules claim.sh writes, so one holding no role, such as a
+# worker on its Anderton's home, is not shown other sessions' replies and prompts.
+if [ -z "$mine" ] && [ "$(invoking_provider)" = codex ]; then
+  echo "waiting.sh lists sessions only for a Codex thread holding an Anderton role." >&2
+  exit 1
+fi
+
 held_worker() { # held_worker <worker_record args...>: true when retire.sh holds that worker, whose hold line stands for it
   local r
   r=$(worker_record "$@")
