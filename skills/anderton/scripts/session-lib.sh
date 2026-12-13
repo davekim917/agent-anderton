@@ -244,9 +244,9 @@ shows_thread() {
   return 1
 }
 
-# True when title $1, as herdr or tmux reports it, holds thread $2's id as one of its items, as Codex renders an
-# operator's own terminal_title: its items joined with " | ", its activity spinner and a listening microphone's mark
-# joined to their neighbours with a space. Only for finding a Codex session's own pane (mux_host_pane), where two
+# True when title $1, as herdr or tmux reports it, has an item that is exactly thread $2's id, whole or cut to the 29
+# characters and "..." of Codex's thread-id item, as Codex renders an operator's own terminal_title: its items joined
+# with " | ", its activity spinner and a listening microphone's mark joined to their neighbours with a space. Only for finding a Codex session's own pane (mux_host_pane), where two
 # matching panes refuse: closing a pane goes by shows_thread, since spawn.sh starts each worker with the id as its whole
 # title.
 title_names_thread() {
@@ -257,7 +257,7 @@ title_names_thread() {
   for mark in "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏" "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
     title=${title//" $mark "/" | "}
   done
-  case $title in *"| $id |"*) return 0 ;; esac
+  case $title in *"| $id |"* | *"| $2 |"*) return 0 ;; esac
   return 1
 }
 

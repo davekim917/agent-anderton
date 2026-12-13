@@ -455,6 +455,24 @@ check "a title whose thread name only contains the id" not_titled "See 019a0000-
 check "a title whose thread name sets the id between dashes" not_titled "See - 019a0000-1111-7222-8333-44445... - logs | fixture" "$title_id"
 check "a title with the id glued into a longer word" not_titled "fixture |019a0000-1111-7222-8333-44445..." "$title_id"
 check "a title with another thread's id" not_titled "fixture | 019a0000-1111-7222-8333-55555..." "$title_id"
+check "a title with the whole id as an item" title_names_thread "fixture | $title_id" "$title_id"
+# Of the Codex panes, only one whose title has the id as a whole item hosts the thread; a tie or none refuses.
+title_pane() { jq -nc --arg p "$1" --arg a "$2" --arg t "$3" \
+  '{mux: "herdr", socket: "/tmp/fixture-herdr.sock", pane: $p, workspace: "w1", agent: $a, session: "", name: "", cwd: "/tmp", title: $t}'; }
+picks_pane() { # picks_pane <pane> <pane line...>
+  local want=$1
+  shift
+  mux_host_pane "$(printf '%s\n' "$@")" "$title_id" codex && [ "$(printf '%s' "$mux_hit" | jq -r .pane)" = "$want" ]
+}
+refuses_pane() { ! mux_host_pane "$(printf '%s\n' "$@")" "$title_id" codex; }
+check "the pane whose second item, after its thread name, is the id" picks_pane w1:p2 \
+  "$(title_pane w1:p1 codex "fixture | other")" "$(title_pane w1:p2 codex "fixture name | 019a0000-1111-7222-8333-44445... | fixture")"
+check "no pane when an item only contains the id" refuses_pane \
+  "$(title_pane w1:p1 codex "See 019a0000-1111-7222-8333-44445... logs | fixture")"
+check "no pane when two share the id's first 29 characters" refuses_pane \
+  "$(title_pane w1:p1 codex "019a0000-1111-7222-8333-44445...")" "$(title_pane w1:p2 codex "fixture | 019a0000-1111-7222-8333-44445...")"
+check "no pane from a lone stale title, Codex no longer running there" refuses_pane \
+  "$(title_pane w1:p1 "" "019a0000-1111-7222-8333-44445...")"
 
 # A holder left by an earlier version in the machine-wide file still holds its project.
 printf '{"pid":%s,"sessionId":"cccc-3","claimedAt":"%s"}\n' "$p_holder" "$recent" > "$CLAUDE_CONFIG_DIR/anderton.json"

@@ -1042,13 +1042,57 @@ class TitleConfigTest(unittest.TestCase):
         self.assertEqual(shared.read_text(), f'[tui]\n{UNSET_TITLE}\nanimations = false\n')
         self.assertEqual(shared.stat().st_mode & 0o777, 0o640)
 
-    def test_hard_linked_config_is_left_alone(self):
-        text = '[tui]\nanimations = false\n'
-        self.config.write_text(text)
+    def test_edited_in_place(self):
+        # The same inode keeps its owner, mode, ACLs and every hard link to it.
+        self.config.write_text('[tui]\nanimations = false\n')
+        self.config.chmod(0o640)
         os.link(self.config, self.home / "other.toml")
-        with self.assertRaisesRegex(ValueError, "hard-linked"):
-            self.run_on(None)
-        self.assertEqual(self.config.read_text(), text)
+        inode = self.config.stat().st_ino
+        self.assertEqual(self.run_on(None), "added")
+        self.assertEqual(self.config.stat().st_ino, inode)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o640)
+        self.assertEqual((self.home / "other.toml").read_text(), f'[tui]\n{UNSET_TITLE}\nanimations = false\n')
+
+    def test_a_change_after_the_read_is_refused(self):
+        text = '[tui]\nanimations = false\n'
+        shared, moved = self.home / "shared.toml", self.home / "moved.toml"
+        real = worker_api.with_title_item
+
+        def save_meanwhile(read):
+            self.config.write_text('[tui]\nanimations = true\n')
+            return real(read)
+
+        def replace_meanwhile(read):
+            # The old file is kept, so the new one cannot reuse its inode number.
+            os.replace(self.config, self.home / "old.toml")
+            self.config.write_text(text)
+            return real(read)
+
+        def retarget_meanwhile(read):
+            self.config.unlink()
+            self.config.symlink_to(moved)
+            return real(read)
+
+        for name, change in (("a save", save_meanwhile), ("a file put in its place", replace_meanwhile),
+                             ("a symlink pointed elsewhere", retarget_meanwhile)):
+            with self.subTest(name):
+                for file in (self.config, shared, moved):
+                    if file.is_symlink() or file.exists():
+                        file.unlink()
+                if change is retarget_meanwhile:
+                    shared.write_text(text)
+                    moved.write_text(text)
+                    self.config.symlink_to(shared)
+                else:
+                    self.config.write_text(text)
+                with patch.object(worker_api, "with_title_item", side_effect=change):
+                    with self.assertRaisesRegex(ValueError, "changed while it was being edited"):
+                        self.run_on(None)
+                if change is save_meanwhile:
+                    self.assertEqual(self.config.read_text(), '[tui]\nanimations = true\n')
+                for file in (self.config, shared, moved):
+                    if file.exists() and change is not save_meanwhile:
+                        self.assertEqual(file.read_text(), text)
 
     def test_cli_prints_the_outcome(self):
         def cli():

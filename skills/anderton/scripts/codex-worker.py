@@ -4,6 +4,7 @@
 import argparse
 import base64
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -957,10 +958,6 @@ def with_title_item(text):
     return body + "[tui]" + newline + line + newline, None, added
 
 
-def _file_state(status):
-    return status.st_mode, status.st_uid, status.st_gid, status.st_nlink
-
-
 def _same(left, right):
     """Equal as TOML values, a nan included."""
     return json.dumps(left, sort_keys=True, default=str) == json.dumps(right, sort_keys=True, default=str)
@@ -969,15 +966,18 @@ def _same(left, right):
 def ensure_title_item(home):
     """Adds "thread-id" to [tui] terminal_title in home's config.toml unless it is there. Returns "added" or "present".
 
-    The edit goes through a symlinked config.toml to its target and keeps the file's mode and group. It is refused when
-    the file is read-only, another user's, hard-linked, or changed meanwhile, or, where Python has its TOML reader (3.11
-    and later), reads differently from this scan or would differ in anything but tui.terminal_title."""
+    The file is edited in place, so its inode, owner, mode, ACLs and links stay as they are, under an advisory lock and
+    only while config.toml still resolves to the file that was read and still holds what was read. A symlinked
+    config.toml is edited at its target. Where Python has its TOML reader (3.11 and later), an edit that reads
+    differently from this scan or would differ in anything but tui.terminal_title is refused."""
     path = Path(home) / "config.toml"
-    target = Path(os.path.realpath(path))
+    target = os.path.realpath(path)
     try:
-        original = target.read_bytes()
+        with open(target, "rb") as file:
+            original = file.read()
+            read_inode = os.fstat(file.fileno()).st_ino
     except FileNotFoundError:
-        original = None
+        original, read_inode = None, None
     text = original.decode("utf-8") if original is not None else ""
     manual = f'add "{TITLE_ITEM}" to terminal_title under [tui] in {path} by hand'
     try:
@@ -994,16 +994,10 @@ def ensure_title_item(home):
         except tomllib.TOMLDecodeError as error:
             raise ValueError(f"{path} was left alone: it does not parse as TOML ({error}); {manual}") from None
         tui = before.get("tui")
-        if _same((tui.get("terminal_title") if isinstance(tui, dict) else None), current) is False:
+        if not _same((tui.get("terminal_title") if isinstance(tui, dict) else None), current):
             raise ValueError(f"{path} was left alone: its tui.terminal_title could not be read reliably; {manual}")
     if updated is None:
         return "present"
-    status = target.stat() if original is not None else None
-    if status is not None and not os.access(target, os.W_OK):
-        raise ValueError(f"{path} was left alone: it is read-only; {manual}")
-    # The edit replaces the file, which would give another user's file to this one or split a hard link.
-    if status is not None and (status.st_uid != os.getuid() or status.st_nlink > 1):
-        raise ValueError(f"{path} was left alone: it is another user's or hard-linked; {manual}")
     if tomllib is not None:
         expected = tomllib.loads(text)
         expected.setdefault("tui", {})["terminal_title"] = items
@@ -1013,33 +1007,27 @@ def ensure_title_item(home):
             after = None
         if not _same(after, expected):
             raise ValueError(f"{path} was left alone: the edit would change more than tui.terminal_title; {manual}")
-    mode = status.st_mode & 0o7777 if status is not None else 0o600
-    descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".config.toml.")
+    changed = f"{path} changed while it was being edited, so it was left alone; claim again"
     try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(updated.encode("utf-8"))
-            file.flush()
-            os.fsync(file.fileno())
-        if status is not None:
-            try:
-                os.chown(temporary, -1, status.st_gid)
-            except OSError:
-                raise ValueError(f"{path} was left alone: its group could not be kept; {manual}") from None
-        os.chmod(temporary, mode)
-        try:
-            now = target.read_bytes()
-        except FileNotFoundError:
-            now = None
-        later = target.stat() if now is not None else None
-        if now != original or (status is not None and (later is None or _file_state(later) != _file_state(status))):
-            raise ValueError(f"{path} changed while it was being edited, so it was left alone; claim again")
-        os.replace(temporary, target)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
+        if original is None:
+            descriptor = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        else:
+            descriptor = os.open(target, os.O_RDWR)
+    except FileExistsError:
+        raise ValueError(changed) from None
+    except PermissionError:
+        raise ValueError(f"{path} was left alone: it is not writable; {manual}") from None
+    with os.fdopen(descriptor, "r+b") as file:
+        fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+        if os.path.realpath(path) != target or \
+                (read_inode is not None and os.fstat(file.fileno()).st_ino != read_inode) or \
+                file.read() != (original or b""):
+            raise ValueError(changed)
+        file.seek(0)
+        file.write(updated.encode("utf-8"))
+        file.truncate()
+        file.flush()
+        os.fsync(file.fileno())
     return "added"
 
 
