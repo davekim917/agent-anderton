@@ -345,10 +345,10 @@ if [ "$provider" = codex ]; then
 
 $brief"
   config_env="CODEX_HOME=$codex_home"
-  mode="workspace-write, user approvals"
+  mode="workspace-write, automatic approval review"
   # The thread id as the tab's title is how retire.sh tells that the tab still shows this worker's conversation.
   set -- --remote "unix://$(codex_socket "$codex_home")" \
-    --sandbox workspace-write -a on-request -c 'approvals_reviewer="user"' -c "model_reasoning_effort=\"$effort\"" \
+    --sandbox workspace-write -a on-request -c 'approvals_reviewer="auto_review"' -c "model_reasoning_effort=\"$effort\"" \
     -c 'tui.terminal_title=["thread-id"]'
   case $speed in
     fast | ultrafast) set -- "$@" -c "service_tier=\"$speed\"" ;;
