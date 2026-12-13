@@ -10,6 +10,14 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-rules.XXXXXX")
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 export CLAUDE_CONFIG_DIR="$work/claude" HOME="$work"
+# The writer takes the home from the passwd database, never $HOME: this getent names $work as this user's home.
+mkdir -p "$work/bin"
+cat > "$work/bin/getent" <<'FAKE'
+#!/bin/sh
+printf '%s:x:%s:%s::%s:/bin/sh\n' "$(id -un)" "$(id -u)" "$(id -g)" "$FAKE_PASSWD_HOME"
+FAKE
+chmod +x "$work/bin/getent"
+export PATH="$work/bin:$PATH" FAKE_PASSWD_HOME="$work"
 failures=0
 fail() {
   echo "FAIL: $1"
@@ -215,41 +223,48 @@ if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rule
   "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$named" 2>&1); then
   fail "a group-writable Codex home allows nothing"
 fi
-case $out in *"$named is writable by a group or other users"*) ;; *) fail "the refusal names the open folder: $out" ;; esac
+case $out in *"the operator runs: chmod go-w $named"*) ;; *) fail "the refusal gives the chmod for the open folder: $out" ;; esac
 chmod g-w "$named"
 chmod o+w "$named/plugins/cache/market"
 write_rules "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$named" >/dev/null
 if grep -q '^prefix_rule' "$named/rules/agent-anderton.rules"; then fail "a world-writable marketplace folder in the cache allows nothing"; fi
 rm -rf "$named"
 
-# A version installed under umask 002 still allows its scripts: the writer takes group and world write off the plugin's
-# own folders and files, its marketplace folder when that is agent-anderton too, and nothing above.
+# An open folder or script of the plugin's own allows nothing and changes nothing: the warning gives the operator the
+# exact chmod, once.
 is_open() { [ -n "$(find "$1" -prune \( -perm -0020 -o -perm -0002 \))" ]; }
 own_market="$home/plugins/cache/agent-anderton"
 loose="$own_market/agent-anderton/8.0.0/skills/anderton/scripts"
 copy_scripts "$loose"
-chmod g+w "$own_market" "$own_market/agent-anderton" "$own_market/agent-anderton/8.0.0" "$loose" "$loose/retire.sh"
-chmod o+w "$loose/session-lib.sh"
+chmod g+w "$own_market/agent-anderton/8.0.0" "$loose/retire.sh"
+if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$loose" "$home" 2>&1); then
+  fail "an open plugin folder allows nothing"
+fi
+if grep -q '^prefix_rule' "$rules"; then fail "an open plugin folder writes no rule"; fi
+is_open "$own_market/agent-anderton/8.0.0" || fail "the writer changes no folder's permission"
+is_open "$loose/retire.sh" || fail "the writer changes no file's permission"
+case $out in *"the operator runs: chmod go-w $own_market/agent-anderton/8.0.0 $loose/retire.sh"*) ;; *) fail "the warning gives the exact chmod: $out" ;; esac
+[ "$(printf '%s\n' "$out" | grep -c Warning)" -eq 1 ] || fail "the warning is said once: $out"
+chmod go-w "$own_market/agent-anderton/8.0.0" "$loose/retire.sh"
 write_rules "$loose" "$home" >/dev/null
-has_rule "$rules" "$loose/retire.sh" || fail "a plugin version installed group-writable is allowed once locked down"
-for p in "$own_market" "$own_market/agent-anderton" "$own_market/agent-anderton/8.0.0" "$loose" "$loose/retire.sh" "$loose/session-lib.sh"; do
-  if is_open "$p"; then fail "the plugin's own $p loses group and world write"; fi
-done
-# Another marketplace's folder, the cache, and the home are the operator's: left as they are, and an open one refuses.
-chmod g+w "$home/plugins/cache/market"
-write_rules "$v2" "$home" >/dev/null
-is_open "$home/plugins/cache/market" || fail "another marketplace's folder is left as it was"
-if names "$rules" "$home/plugins/cache/market/"; then fail "a copy under an open marketplace folder is not allowed"; fi
-chmod g-w "$home/plugins/cache/market"
-for p in "$home" "$home/plugins" "$home/plugins/cache"; do
+has_rule "$rules" "$loose/retire.sh" || fail "once the operator has run the chmod, the copy is allowed"
+# Another marketplace's folder, the cache and the home are named the same way, and left as they are.
+for p in "$home/plugins/cache/market" "$home" "$home/plugins" "$home/plugins/cache"; do
   chmod g+w "$p"
   if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$loose" "$home" 2>&1); then
     fail "an open $p allows nothing"
   fi
   is_open "$p" || fail "$p is left as the operator set it"
-  case $out in *"$p is writable by a group or other users"*) ;; *) fail "the refusal names $p: $out" ;; esac
+  case $out in *"chmod go-w"*" $p"*) ;; *) fail "the chmod names $p: $out" ;; esac
   chmod g-w "$p"
 done
+# A workspace passed as $HOME does not qualify: the home comes from the passwd entry.
+mkdir -p "$work/workspace/.codex/plugins/cache/market/agent-anderton/1.0.0/skills/anderton"
+cp -R "$v2" "$work/workspace/.codex/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/"
+HOME="$work/workspace" write_rules "$work/workspace/.codex/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" \
+  "$work/workspace/.codex" >/dev/null
+if grep -q '^prefix_rule' "$work/workspace/.codex/rules/agent-anderton.rules"; then fail "a workspace passed as \$HOME allows nothing"; fi
+rm -rf "$work/workspace"
 rm -rf "$own_market"
 write_rules "$v2" "$home" >/dev/null
 

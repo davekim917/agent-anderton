@@ -184,13 +184,13 @@ write_codex_rules() {
   codex_rules_changed="" codex_rules_refused=""
   rules_file="$rules_folder/$codex_rules_name"
   rules_cache=$(cd "$1/plugins/cache" 2>/dev/null && pwd -P) || rules_cache=""
-  rules_home=$(cd "$HOME" 2>/dev/null && pwd -P) || rules_home=""
+  rules_home=$(passwd_home) || rules_home=""
   # The cache must be this home's own, or the default home's that an account home links its plugins to, and a Codex
   # home's own folder in this user's home, ~/.codex or ~/.codex-<name>, with every folder from the home down to it this
   # user's and writable by no one else: one inside a workspace, or open to a group, could change after the check.
   case $rules_cache in
     "") codex_rules_refused="it has no plugin cache" ;;
-    "$(cd "$1" 2>/dev/null && pwd -P)/plugins/cache" | "$(cd "$HOME/.codex" 2>/dev/null && pwd -P)/plugins/cache") ;;
+    "$(cd "$1" 2>/dev/null && pwd -P)/plugins/cache" | "$(cd "$rules_home/.codex" 2>/dev/null && pwd -P)/plugins/cache") ;;
     *) codex_rules_refused="its plugin cache resolves to $rules_cache, which is neither its own nor ~/.codex's" ;;
   esac
   if [ -z "$codex_rules_refused" ]; then
@@ -203,8 +203,11 @@ write_codex_rules() {
       *) codex_rules_refused="its plugin cache resolves to $rules_cache, not ~/.codex/plugins/cache or ~/.codex-<name>/plugins/cache" ;;
     esac
   fi
-  if [ -z "$codex_rules_refused" ] && ! rules_open=$(open_dir_between "$rules_home" "$rules_cache"); then
-    codex_rules_refused="$rules_open is writable by a group or other users, or is not this user's"
+  if [ -z "$codex_rules_refused" ]; then
+    rules_open=$(open_paths "$1" "$rules_home" "$rules_cache")
+    if [ -n "$rules_open" ]; then
+      codex_rules_refused="$(printf '%s\n' "$rules_open" | tr '\n' ' ' | sed 's/ $//') can be written by a group or other users, or are not this user's. Nothing was changed; to allow the scripts, the operator runs: chmod go-w$(printf '%s\n' "$rules_open" | while IFS= read -r p; do printf ' %q' "$p"; done)"
+    fi
   fi
   [ -z "$codex_rules_refused" ] || rules_cache=""
   mkdir -p "$rules_folder" 2>/dev/null || return 1
@@ -235,7 +238,6 @@ write_codex_rules() {
       [ "$rules_real" = "$rules_cache$rules_suffix" ] || continue
       # Only the resolved path itself, never an alias through a linked home: no link on the way is trusted.
       [ "$rules_dir" = "$rules_real" ] || continue
-      lock_down_plugin "$rules_cache" "$rules_dir"
       open_dir_between "$rules_cache" "$rules_dir" >/dev/null || continue
       # The same scripts as the copy writing the rules, which vouches only for its own checks, and none a link that could
       # be pointed elsewhere.
@@ -287,25 +289,43 @@ open_dir_between() {
   done
 }
 
-# Takes group and world write off the agent-anderton plugin's own folders in cache $1, from the plugin's folder (and its
-# marketplace's, when that is agent-anderton too) down to scripts folder $2, and off the files in $2: a version Codex
-# installs under umask 002 would otherwise allow nothing. Nothing above the plugin's folder is touched, and a folder or
-# file that cannot be changed is left for the checks to refuse.
-lock_down_plugin() {
-  local rel=${2#"$1"/} market rest plugin dir file
-  market=${rel%%/*}
-  rest=${rel#*/}
-  case $rest in agent-anderton/?*) ;; *) return 0 ;; esac
-  plugin="$1/$market/agent-anderton"
-  dir=$2
+# This user's home from the passwd database, never from $HOME, which a launcher could point at a workspace.
+passwd_home() {
+  local user dir
+  user=$(id -un) || return 1
+  if command -v getent >/dev/null 2>&1; then
+    dir=$(getent passwd "$user" | cut -d: -f6)
+  else
+    dir=$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
+  fi
+  [ -n "$dir" ] && (cd "$dir" 2>/dev/null && pwd -P)
+}
+
+# Every folder from home $2 down to cache $3, and from the cache down to each copy of this plugin in Codex home $1's
+# cache, with the files in its scripts folder, that this user does not own or a group or other users may write: one
+# path a line, nothing when all are closed.
+open_paths() {
+  local dir file
+  open_dirs_between "$2" "$3"
+  for dir in "$1"/plugins/cache/*/agent-anderton/*/skills/anderton/scripts; do
+    [ -d "$dir" ] || continue
+    dir=$(cd "$dir" && pwd -P) || continue
+    case $dir in "$3"/*) ;; *) continue ;; esac
+    open_dirs_between "$3" "$dir"
+    for file in "$dir"/*; do
+      if [ -f "$file" ] && [ ! -L "$file" ] && ! private_file "$file"; then printf '%s\n' "$file"; fi
+    done
+  done | awk '!seen[$0]++'
+}
+
+# Each folder from $2 up to $1 that this user does not own or that a group or other users may write, one a line.
+open_dirs_between() {
+  local dir=$2 uid
+  uid=$(id -u)
   while :; do
-    chmod go-w "$dir" 2>/dev/null || true
-    [ "$dir" != "$plugin" ] || break
-    dir=${dir%/*}
-  done
-  if [ "$market" = agent-anderton ]; then chmod go-w "$1/$market" 2>/dev/null || true; fi
-  for file in "$2"/*; do
-    if [ -f "$file" ] && [ ! -L "$file" ]; then chmod go-w "$file" 2>/dev/null || true; fi
+    if [ -z "$(find "$dir" -prune -type d -user "$uid" ! -perm -0020 ! -perm -0002 2>/dev/null)" ]; then printf '%s\n' "$dir"; fi
+    [ "$dir" != "$1" ] || return 0
+    case $dir in "$1"/*) dir=${dir%/*} ;; *) return 0 ;; esac
   done
 }
 
@@ -330,7 +350,7 @@ refresh_codex_rules() {
     return 1
   fi
   if [ -n "$codex_rules_refused" ]; then
-    echo "Warning: $1/rules/$codex_rules_name allows none of this skill's lifecycle scripts, because $codex_rules_refused, so Codex asks before each." >&2
+    echo "Warning: $1/rules/$codex_rules_name allows none of this skill's lifecycle scripts, so Codex asks before each: $codex_rules_refused" >&2
     return 1
   fi
   if ! grep -q '^prefix_rule' "$1/rules/$codex_rules_name"; then

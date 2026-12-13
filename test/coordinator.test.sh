@@ -96,6 +96,12 @@ case $1 in
 esac
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/codex"
+# The Codex rules take the home from the passwd database: this one names the fixture's home.
+cat > "$tmp/bin/getent" <<'STUB'
+#!/bin/sh
+printf '%s:x:%s:%s::%s:/bin/sh\n' "$(id -un)" "$(id -u)" "$(id -g)" "$FIXTURE_PASSWD_HOME"
+STUB
+export FIXTURE_PASSWD_HOME="$HOME"
 # A fake herdr, so no check reaches this machine's own: with $FIXTURE_HERDR_PANES, its default server, at
 # $FIXTURE_HERDR_SOCKET, lists those panes, and a tab created there is logged in $FIXTURE_HERDR_LOG; any other
 # command is logged in $FIXTURE_HERDR_LOG.other and fails.
