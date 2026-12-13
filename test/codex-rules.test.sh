@@ -240,10 +240,11 @@ chmod g+w "$own_market/agent-anderton/8.0.0" "$loose/retire.sh"
 if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$loose" "$home" 2>&1); then
   fail "an open plugin folder allows nothing"
 fi
-if grep -q '^prefix_rule' "$rules"; then fail "an open plugin folder writes no rule"; fi
+if names "$rules" "$loose/"; then fail "an open plugin folder's copy gets no rule"; fi
+has_rule "$rules" "$v2/retire.sh" || fail "another copy, the same and closed, stays allowed beside an open one"
 is_open "$own_market/agent-anderton/8.0.0" || fail "the writer changes no folder's permission"
 is_open "$loose/retire.sh" || fail "the writer changes no file's permission"
-case $out in *"the operator runs: chmod go-w $own_market/agent-anderton/8.0.0 $loose/retire.sh"*) ;; *) fail "the warning gives the exact chmod: $out" ;; esac
+case $out in *"the operator runs: chmod go-w $own_market/agent-anderton/8.0.0 $loose/retire.sh."*) ;; *) fail "the warning gives the exact chmod: $out" ;; esac
 [ "$(printf '%s\n' "$out" | grep -c Warning)" -eq 1 ] || fail "the warning is said once: $out"
 chmod go-w "$own_market/agent-anderton/8.0.0" "$loose/retire.sh"
 write_rules "$loose" "$home" >/dev/null
@@ -258,6 +259,31 @@ for p in "$home/plugins/cache/market" "$home" "$home/plugins" "$home/plugins/cac
   case $out in *"chmod go-w"*" $p"*) ;; *) fail "the chmod names $p: $out" ;; esac
   chmod g-w "$p"
 done
+# A hard-linked file is named as refused and kept out of the chmod, which would change its other name outside the cache.
+chmod g+w "$loose/adopt.sh"
+ln "$loose/adopt.sh" "$work/adopt-outside.sh"
+if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$v2" "$home" 2>&1); then
+  fail "a hard-linked file in a copy the same as the writer's is reported"
+fi
+case $out in *"Refused, with no command to change it"*"$loose/adopt.sh"*) ;; *) fail "the hard-linked file is named as refused: $out" ;; esac
+case $out in *"chmod go-w"*"$loose/adopt.sh"*) fail "the chmod leaves the hard-linked file out: $out" ;; esac
+is_open "$work/adopt-outside.sh" || fail "the hard link's other name keeps its permissions"
+rm "$work/adopt-outside.sh"
+chmod g-w "$loose/adopt.sh"
+# A stale copy whose scripts differ, open or not, is skipped and said so: it never clears the current copy's rules.
+stale="$own_market/agent-anderton/0.5.0/skills/anderton/scripts"
+copy_scripts "$stale"
+printf '# an older waiting.sh\n' >> "$stale/waiting.sh"
+chmod g+w "$stale" "$stale/waiting.sh"
+if ! out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$v2" "$home" 2>&1); then
+  fail "a stale open copy does not fail the refresh: $out"
+fi
+has_rule "$rules" "$v2/retire.sh" || fail "a stale open copy leaves the current copy's rules"
+if names "$rules" "$stale/"; then fail "the stale copy gets no rule"; fi
+case $out in *"Skipped, since their scripts differ from this copy's: $stale"*) ;; *) fail "the stale copy is named as skipped: $out" ;; esac
+case $out in *chmod*) fail "a stale copy prompts no chmod: $out" ;; esac
+rm -rf "$own_market/agent-anderton/0.5.0"
+
 # A workspace passed as $HOME does not qualify: the home comes from the passwd entry.
 mkdir -p "$work/workspace/.codex/plugins/cache/market/agent-anderton/1.0.0/skills/anderton"
 cp -R "$v2" "$work/workspace/.codex/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/"
@@ -299,7 +325,7 @@ printf '# a local edit\n' >> "$checkout/waiting.sh"
 if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$checkout" "$home" 2>&1); then
   fail "refresh_codex_rules fails when no copy is allowed"
 fi
-case $out in *"allows none of its lifecycle scripts"*) ;; *) fail "refresh_codex_rules says why Codex will ask: $out" ;; esac
+case $out in *"allows none of this skill's lifecycle scripts"*"Skipped, since their scripts differ"*) ;; *) fail "refresh_codex_rules says why Codex will ask: $out" ;; esac
 
 # What Codex itself decides, where a codex CLI is installed (CI has none). execpolicy check matches the argv it is given;
 # at run time Codex splits a bash -lc script into plain commands only when it is a plain sequence, so a loop stays one

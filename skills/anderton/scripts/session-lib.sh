@@ -181,7 +181,7 @@ write_codex_rules() {
   local rules_home rules_open rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args rules_own rules_suffix
   # Byte ranges in the patterns below, whatever the user's locale.
   local LC_ALL=C
-  codex_rules_changed="" codex_rules_refused=""
+  codex_rules_changed="" codex_rules_refused="" codex_rules_copies=""
   rules_file="$rules_folder/$codex_rules_name"
   rules_cache=$(cd "$1/plugins/cache" 2>/dev/null && pwd -P) || rules_cache=""
   rules_home=$(passwd_home) || rules_home=""
@@ -204,12 +204,14 @@ write_codex_rules() {
     esac
   fi
   if [ -z "$codex_rules_refused" ]; then
-    rules_open=$(open_paths "$1" "$rules_home" "$rules_cache")
+    rules_open=$(open_dirs_between "$rules_home" "$rules_cache")
     if [ -n "$rules_open" ]; then
       codex_rules_refused="$(printf '%s\n' "$rules_open" | tr '\n' ' ' | sed 's/ $//') can be written by a group or other users, or are not this user's. Nothing was changed; to allow the scripts, the operator runs: chmod go-w$(printf '%s\n' "$rules_open" | while IFS= read -r p; do printf ' %q' "$p"; done)"
     fi
   fi
   [ -z "$codex_rules_refused" ] || rules_cache=""
+  codex_rules_copies=""
+  if [ -n "$rules_cache" ]; then codex_rules_copies=$(classify_copies "$1" "$rules_cache"); fi
   mkdir -p "$rules_folder" 2>/dev/null || return 1
   if [ -L "$rules_file" ] || { [ -e "$rules_file" ] && [ ! -f "$rules_file" ]; }; then return 1; fi
   rules_dirs=$(
@@ -301,19 +303,29 @@ passwd_home() {
   [ -n "$dir" ] && (cd "$dir" 2>/dev/null && pwd -P)
 }
 
-# Every folder from home $2 down to cache $3, and from the cache down to each copy of this plugin in Codex home $1's
-# cache, with the files in its scripts folder, that this user does not own or a group or other users may write: one
-# path a line, nothing when all are closed.
-open_paths() {
-  local dir file
-  open_dirs_between "$2" "$3"
+# Each copy of this plugin in Codex home $1's cache $2, judged against the copy running this: "stale <folder>" for one
+# whose scripts differ from it or are links, which is skipped and never decides the rules; for one the same as it,
+# "open <path>" for a folder below the cache or a file in its scripts that a group or other users may write or this user
+# does not own, and "linked <file>" for a file with another name, which a chmod would change under that name too.
+classify_copies() {
+  local dir own file
   for dir in "$1"/plugins/cache/*/agent-anderton/*/skills/anderton/scripts; do
     [ -d "$dir" ] || continue
     dir=$(cd "$dir" && pwd -P) || continue
-    case $dir in "$3"/*) ;; *) continue ;; esac
-    open_dirs_between "$3" "$dir"
-    for file in "$dir"/*; do
-      if [ -f "$file" ] && [ ! -L "$file" ] && ! private_file "$file"; then printf '%s\n' "$file"; fi
+    case $dir in "$2"/*) ;; *) continue ;; esac
+    for own in "$anderton_scripts"/*; do
+      [ -f "$own" ] || continue
+      if [ -L "$dir/${own##*/}" ] || ! cmp -s "$own" "$dir/${own##*/}"; then
+        printf 'stale %s\n' "$dir"
+        continue 2
+      fi
+    done
+    open_dirs_between "$2" "$dir" | grep -vxF "$2" | sed 's/^/open /'
+    for own in "$anderton_scripts"/*; do
+      [ -f "$own" ] || continue
+      file="$dir/${own##*/}"
+      if ! single_link "$file"; then printf 'linked %s\n' "$file"
+      elif ! private_file "$file"; then printf 'open %s\n' "$file"; fi
     done
   done | awk '!seen[$0]++'
 }
@@ -345,6 +357,7 @@ single_link() {
 # script: the file could not be written, or allows none because the home's plugin cache holds no copy the same as this
 # one. Fails in those cases.
 refresh_codex_rules() {
+  local open linked stale note=""
   if ! write_codex_rules "$1"; then
     echo "Warning: could not write $1/rules/$codex_rules_name, the Codex rules that let an Anderton run its lifecycle scripts without approval, so Codex asks before each." >&2
     return 1
@@ -353,10 +366,27 @@ refresh_codex_rules() {
     echo "Warning: $1/rules/$codex_rules_name allows none of this skill's lifecycle scripts, so Codex asks before each: $codex_rules_refused" >&2
     return 1
   fi
+  open=$(printf '%s\n' "$codex_rules_copies" | sed -n 's/^open //p')
+  linked=$(printf '%s\n' "$codex_rules_copies" | sed -n 's/^linked //p')
+  stale=$(printf '%s\n' "$codex_rules_copies" | sed -n 's/^stale //p')
+  if [ -n "$open" ]; then
+    note="$note $(printf '%s\n' "$open" | tr '\n' ' ' | sed 's/ $//') can be written by a group or other users, or are not this user's. Nothing was changed; to allow them, the operator runs: chmod go-w$(printf '%s\n' "$open" | while IFS= read -r p; do printf ' %q' "$p"; done)."
+  fi
+  if [ -n "$linked" ]; then
+    note="$note Refused, with no command to change it, since each has another name a chmod would change too: $(printf '%s\n' "$linked" | tr '\n' ' ' | sed 's/ $//')."
+  fi
+  if [ -n "$stale" ]; then
+    note="$note Skipped, since their scripts differ from this copy's: $(printf '%s\n' "$stale" | tr '\n' ' ' | sed 's/ $//')."
+  fi
   if ! grep -q '^prefix_rule' "$1/rules/$codex_rules_name"; then
-    echo "Warning: $1's plugin cache has no copy of this skill the same as $anderton_scripts, so $1/rules/$codex_rules_name allows none of its lifecycle scripts and Codex asks before each. Run the skill from the plugin installed in that home." >&2
+    echo "Warning: $1/rules/$codex_rules_name allows none of this skill's lifecycle scripts, so Codex asks before each.${note:- Its plugin cache has no copy the same as $anderton_scripts: run the skill from the plugin installed in that home.}" >&2
     return 1
   fi
+  if [ -n "$open$linked" ]; then
+    echo "Warning: $1/rules/$codex_rules_name leaves some copies of this skill out.$note" >&2
+    return 1
+  fi
+  if [ -n "$stale" ]; then echo "Note: $1/rules/$codex_rules_name allows this copy's lifecycle scripts.$note" >&2; fi
 }
 
 # Points claim or worker record $1 at home $2, atomically; the caller holds the repository lock.

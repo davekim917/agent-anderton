@@ -55,6 +55,11 @@ esac
 root=$(invoking_root)
 caller_provider=$(invoking_provider)
 role=$(caller_claim "$root")
+# A Codex or agy session holding no role starts no worker: refused before its pane is looked for.
+if [ -z "$role" ] && [ "$caller_provider" != claude ]; then
+  echo "Only the Anderton holding this repository or project can start this worker." >&2
+  exit 1
+fi
 main=$(holder_record "$root")
 # Workers open beside the pane that hosts this session, found from that pane rather than from this shell's variables,
 # which a Codex session's tool shells may lack or inherit from another pane (mux_context).
