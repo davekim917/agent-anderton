@@ -310,7 +310,7 @@ hooks or agents from changes under it. Once a Codex worker has received the laun
 the brief was submitted, resolve the startup issue, have the user close its tab,
 retire the worker, and retry.
 
-Steer a Codex worker with `scripts/worker.sh message <name> "<instruction>"`.
+Steer a Codex worker with `scripts/worker.sh message <name> "<instruction>"`; an instruction that is one word starting with `-` goes after `--`.
 Directions and corrections append to the registered thread's queue and run in
 order. If `message` exits 4, check `scripts/worker.sh status <name>` for the
 direction ID printed by `message`. Status reports `queued`, `ran` (reached

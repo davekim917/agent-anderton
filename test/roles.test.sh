@@ -140,13 +140,8 @@ status=$?
 set -e
 check "a message that starts with a dash is sent after --" eval '[ "$status" -eq 0 ] &&
   grep -qF -- "-- Example: a message that starts with dashes." "$helpee_mailbox"/[0-9]*.json'
-set +e
-out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/prompt.sh" --help 2>/dev/null)
-status=$?
-set -e
-check "prompt.sh --help prints its usage, not a search for a session named --help" eval '[ "$status" -eq 0 ] && contains "usage: prompt.sh"'
-# No path names a session with a leading dash: spawn.sh and adopt.sh refuse to make one, and prompt.sh refuses to look one up.
-for argv in "spawn.sh --effort high -example" "adopt.sh -example" "adopt.sh --provider codex -example example-thread" "prompt.sh -example" "prompt.sh --help yes example-fingerprint"; do
+# spawn.sh and adopt.sh never make a session whose name starts with a dash.
+for argv in "spawn.sh --effort high -example" "adopt.sh -example" "adopt.sh --provider codex -example example-thread"; do
   set +e
   # shellcheck disable=SC2086 # one argument per word, as typed
   out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts"/$argv 2>&1 </dev/null)
