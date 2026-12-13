@@ -4,7 +4,7 @@ set -euo pipefail
 . "$(dirname "$0")/session-lib.sh"
 
 usage() {
-  echo "usage: worker.sh status|output <name> | message <name> <direction>" >&2
+  echo "usage: worker.sh status|output <name> | message <name> [--] <direction>" >&2
   echo "Codex message exit 4 means submission is unconfirmed. Check status before resending." >&2
   exit 2
 }
@@ -36,7 +36,16 @@ RECORDS
   exit "$result"
 fi
 case $name in '' | -* | *[!a-z0-9-]*) usage ;; esac
+literal=""
+if [ "$action:$#:${3:-}" = "message:4:--" ]; then
+  literal=1
+  set -- "$1" "$2" "$4"
+fi
 case "$action:$#" in status:2 | output:2 | message:3) ;; *) usage ;; esac
+if [ "$action" = message ]; then
+  case $3 in *[![:space:]]*) ;; *) usage ;; esac
+  [ -n "$literal" ] || ! option_only "$3" || usage
+fi
 root=$(invoking_root)
 role=$(caller_claim "$root")
 record="$holders/workers/$name.json"

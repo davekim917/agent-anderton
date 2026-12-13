@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-if [ -n "$reviewed" ] && ! out=$("$anderton_scripts/claude-worker.py" reviewed-time "$reviewed" 2>&1); then
+if [ -n "$reviewed" ] && ! out=$("$anderton_scripts/claude-worker.py" reviewed-time -- "$reviewed" 2>&1); then
   echo "${out#Claude worker: }" >&2
   exit 2
 fi

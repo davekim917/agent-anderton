@@ -146,7 +146,8 @@ a Codex or agy session needs a claim for any worker, Claude included. Its defaul
 Anderton, so where that one runs on Codex or agy it passes `--provider claude`.
 Use `--provider claude`, `--provider codex` or `--provider agy` to choose explicitly.
 `worker.sh message <name> "<direction>"` appends directions to a Codex worker's
-queue in order. If `message` exits 4, run `worker.sh status <name>` and resend
+queue in order. A direction that is one word starting with `-` goes after `--`
+(`worker.sh message <name> -- -v`); without it, it is refused as a misplaced option. If `message` exits 4, run `worker.sh status <name>` and resend
 only when status reports `never arrived` for the direction ID.
 `worker.sh` also steers Claude workers from Codex through the Claude worker's
 Anderton Stop hook. A Claude session you adopt must already have this plugin
@@ -574,7 +575,8 @@ script checks whether a message is warranted.
 
 `role-message.sh --to <name or scope> '<message>'` reaches an Anderton in your own claim's repository, wherever
 you run it from, whatever runtime either end runs; `--root <path>` reaches one in another repository, and with no `--to` it goes to the
-repository's Anderton. A name or scope is never looked up machine-wide, where the same name can be another
+repository's Anderton. `role-message.sh -h` prints the usage; a message that is one word starting with `-`
+goes after `--` (`role-message.sh --to <name> -- -v`). A name or scope is never looked up machine-wide, where the same name can be another
 repository's role: one with no match in the repository fails, saying to pass `--root`. Each message is its own file
 in the role's mailbox, `~/.claude/anderton/mailbox/<role key>/`, keyed by repository and scope as the claim file is,
 written whole and then renamed into place, so senders need no lock and never overwrite each other. The recipient's watch delivers the oldest first

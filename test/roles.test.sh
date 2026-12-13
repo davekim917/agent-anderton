@@ -108,6 +108,70 @@ repository_mailbox=$(lib mailbox_dir "$repo" "")
 check "a message to a project role whose claim names no scope is refused, not put in the repository's mailbox" eval '
   [ "$status" -ne 0 ] && ! grep -qsF "Example question for a project role." "$repository_mailbox"/[0-9]*.json'
 
+# Asking a script how to use it sends nothing: -h and --help print the usage, and a message that is only an option, or
+# empty, is refused. A message that starts with a dash goes after --.
+spawn; helpee=$pid; session "$helpee" helpee-1 helpee
+claim "$helpee" helpee-1 --project helpee
+helpee_mailbox=$(lib mailbox_dir "$repo" helpee)
+send_as_sender() { (cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/role-message.sh" "$@"); }
+for flag in --help -h; do
+  set +e
+  out=$(send_as_sender "$flag" 2>/dev/null)
+  status=$?
+  set -e
+  check "role-message.sh $flag, its only argument, prints its usage and exits 0" eval '[ "$status" -eq 0 ] && contains "usage: role-message.sh"'
+  set +e
+  out=$(send_as_sender --to helpee "$flag" 2>&1 >/dev/null)
+  status=$?
+  set -e
+  check "after an address, $flag is a message that is only an option, and is refused" eval '[ "$status" -eq 2 ] && contains "usage: role-message.sh"'
+done
+for body in --verbose -x '' '   ' ' --help '; do
+  set +e
+  out=$(send_as_sender --to helpee "$body" 2>&1 >/dev/null)
+  status=$?
+  set -e
+  check "role-message.sh refuses the message '$body' with its usage" eval '[ "$status" -eq 2 ] && contains "usage: role-message.sh"'
+done
+check "and none of those reached the role's mailbox" eval '! ls "$helpee_mailbox"/[0-9]*.json >/dev/null 2>&1'
+set +e
+out=$(send_as_sender --to helpee -- '-- Example: a message that starts with dashes.' 2>&1)
+status=$?
+set -e
+check "a message that starts with a dash is sent after --" eval '[ "$status" -eq 0 ] &&
+  grep -qF -- "-- Example: a message that starts with dashes." "$helpee_mailbox"/[0-9]*.json'
+# spawn.sh and adopt.sh never make a session whose name starts with a dash.
+for argv in "spawn.sh --effort high -example" "adopt.sh -example" "adopt.sh --provider codex -example example-thread"; do
+  set +e
+  # shellcheck disable=SC2086 # one argument per word, as typed
+  out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts"/$argv 2>&1 </dev/null)
+  status=$?
+  set -e
+  check "$argv refuses a dash-led session name with the usage" eval '[ "$status" -eq 2 ] && contains "usage: ${argv%% *}"'
+done
+set +e
+out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/worker.sh" message example-worker --help 2>&1)
+status=$?
+set -e
+check "worker.sh message refuses a direction that is only an option" eval '[ "$status" -eq 2 ] && contains "usage: worker.sh"'
+for direction in ' --help ' '   ' ''; do
+  set +e
+  out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/worker.sh" message example-worker "$direction" 2>&1)
+  status=$?
+  set -e
+  check "worker.sh message refuses the direction '$direction'" eval '[ "$status" -eq 2 ] && contains "usage: worker.sh"'
+done
+set +e
+out=$(cd "$repo" && env CLAUDE_CODE_SESSION_ID=sender-1 CLAUDE_PID="$sender" "$scripts/worker.sh" message example-worker -- --help 2>&1)
+status=$?
+set -e
+check "worker.sh message takes a dash-led direction after --, going on to look up the worker" eval '[ "$status" -ne 2 ] && ! contains "usage: worker.sh"'
+set +e
+out=$(send_as_sender --project --help 'Example: a project named --help is still addressable.' 2>&1)
+status=$?
+set -e
+check "a project named --help is still parsed as a scope, not a help request" eval '! contains "usage: role-message.sh"'
+
 # A project may be named "repository": waiting.sh's release command for it names the project, not the repository's role.
 spawn; named=$pid; session "$named" named-1 named
 claim "$named" named-1 --project repository
