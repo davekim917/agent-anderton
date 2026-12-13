@@ -286,7 +286,8 @@ labels the tab with its own name, as `<its name>/<worker>`.
 Run each of these scripts as one plain command by its absolute path, one script call
 per command, with no loop, chain or check of your own around it: the scripts make
 their own checks, and under Codex the rules your claim writes match a command by the
-script path it starts with, so a loop or wrapper around a script still waits for approval.
+script path it starts with, so a loop around a script, or a chain with any other command,
+still waits for approval.
 
 The default worker runtime is the one you run on, whether you hold the
 repository's role or a project's; a Codex worker starts on your own Codex home.

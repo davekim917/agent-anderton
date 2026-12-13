@@ -333,6 +333,8 @@ if [ "$provider" = codex ]; then
   echo "$role claimed by Codex thread $sid."
   if ! write_codex_rules "$codex_home"; then
     echo "Warning: could not write $codex_home/rules/$codex_rules_name, the Codex rules that let this session run its lifecycle scripts without approval, so Codex asks before each." >&2
+  elif ! grep -q '^prefix_rule' "$codex_home/rules/$codex_rules_name"; then
+    echo "Warning: $codex_home's plugin cache has no copy of this skill the same as $anderton_scripts, so $codex_home/rules/$codex_rules_name allows none of its lifecycle scripts and Codex asks before each. Run the skill from the plugin installed in that home." >&2
   elif [ -n "$codex_rules_changed" ]; then
     echo "Codex rules in $codex_home/rules/$codex_rules_name now allow this skill's lifecycle scripts, each run as one plain command. Codex reads rules when a thread starts or resumes, so they apply to this thread from its next resume."
   fi

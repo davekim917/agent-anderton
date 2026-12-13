@@ -135,7 +135,7 @@ claims="$CLAUDE_CONFIG_DIR/anderton"
 root_claim="$claims/$(printf '%s' "$PWD" | git hash-object --stdin).json"
 cached_scripts="$CODEX_HOME/plugins/cache/fixture/agent-anderton/1.0.0/skills/anderton/scripts"
 mkdir -p "$cached_scripts"
-cp "$script"/*.sh "$cached_scripts/"
+cp "$script"/* "$cached_scripts/"
 claude_role "$script/claim.sh"
 refused_claim codex_role "$script/claim.sh"
 codex_role "$script/claim.sh" --project tools
@@ -588,10 +588,13 @@ bash -c 'exec -a watch.sh sleep 60' &
 old_watch=$!
 echo "$old_watch $FIXTURE_THREAD 0" > "$watcher"
 rm -f "$moved_home/rules/agent-anderton.rules"
+moved_cached="$moved_home/plugins/cache/fixture/agent-anderton/1.0.0/skills/anderton/scripts"
+mkdir -p "$moved_cached"
+cp "$script"/* "$moved_cached/"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
 handed_over "$moved_home"
-# The home the thread resumes on has the rules before Codex reads them.
-grep -q '^# Managed by agent-anderton' "$moved_home/rules/agent-anderton.rules"
+# The home the thread resumes on has the rules for its own cached copy before Codex reads them.
+grep -qF "prefix_rule(pattern=[\"bash\", \"$moved_cached/spawn.sh\"], decision=\"allow\")" "$moved_home/rules/agent-anderton.rules"
 grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\"thread-id\"]" "$tmp/accounts.log"
 [ "$(grep -c -- --move-thread "$tmp/accounts.log")" -eq 1 ]
 [ "$(head -n 2 "$tmp/codex.args" | tr '\n' ' ')" = "resume $FIXTURE_THREAD " ]

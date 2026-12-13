@@ -170,15 +170,16 @@ codex_rules_name=agent-anderton.rules
 
 # Writes $1/rules/agent-anderton.rules, Codex rules that allow each lifecycle script, run directly or as
 # `bash <path>`, in each agent-anderton copy in $1's plugin cache, as named there and as resolved, and in this scripts
-# folder and each folder the file named before, while it resolves into that cache and still holds them: a copy that has
-# gone, such as an older plugin version's, is dropped. Only the cache counts, since an allowed script also runs outside
-# the sandbox, and a checkout a Codex session may write to would let it change what runs. Codex reads every *.rules file
+# folder and each folder the file named before, while it is named and resolves inside that cache and holds the same
+# scripts as this folder: a copy that has gone or differs, such as an older plugin version's without a check these
+# rules rely on, is dropped. Only the cache counts, since an allowed script also runs outside the sandbox, and a
+# checkout a Codex session may write to would let it change what runs. Codex reads every *.rules file
 # in the folder when a thread starts or resumes, and one that does not parse leaves it with none of them, the operator's
 # own included: so a path is written only when it holds nothing a string literal would have to escape, and the file is
 # replaced whole by a rename. Its other files are never touched. Sets codex_rules_changed when the content changed;
 # fails when it cannot be written, or its name is taken by anything but a plain file.
 write_codex_rules() {
-  local rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args
+  local rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args rules_own
   # Byte ranges in the patterns below, whatever the user's locale.
   local LC_ALL=C
   codex_rules_changed=""
@@ -197,25 +198,31 @@ write_codex_rules() {
   rules_tmp=$(mktemp "$rules_folder/.agent-anderton.XXXXXX") || return 1
   if ! {
     printf '%s\n' "# Managed by agent-anderton: claim.sh and codex-anderton.sh rewrite this file whole, so an edit here is lost." \
-      "# An Anderton runs its lifecycle scripts without approval, each as one plain command: the scripts make their own checks."
+      "# An Anderton runs its lifecycle scripts without approval, each as one plain command: the scripts make their own checks." || exit 1
     printf '%s\n' "$rules_dirs" | sort -u | while IFS= read -r rules_dir; do
       case $rules_dir in /*) ;; *) continue ;; esac
       case $rules_dir in *[!A-Za-z0-9._/@+=,:~\ -]*) continue ;; esac
       if [ -z "$rules_cache" ] || ! rules_real=$(cd "$rules_dir" 2>/dev/null && pwd -P); then continue; fi
+      case $rules_dir/ in "$1/plugins/cache"/*/* | "$rules_cache"/*/*) ;; *) continue ;; esac
       case $rules_real/ in "$rules_cache"/*/*) ;; *) continue ;; esac
+      # The same scripts as the copy writing the rules, which vouches only for its own checks.
+      for rules_own in "$anderton_scripts"/*; do
+        [ -f "$rules_own" ] || continue
+        cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" || continue 2
+      done
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
         # A link could point the allowed path at a file outside the cache.
         [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] || continue
         if [ -z "$rules_held" ]; then
-          printf '# dir %s\n' "$rules_dir"
+          printf '# dir %s\n' "$rules_dir" || exit 1
           rules_held=1
         fi
         rules_args=""
         if [ "$rules_script" = worker.sh ]; then rules_args=', ["message", "output", "status"]'; fi
         # Once as the command itself, once after bash.
         printf 'prefix_rule(pattern=[%s"%s/%s"%s], decision="allow")\n' \
-          "" "$rules_dir" "$rules_script" "$rules_args" '"bash", ' "$rules_dir" "$rules_script" "$rules_args"
+          "" "$rules_dir" "$rules_script" "$rules_args" '"bash", ' "$rules_dir" "$rules_script" "$rules_args" || exit 1
       done
     done
   } > "$rules_tmp"; then

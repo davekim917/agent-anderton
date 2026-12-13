@@ -91,6 +91,27 @@ if names "$rules" "$v2/adopt.sh"; then fail "a cached script that is a link is n
 rm "$cache/9.9.9" "$v2/adopt.sh"
 mv "$work/adopt.sh" "$v2/adopt.sh"
 
+# A path into the cache through a link in a checkout is not allowed as that path: the link could be pointed elsewhere.
+ln -s "$cache/2.0.0" "$work/checkout-link"
+write_rules "$work/checkout-link/skills/anderton/scripts" "$home" >/dev/null
+if names "$rules" "$work/checkout-link/"; then fail "a checkout's link into the cache is not allowed as the link's path"; fi
+has_rule "$rules" "$v2/role-message.sh" || fail "the cached copy stays allowed when written through a link to it"
+rm "$work/checkout-link"
+
+# A cached copy whose scripts differ from the writer's, such as an older version without a check these rules rely on,
+# is not allowed; the writer vouches only for its own scripts.
+old="$cache/0.9.0/skills/anderton/scripts"
+copy_scripts "$old"
+printf '# an older waiting.sh\n' >> "$old/waiting.sh"
+write_rules "$v2" "$home" >/dev/null
+if names "$rules" "$cache/0.9.0/"; then fail "a cached copy that differs from the writer's is not allowed"; fi
+has_rule "$rules" "$v2/waiting.sh" || fail "the writer's own version stays allowed beside a different one"
+write_rules "$old" "$home" >/dev/null
+has_rule "$rules" "$old/waiting.sh" || fail "a copy is allowed when it writes the rules itself"
+if names "$rules" "$v2/"; then fail "a copy that differs from the writer's is dropped when another writes"; fi
+rm -rf "$cache/0.9.0"
+write_rules "$v2" "$home" >/dev/null
+
 # A home whose rules and plugins link to another home's writes through the links, keeps them, and allows the cached
 # copy as that home names it and as it resolves.
 home2="$work/home2"
