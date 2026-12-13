@@ -179,7 +179,7 @@ codex_rules_name=agent-anderton.rules
 # replaced whole by a rename. Its other files are never touched. Sets codex_rules_changed when the content changed;
 # fails when it cannot be written, or its name is taken by anything but a plain file.
 write_codex_rules() {
-  local rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args rules_own
+  local rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args rules_own rules_suffix
   # Byte ranges in the patterns below, whatever the user's locale.
   local LC_ALL=C
   codex_rules_changed=""
@@ -204,8 +204,13 @@ write_codex_rules() {
       case $rules_dir in /*) ;; *) continue ;; esac
       case $rules_dir in *[!A-Za-z0-9._/@+=,:~\ -]*) continue ;; esac
       if [ -z "$rules_cache" ] || ! rules_real=$(cd "$rules_dir" 2>/dev/null && pwd -P); then continue; fi
-      case $rules_dir/ in "$1/plugins/cache"/*/* | "$rules_cache"/*/*) ;; *) continue ;; esac
-      case $rules_real/ in "$rules_cache"/*/*) ;; *) continue ;; esac
+      # Named inside the cache, with no link below the cache's own folder, so no link elsewhere can change what runs.
+      case $rules_dir in
+        "$1/plugins/cache"/?*) rules_suffix=${rules_dir#"$1/plugins/cache"} ;;
+        "$rules_cache"/?*) rules_suffix=${rules_dir#"$rules_cache"} ;;
+        *) continue ;;
+      esac
+      [ "$rules_real" = "$rules_cache$rules_suffix" ] || continue
       # The same scripts as the copy writing the rules, which vouches only for its own checks, and none a link that could
       # be pointed elsewhere.
       for rules_own in "$anderton_scripts"/*; do
@@ -214,7 +219,7 @@ write_codex_rules() {
       done
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
-        [ -f "$rules_dir/$rules_script" ] || continue
+        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] || continue
         if [ -z "$rules_held" ]; then
           printf '# dir %s\n' "$rules_dir" || exit 1
           rules_held=1

@@ -90,6 +90,23 @@ if names "$rules" "$cache/9.9.9/"; then fail "a cached version that links out of
 if names "$rules" "$v2/adopt.sh"; then fail "a cached script that is a link is not allowed"; fi
 rm "$cache/9.9.9" "$v2/adopt.sh"
 mv "$work/adopt.sh" "$v2/adopt.sh"
+# Nor a copy reached through a link inside the cache, even one that leads back into the cache.
+ln -s "$work/checkout-hop" "$cache/hop"
+ln -s "$cache/2.0.0" "$work/checkout-hop"
+write_rules "$cache/hop/skills/anderton/scripts" "$home" >/dev/null
+if names "$rules" "$cache/hop/"; then fail "a cached path through a link out and back is not allowed"; fi
+rm "$cache/hop" "$work/checkout-hop"
+# Nor a cached script that is a link, even when the writing copy lacks that script.
+partial="$work/partial/skills/anderton/scripts"
+copy_scripts "$partial"
+rm "$partial/adopt.sh"
+both="$cache/6.0.0/skills/anderton/scripts"
+copy_scripts "$both"
+rm "$both/adopt.sh"
+ln -s "$checkout/adopt.sh" "$both/adopt.sh"
+write_rules "$partial" "$home" >/dev/null
+if names "$rules" "$both/adopt.sh"; then fail "a cached script that is a link is not allowed when the writer has none"; fi
+rm -rf "$cache/6.0.0" "$work/partial"
 # Nor a copy whose helper, which every script sources, is a link, even to the same content.
 linked="$cache/5.0.0/skills/anderton/scripts"
 copy_scripts "$linked"
