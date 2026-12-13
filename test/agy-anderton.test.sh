@@ -825,7 +825,7 @@ jq -nc --argjson pid "$foreign_pid" --arg d "$repo/foreign" \
   > "$CLAUDE_CONFIG_DIR/sessions/$foreign_pid.json"
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/foreign"
 echo '{"type":"user","message":{"content":"run the checks"}}' > "$CLAUDE_CONFIG_DIR/projects/foreign/foreign-1.jsonl"
-as -- "$scripts/waiting.sh" --blocked
+as "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" -- "$scripts/waiting.sh" --blocked
 check "a session holding no role sees the other role's blocked worker" contains "=== foreign-worker (worker)"
 in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- \
   "$scripts/waiting.sh" --blocked
