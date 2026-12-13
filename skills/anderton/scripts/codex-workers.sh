@@ -437,15 +437,11 @@ if [ "$action" = status ]; then
   exit
 fi
 if [ "$action" = output ]; then
-  # What is read is a copy taken after the ownership check, and checked again against the record, so a record another
-  # role wrote under the same name meanwhile is never read for this one.
-  snapshot=$(mktemp "${TMPDIR:-/tmp}/anderton-output.XXXXXX")
-  trap 'rm -f "$snapshot"' EXIT
-  cp "$record" "$snapshot"
-  if ! worker_belongs "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")" || ! cmp -s "$record" "$snapshot"; then
+  if ! snapshot=$(owned_record_snapshot "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")"); then
     echo "Codex worker '$2' changed while its output was read." >&2
     exit 1
   fi
+  trap 'rm -f "$snapshot"' EXIT
   "$scripts/codex-worker.py" output "$snapshot"
   exit
 fi

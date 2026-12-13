@@ -7,7 +7,7 @@ scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-rules.XXXXXX")
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
-export CLAUDE_CONFIG_DIR="$work/claude"
+export CLAUDE_CONFIG_DIR="$work/claude" HOME="$work"
 failures=0
 fail() {
   echo "FAIL: $1"
@@ -33,7 +33,8 @@ names() { grep -F "$2" "$1" >/dev/null; }
 inode() { ls -i "$1" | awk '{ print $1 }'; }
 listing() { find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '; }
 
-home="$work/home"
+# The default Codex home, whose plugins an account home may link to.
+home="$work/.codex"
 rules="$home/rules/agent-anderton.rules"
 cache="$home/plugins/cache/market/agent-anderton"
 mkdir -p "$home/rules"
@@ -164,6 +165,30 @@ has_rule "$rules" "$home2/plugins/cache/market/agent-anderton/2.0.0/skills/ander
 has_rule "$rules" "$v2/waiting.sh" || fail "the copy is allowed as it resolves"
 cmp -s "$work/default.before" "$home/rules/default.rules" || fail "default.rules behind the link is left as it was"
 
+# A cache root that resolves anywhere but its own home, or the default home, allows nothing: a workspace, say.
+home5="$work/home5"
+mkdir -p "$home5" "$work/workspace/cache/market/agent-anderton/1.0.0/skills/anderton"
+cp -R "$v2" "$work/workspace/cache/market/agent-anderton/1.0.0/skills/anderton/"
+mkdir -p "$home5/plugins"
+ln -s "$work/workspace/cache" "$home5/plugins/cache"
+write_rules "$home5/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$home5" >/dev/null
+if grep -q '^prefix_rule' "$home5/rules/agent-anderton.rules"; then fail "a cache root linked into a workspace allows nothing"; fi
+home6="$work/home6"
+mkdir -p "$home6"
+ln -s "$work/workspace" "$home6/plugins"
+mv "$work/workspace/cache" "$work/workspace/real-cache"
+ln -s real-cache "$work/workspace/cache"
+write_rules "$home6/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$home6" >/dev/null
+if grep -q '^prefix_rule' "$home6/rules/agent-anderton.rules"; then fail "plugins linked to a folder other than a Codex home allow nothing"; fi
+rm -rf "$home5" "$home6" "$work/workspace"
+# A find that fails reads as a file with another name, never as a clean one.
+mkdir -p "$work/badfind"
+printf '#!/bin/sh\nexit 1\n' > "$work/badfind/find"
+chmod +x "$work/badfind/find"
+PATH="$work/badfind:$PATH" write_rules "$v2" "$home" >/dev/null
+if grep -q '^prefix_rule' "$rules"; then fail "a failed find allows nothing"; fi
+write_rules "$v2" "$home" >/dev/null
+
 # A path a string literal would have to escape, or with a control character, is left out, so the file always parses.
 odd="$cache/odd\"quote\\back/skills/anderton/scripts"
 copy_scripts "$odd"
@@ -203,7 +228,8 @@ case $out in *"allows none of its lifecycle scripts"*) ;; *) fail "refresh_codex
 write_rules "$v2" "$home" >/dev/null
 if command -v codex >/dev/null 2>&1 && codex execpolicy check --help >/dev/null 2>&1; then
   # As Codex matches at run time: an absolute program is also looked up by its basename.
-  decide() { codex execpolicy check --resolve-host-executables -r "$home/rules/default.rules" -r "$rules" "$@" | jq -r '.decision // "none"'; }
+  mkdir -p "$work/codex-cli"
+  decide() { CODEX_HOME="$work/codex-cli" codex execpolicy check --resolve-host-executables -r "$home/rules/default.rules" -r "$rules" "$@" 2>/dev/null | jq -r '.decision // "none"'; }
   [ "$(decide "$v2/retire.sh" saint-vere)" = allow ] || fail "codex allows retire.sh <name>"
   [ "$(decide "$v2/spawn.sh" --effort high fixture brief.md)" = allow ] || fail "codex allows spawn.sh"
   [ "$(decide "$v2/worker.sh" status fixture)" = allow ] || fail "codex allows worker.sh status"

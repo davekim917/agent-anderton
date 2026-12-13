@@ -282,8 +282,9 @@ write_launch_record() {
   local updated
   take_repository_lock "$root"
   lock_worker "$record" || return 1
-  if ! still_acting_for_role; then
-    echo "This session no longer holds the role it started '$name' for, so the worker is not recorded as its own." >&2
+  # Before the first write, while the record is still the empty reservation and nothing has started.
+  if [ ! -s "$record" ] && ! still_acting_for_role; then
+    echo "This session no longer holds the role it was starting '$name' for; no worker was started." >&2
     return 1
   fi
   updated=$(mktemp "$record.XXXXXX")
@@ -394,8 +395,9 @@ else
       --settings '{"permissions":{"disableBypassPermissionsMode":"disable"}}'
   fi
 fi
-# A tab or window id is unique only within its server, so the record keeps which server it was opened in.
-write_record
+# A tab or window id is unique only within its server, so the record keeps which server it was opened in. A refusal here
+# comes before anything has started, so the worktree is removed with the reservation.
+write_record || failed
 if [ "$launcher" = herdr ]; then
   socket=$mux_socket
   # Every herdr call below, and the tab's own, goes to the server hosting this session.

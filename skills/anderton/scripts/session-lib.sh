@@ -184,6 +184,12 @@ write_codex_rules() {
   codex_rules_changed=""
   rules_file="$rules_folder/$codex_rules_name"
   rules_cache=$(cd "$1/plugins/cache" 2>/dev/null && pwd -P) || rules_cache=""
+  # The cache must be this home's own, or the default home's that an account home links its plugins to: a root that
+  # resolves anywhere else, a workspace say, could have its scripts changed after they were checked.
+  case $rules_cache in
+    "$(cd "$1" 2>/dev/null && pwd -P)/plugins/cache" | "$(cd "$HOME/.codex" 2>/dev/null && pwd -P)/plugins/cache") ;;
+    *) rules_cache="" ;;
+  esac
   mkdir -p "$rules_folder" 2>/dev/null || return 1
   if [ -L "$rules_file" ] || { [ -e "$rules_file" ] && [ ! -f "$rules_file" ]; }; then return 1; fi
   rules_dirs=$(
@@ -215,12 +221,11 @@ write_codex_rules() {
       for rules_own in "$anderton_scripts"/*; do
         [ -f "$rules_own" ] || continue
         [ ! -L "$rules_dir/${rules_own##*/}" ] && cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" &&
-          [ -z "$(find "$rules_dir/${rules_own##*/}" -prune -links +1 2>/dev/null)" ] || continue 2
+          single_link "$rules_dir/${rules_own##*/}" || continue 2
       done
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
-        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] &&
-          [ -z "$(find "$rules_dir/$rules_script" -prune -links +1 2>/dev/null)" ] || continue
+        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] && single_link "$rules_dir/$rules_script" || continue
         if [ -z "$rules_held" ]; then
           printf '# dir %s\n' "$rules_dir" || exit 1
           rules_held=1
@@ -243,6 +248,26 @@ write_codex_rules() {
   mv -f "$rules_tmp" "$rules_file" || { rm -f "$rules_tmp"; return 1; }
   # shellcheck disable=SC2034 # read by the script that sources this
   codex_rules_changed=1
+}
+
+# True when file $1 has no other name; a find that fails counts as one that does.
+single_link() {
+  local linked
+  linked=$(find "$1" -prune -links +1 2>/dev/null) && [ -z "$linked" ]
+}
+
+# A copy of worker record $1, printed as its path, taken once the record is shown to belong to role $3 in repository $2
+# and still the same as the copy: what reads the copy never reads a record another role wrote under the same name after
+# the check. The caller removes the copy. Fails, with nothing left behind, otherwise.
+owned_record_snapshot() {
+  local snapshot
+  snapshot=$(mktemp "${TMPDIR:-/tmp}/anderton-record.XXXXXX") || return 1
+  if cp "$1" "$snapshot" && worker_belongs "$1" "$2" "$3" && cmp -s "$1" "$snapshot"; then
+    printf '%s\n' "$snapshot"
+    return 0
+  fi
+  rm -f "$snapshot"
+  return 1
 }
 
 # Writes home $1's Codex rules (write_codex_rules) and says on stderr when Codex will still ask before each lifecycle

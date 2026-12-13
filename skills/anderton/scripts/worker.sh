@@ -99,7 +99,13 @@ if [ "$(record_provider "$record")" = agy ]; then
   exit 0
 fi
 if [ "$action" = output ]; then
-  exec "$anderton_scripts/claude-worker.py" output "$record"
+  if ! snapshot=$(owned_record_snapshot "$record" "$root" "$role"); then
+    echo "Worker '$name' changed while its output was read." >&2
+    exit 1
+  fi
+  trap 'rm -f "$snapshot"' EXIT
+  "$anderton_scripts/claude-worker.py" output "$snapshot"
+  exit
 fi
 # An idle Claude worker hears directions through its Stop watcher, which ends at once while a Claude Anderton answers for
 # it. After a take-over, the direction $1 goes into the worker's herdr pane instead, only while herdr shows that worker's
