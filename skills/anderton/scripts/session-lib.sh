@@ -235,17 +235,19 @@ write_codex_rules() {
       [ "$rules_real" = "$rules_cache$rules_suffix" ] || continue
       # Only the resolved path itself, never an alias through a linked home: no link on the way is trusted.
       [ "$rules_dir" = "$rules_real" ] || continue
+      lock_down_plugin "$rules_cache" "$rules_dir"
       open_dir_between "$rules_cache" "$rules_dir" >/dev/null || continue
       # The same scripts as the copy writing the rules, which vouches only for its own checks, and none a link that could
       # be pointed elsewhere.
       for rules_own in "$anderton_scripts"/*; do
         [ -f "$rules_own" ] || continue
         [ ! -L "$rules_dir/${rules_own##*/}" ] && cmp -s "$rules_own" "$rules_dir/${rules_own##*/}" &&
-          single_link "$rules_dir/${rules_own##*/}" || continue 2
+          single_link "$rules_dir/${rules_own##*/}" && private_file "$rules_dir/${rules_own##*/}" || continue 2
       done
       rules_held=""
       for rules_script in $codex_lifecycle_scripts; do
-        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] && single_link "$rules_dir/$rules_script" || continue
+        [ -f "$rules_dir/$rules_script" ] && [ ! -L "$rules_dir/$rules_script" ] && single_link "$rules_dir/$rules_script" &&
+          private_file "$rules_dir/$rules_script" || continue
         if [ -z "$rules_held" ]; then
           printf '# dir %s\n' "$rules_dir" || exit 1
           rules_held=1
@@ -283,6 +285,34 @@ open_dir_between() {
     [ "$dir" != "$1" ] || return 0
     case $dir in "$1"/*) dir=${dir%/*} ;; *) printf '%s\n' "$dir"; return 1 ;; esac
   done
+}
+
+# Takes group and world write off the agent-anderton plugin's own folders in cache $1, from the plugin's folder (and its
+# marketplace's, when that is agent-anderton too) down to scripts folder $2, and off the files in $2: a version Codex
+# installs under umask 002 would otherwise allow nothing. Nothing above the plugin's folder is touched, and a folder or
+# file that cannot be changed is left for the checks to refuse.
+lock_down_plugin() {
+  local rel=${2#"$1"/} market rest plugin dir file
+  market=${rel%%/*}
+  rest=${rel#*/}
+  case $rest in agent-anderton/?*) ;; *) return 0 ;; esac
+  plugin="$1/$market/agent-anderton"
+  dir=$2
+  while :; do
+    chmod go-w "$dir" 2>/dev/null || true
+    [ "$dir" != "$plugin" ] || break
+    dir=${dir%/*}
+  done
+  if [ "$market" = agent-anderton ]; then chmod go-w "$1/$market" 2>/dev/null || true; fi
+  for file in "$2"/*; do
+    if [ -f "$file" ] && [ ! -L "$file" ]; then chmod go-w "$file" 2>/dev/null || true; fi
+  done
+}
+
+# True when file $1 is this user's and no group or other user may write it.
+private_file() {
+  local found
+  found=$(find "$1" -prune -user "$(id -u)" ! -perm -0020 ! -perm -0002 2>/dev/null) && [ -n "$found" ]
 }
 
 # True when file $1 has no other name; a find that fails counts as one that does.

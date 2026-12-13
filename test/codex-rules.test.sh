@@ -217,10 +217,41 @@ if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rule
 fi
 case $out in *"$named is writable by a group or other users"*) ;; *) fail "the refusal names the open folder: $out" ;; esac
 chmod g-w "$named"
-chmod o+w "$named/plugins/cache/market/agent-anderton"
+chmod o+w "$named/plugins/cache/market"
 write_rules "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$named" >/dev/null
-if grep -q '^prefix_rule' "$named/rules/agent-anderton.rules"; then fail "a world-writable folder in the cache allows nothing"; fi
+if grep -q '^prefix_rule' "$named/rules/agent-anderton.rules"; then fail "a world-writable marketplace folder in the cache allows nothing"; fi
 rm -rf "$named"
+
+# A version installed under umask 002 still allows its scripts: the writer takes group and world write off the plugin's
+# own folders and files, its marketplace folder when that is agent-anderton too, and nothing above.
+is_open() { [ -n "$(find "$1" -prune \( -perm -0020 -o -perm -0002 \))" ]; }
+own_market="$home/plugins/cache/agent-anderton"
+loose="$own_market/agent-anderton/8.0.0/skills/anderton/scripts"
+copy_scripts "$loose"
+chmod g+w "$own_market" "$own_market/agent-anderton" "$own_market/agent-anderton/8.0.0" "$loose" "$loose/retire.sh"
+chmod o+w "$loose/session-lib.sh"
+write_rules "$loose" "$home" >/dev/null
+has_rule "$rules" "$loose/retire.sh" || fail "a plugin version installed group-writable is allowed once locked down"
+for p in "$own_market" "$own_market/agent-anderton" "$own_market/agent-anderton/8.0.0" "$loose" "$loose/retire.sh" "$loose/session-lib.sh"; do
+  if is_open "$p"; then fail "the plugin's own $p loses group and world write"; fi
+done
+# Another marketplace's folder, the cache, and the home are the operator's: left as they are, and an open one refuses.
+chmod g+w "$home/plugins/cache/market"
+write_rules "$v2" "$home" >/dev/null
+is_open "$home/plugins/cache/market" || fail "another marketplace's folder is left as it was"
+if names "$rules" "$home/plugins/cache/market/"; then fail "a copy under an open marketplace folder is not allowed"; fi
+chmod g-w "$home/plugins/cache/market"
+for p in "$home" "$home/plugins" "$home/plugins/cache"; do
+  chmod g+w "$p"
+  if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" "$loose" "$home" 2>&1); then
+    fail "an open $p allows nothing"
+  fi
+  is_open "$p" || fail "$p is left as the operator set it"
+  case $out in *"$p is writable by a group or other users"*) ;; *) fail "the refusal names $p: $out" ;; esac
+  chmod g-w "$p"
+done
+rm -rf "$own_market"
+write_rules "$v2" "$home" >/dev/null
 
 # A path a string literal would have to escape, or with a control character, is left out, so the file always parses.
 odd="$cache/odd\"quote\\back/skills/anderton/scripts"
