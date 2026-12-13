@@ -110,6 +110,74 @@ agy_listen() {
     sleep 1
   done
 }
+# --stop-check: Claude Code's synchronous Stop hook, beside the background watch. That watch finds a role only from the
+# repository the turn ended in, so a holder whose turn ends in another repository, or in one nested inside its own, has
+# no watch until a turn ends back there. This says so to the user as a systemMessage, which neither wakes nor continues
+# Claude, on every such turn end, so it keeps no state. A claim counts only when it is live and this session's, by the
+# test that grants ownership, so a reused pid or another session matches nothing. It writes nothing and always exits 0.
+if [ "${1:-}" = --stop-check ]; then
+  stop=$(cat)
+  sid=$(jq -r '.session_id // empty' <<< "$stop" 2>/dev/null)
+  cwd=$(jq -r '.cwd // empty' <<< "$stop" 2>/dev/null)
+  [ -n "$sid" ] && [ -n "$cwd" ] || exit 0
+  case ${CLAUDE_PID:-} in *[!0-9]*) exit 0 ;; esac
+  # Every session runs this at every turn end, and waits for it: a session no claim names leaves after one grep, with no
+  # claim parsed and no ps.
+  claims=()
+  for r in "$holders"/*.json "$legacy_holder"; do [ -f "$r" ] && claims+=("$r"); done
+  [ ${#claims[@]} -gt 0 ] || exit 0
+  named=$(
+    grep -lF -- "$sid" "${claims[@]}" 2>/dev/null
+    if [ -n "${CLAUDE_PID:-}" ]; then grep -lE "\"pid\": *$CLAUDE_PID([^0-9]|$)" "${claims[@]}" 2>/dev/null; fi
+  )
+  [ -n "$named" ] || exit 0
+  held=()
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    case $p in '' | *[!0-9]*) continue ;; esac
+    # The hook runs under the Claude Code process it reports for: without CLAUDE_PID, that is an ancestor, since two
+    # processes can run one session id.
+    if [ -n "${CLAUDE_PID:-}" ]; then
+      [ "$p" = "$CLAUDE_PID" ] || continue
+    else
+      has_ancestor "$$" "$p" || continue
+    fi
+    [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] || continue
+    is_holder "$sessions/$p.json" "$r" && held+=("$r")
+  done <<EOF
+$(printf '%s\n' "$named" | sort -u)
+EOF
+  [ ${#held[@]} -gt 0 ] || exit 0
+  # The background watch's own lookup: a role here that this session holds has a watch, and so has one carrying this
+  # session's id that claim.sh --rebind would take back, which it finds from the root of the session's registered cwd.
+  self=${CLAUDE_PID:-$(session_pid "$sid")}
+  self_root=$(project_root "$(jq -r '.cwd // empty' "$sessions/$self.json" 2>/dev/null)")
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    for h in "${held[@]}"; do [ "$h" != "$r" ] || exit 0; done
+    [ "$(jq -r '.sessionId // empty' "$r" 2>/dev/null)" = "$sid" ] || continue
+    [ "$(holder_record "$self_root" "$(jq -r '.scope // empty' "$r" 2>/dev/null)")" = "$r" ] || continue
+    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    # claim.sh --rebind never takes a role from another live holder.
+    if [ "$p" = "$self" ] || [ "$(claim_state "$r")" = gone ]; then exit 0; fi
+  done <<EOF
+$(project_holders "$(project_root "$cwd")")
+EOF
+  text=""
+  for r in "${held[@]}"; do
+    root=$(jq -r '.root // empty' "$r" 2>/dev/null)
+    if [ -z "$root" ]; then
+      p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+      root=$(project_root "$(jq -r '.cwd // empty' "$sessions/$p.json" 2>/dev/null)")
+    fi
+    text="${text:+$text
+}Anderton watch not running: this turn ended outside $root; it resumes when a turn ends there, or run /anderton there."
+  done
+  jq -nc --arg m "$text" '{systemMessage: $m}'
+  exit 0
+fi
+
 if [ "${1:-}" = --agy-listen ]; then
   [ -n "${2:-}" ] || { echo "usage: watch.sh --agy-listen <claim> [--ack <id>]" >&2; exit 2; }
   if [ "${3:-}" = --ack ]; then agy_listen "$2" "${4:-}"; else agy_listen "$2"; fi
