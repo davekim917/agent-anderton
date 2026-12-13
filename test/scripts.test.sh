@@ -447,6 +447,7 @@ check "a title with the id after Codex's default items, waiting on the user" \
 check "a title with the id first" title_names_thread "019a0000-1111-7222-8333-44445... | fixture" "$title_id"
 check "a title with the id after the activity spinner" title_names_thread "fixture ⠴ 019a0000-1111-7222-8333-44445..." "$title_id"
 check "a title with the id before the activity spinner" title_names_thread "019a0000-1111-7222-8333-44445... ⠴ fixture" "$title_id"
+check "a title with the id after two spinner items" title_names_thread "⠋ ⠋ 019a0000-1111-7222-8333-44445..." "$title_id"
 check "a title with the id after a microphone mark and the spinner" title_names_thread "● ⠋ 019a0000-1111-7222-8333-44445... | fixture" "$title_id"
 check "a title whose thread name holds the id before the id item itself" \
   title_names_thread "See 019a0000-1111-7222-8333-44445... logs | fixture | 019a0000-1111-7222-8333-44445..." "$title_id"

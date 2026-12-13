@@ -253,7 +253,8 @@ title_names_thread() {
   local title="| $1 |" id mark
   [ ${#2} -ge 29 ] || return 1
   id="$(printf '%.29s' "$2")..."
-  for mark in "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
+  # Twice, since two marks side by side share the space between them.
+  for mark in "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏" "●" "⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"; do
     title=${title//" $mark "/" | "}
   done
   case $title in *"| $id |"*) return 0 ;; esac
