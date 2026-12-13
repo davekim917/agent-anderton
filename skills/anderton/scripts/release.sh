@@ -20,7 +20,7 @@ root="" scope="" which=""
 while [ "$#" -gt 0 ]; do
   case $1 in
     --root) [ -n "${2:-}" ] || usage; root=$(project_root "$2"); shift 2 ;;
-    --project) case ${2:-} in '' | -*) usage ;; esac; [ -z "$which" ] || usage; scope=$2 which=project; shift 2 ;;
+    --project) case ${2:-} in '' | -h | --help) usage ;; esac; [ -z "$which" ] || usage; scope=$2 which=project; shift 2 ;;
     --repository) [ -z "$which" ] || usage; which=repository; shift ;;
     -*) usage ;;
     *) break ;;

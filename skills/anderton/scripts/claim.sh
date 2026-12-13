@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
     --take-over) force=1 ;;
     --rebind) rebind=1 ;;
     --project | --scope | --probe | --probe-every)
-      case ${2:-} in '' | -*) echo "$usage" >&2; exit 2 ;; esac
+      case ${2:-} in '' | -h | --help) echo "$usage" >&2; exit 2 ;; esac
       case $1 in
         --probe) probe=$2 probe_set=1 ;;
         --probe-every) every=$2 ;;

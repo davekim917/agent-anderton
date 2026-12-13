@@ -19,7 +19,7 @@ usage() {
   exit 2
 }
 # An option's value is never another option, so "--project --help" asks for help and names no project.
-value() { case $1 in '' | -*) usage ;; esac; }
+value() { case $1 in '' | -h | --help) usage ;; esac; }
 to="" scope="" target_root=""
 while [ "$#" -gt 0 ]; do
   case $1 in

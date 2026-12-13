@@ -150,7 +150,7 @@ set -e
 check "worker.sh message refuses a direction that is only an option" eval '[ "$status" -eq 2 ] && contains "usage: worker.sh"'
 # An option where a value or argument belongs is refused with the usage, before anything is looked up or done.
 printf 'Example brief.\n' > "$work/brief.md"
-for argv in "spawn.sh --effort high example-worker --help" "spawn.sh --effort high example-worker $work/brief.md -h" \
+for argv in "spawn.sh --effort high example-worker --help" "spawn.sh --effort high example-worker $(printf '%q' "$work/brief.md") -h" \
   "retire.sh example-worker --reviewed-through --help" "release.sh --project --help" "claim.sh --probe --help" \
   "claim.sh --project -h" "adopt.sh --provider codex example-worker --help" "prompt.sh example-worker yes --help" \
   "role-message.sh --project --help Example" "worker.sh message example-worker --help\ "; do
