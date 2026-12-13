@@ -436,6 +436,21 @@ EOF
 }
 no_match() { ! grep -q -- "$1" "$2"; } # no_match <pattern> <file>
 
+# A Codex pane's title shows its thread id, cut to 29 characters and "...", as a word among the operator's other title
+# items: joined with " | ", or a space beside the activity spinner. The id glued into a longer word, or another id, is
+# not this thread's pane, which retire.sh would close.
+title_id=019a0000-1111-7222-8333-444455556666
+not_shows_thread() { ! shows_thread "$@"; }
+check "a title that is only the thread id" shows_thread "present 019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with the id last" shows_thread "present [ ! ] Action Required | fixture | 019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with the id first" shows_thread "present 019a0000-1111-7222-8333-44445... | fixture" "$title_id"
+check "a title with the id between items" shows_thread "present fixture | 019a0000-1111-7222-8333-44445... | main" "$title_id"
+check "a title with the id after the activity spinner" shows_thread "present fixture ⠴ 019a0000-1111-7222-8333-44445..." "$title_id"
+check "a title with the id before the activity spinner" shows_thread "present 019a0000-1111-7222-8333-44445... ⠴ fixture" "$title_id"
+check "a title with the id glued into a longer word" not_shows_thread "present x019a0000-1111-7222-8333-44445...x" "$title_id"
+check "a title with another thread's id" not_shows_thread "present fixture | 019a0000-1111-7222-8333-55555..." "$title_id"
+check "a pane that is gone" not_shows_thread "gone" "$title_id"
+
 # A holder left by an earlier version in the machine-wide file still holds its project.
 printf '{"pid":%s,"sessionId":"cccc-3","claimedAt":"%s"}\n' "$p_holder" "$recent" > "$CLAUDE_CONFIG_DIR/anderton.json"
 claim_status aaaa-1 "$p_alpha"

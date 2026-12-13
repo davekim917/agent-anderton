@@ -236,11 +236,14 @@ herdr_claude_pane() {
   echo "${state:-unknown}"
 }
 
-# True when codex_pane's answer $1 is the pane titled as Codex titles thread $2: its id cut to 29 characters and
-# "...", after "Action Required | " while it waits on the user.
+# True when codex_pane's answer $1 is a pane whose title shows thread $2 as Codex's thread-id item does: its id cut to
+# 29 characters and "...", as a word of its own. Codex joins the operator's title items with " | ", or a space beside
+# its activity spinner, so the id can come first, last or between other items.
 shows_thread() {
+  local id
   [ ${#2} -ge 29 ] || return 1
-  case $1 in "present $(printf '%.29s' "$2")..." | "present "*" | $(printf '%.29s' "$2")...") return 0 ;; esac
+  id="$(printf '%.29s' "$2")..."
+  case $1 in "present $id" | "present $id "* | "present "*" $id" | "present "*" $id "*) return 0 ;; esac
   return 1
 }
 

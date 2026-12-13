@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -950,6 +952,94 @@ class SlowDaemonTest(unittest.TestCase):
             self.client().call("thread/queue/add", {"threadId": "thread", "clientUserMessageId": "id", "input": []})
         self.assertEqual(5, self.now)
         self.assertLess(self.now, worker_api.DIRECTION_LOST_AFTER_SECONDS)
+
+
+class TitleConfigTest(unittest.TestCase):
+    """ensure_title_item edits a real config.toml in a temporary Codex home."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.config = self.home / "config.toml"
+
+    def run_on(self, text):
+        if text is not None:
+            self.config.write_text(text)
+        return worker_api.ensure_title_item(self.home)
+
+    def test_edits(self):
+        cases = [
+            ("no file", None, '[tui]\nterminal_title = ["thread-id"]\n'),
+            ("no [tui]: a new table at the end, beside a [tui.*] subtable and a profile's tui",
+             'model = "m"\n\n[profiles.p.tui]\nterminal_title = ["spinner"]\n\n[tui.nux]\na = 1',
+             'model = "m"\n\n[profiles.p.tui]\nterminal_title = ["spinner"]\n\n[tui.nux]\na = 1\n\n'
+             '[tui]\nterminal_title = ["thread-id"]\n'),
+            ("[tui] without the key: added under the header; a commented-out key does not count",
+             '# terminal_title = ["thread-id"]\n[tui] # mine\nanimations = false\n',
+             '# terminal_title = ["thread-id"]\n[tui] # mine\nterminal_title = ["thread-id"]\nanimations = false\n'),
+            ("an operator's title keeps its items and comment",
+             '[tui]\nterminal_title = [ "spinner", \'project\' ] # mine\n',
+             '[tui]\nterminal_title = [ "spinner", \'project\', "thread-id" ] # mine\n'),
+            ("a trailing comma", '[tui]\nterminal_title = ["spinner",]\n', '[tui]\nterminal_title = ["spinner", "thread-id"]\n'),
+            ("an empty title", '[tui]\nterminal_title = []\n', '[tui]\nterminal_title = ["thread-id"]\n'),
+            ("a multi-line string holding a [tui] line is not a table",
+             'instructions = """\n[tui]\nterminal_title = []\n"""\n',
+             'instructions = """\n[tui]\nterminal_title = []\n"""\n\n[tui]\nterminal_title = ["thread-id"]\n'),
+            ("CRLF line ends", 'model = "m"\r\n[tui]\r\nanimations = false\r\n',
+             'model = "m"\r\n[tui]\r\nterminal_title = ["thread-id"]\r\nanimations = false\r\n'),
+        ]
+        for name, before, after in cases:
+            with self.subTest(name):
+                if self.config.exists():
+                    self.config.unlink()
+                self.assertEqual(self.run_on(before), "added")
+                self.assertEqual(self.config.read_bytes().decode(), after)
+                # Idempotent: a second claim finds it and leaves the file byte for byte.
+                self.assertEqual(self.run_on(None), "present")
+                self.assertEqual(self.config.read_bytes().decode(), after)
+
+    def test_present(self):
+        for text in ('[tui]\nterminal_title = ["spinner", "thread-id"]\n',
+                     # Codex reads session-id as thread-id.
+                     '[tui]\nterminal_title = ["session-id", "project"]\n'):
+            with self.subTest(text):
+                self.config.write_text(text)
+                before = self.config.stat().st_mtime_ns
+                self.assertEqual(self.run_on(None), "present")
+                self.assertEqual(self.config.read_text(), text)
+                self.assertEqual(self.config.stat().st_mtime_ns, before)
+
+    def test_refused_shapes_are_left_alone(self):
+        for text in ('tui.terminal_title = ["spinner"]\n',
+                     'tui = { terminal_title = ["spinner"] }\n',
+                     '[tui]\nterminal_title = [\n  "spinner",\n]\n',
+                     '[tui]\nterminal_title = "thread-id"\n',
+                     '[tui]\nanimations = false\n[tui]\nx = 1\n',
+                     '[[tui]]\nx = 1\n'):
+            with self.subTest(text):
+                self.config.write_text(text)
+                with self.assertRaisesRegex(ValueError, 'left alone.*add "thread-id" to terminal_title under \\[tui\\]'):
+                    self.run_on(None)
+                self.assertEqual(self.config.read_text(), text)
+
+    def test_symlinked_config_keeps_its_link_and_mode(self):
+        shared = self.home / "shared.toml"
+        shared.write_text('[tui]\nanimations = false\n')
+        shared.chmod(0o640)
+        self.config.symlink_to(shared)
+        self.assertEqual(self.run_on(None), "added")
+        self.assertTrue(self.config.is_symlink())
+        self.assertEqual(shared.read_text(), '[tui]\nterminal_title = ["thread-id"]\nanimations = false\n')
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o640)
+
+    def test_cli_prints_the_outcome(self):
+        def cli():
+            out = subprocess.run([sys.executable, str(path), "title-config", str(self.home)],
+                                 capture_output=True, text=True, env={"PATH": os.environ.get("PATH", "")})
+            return out.returncode, out.stdout.strip()
+        self.assertEqual(cli(), (0, "added"))
+        self.assertEqual(cli(), (0, "present"))
 
 
 if __name__ == "__main__":

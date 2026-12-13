@@ -369,6 +369,16 @@ elif [ "$provider" = agy ]; then
 else
   echo "$role claimed by session $sid (pid $pid)."
 fi
+# A Codex Anderton's pane is found by the thread id in its title (mux_context), which Codex shows only when its config
+# asks for it; a TUI reads that config only when it starts or resumes.
+if [ "$provider" = codex ] && [ -z "$rebind" ]; then
+  resume_command="CODEX_HOME=$codex_home codex resume $sid --remote unix://$(codex_socket "$codex_home")"
+  if ! title=$("$anderton_scripts/codex-worker.py" title-config "$codex_home"); then
+    echo "Warning: spawn.sh finds a Codex Anderton's pane by the thread id in its title, which Codex shows only with \"thread-id\" in [tui] terminal_title of $codex_home/config.toml. Add it, then resume this thread in its pane: $resume_command" >&2
+  elif [ "$title" = added ]; then
+    echo "Added \"thread-id\" to [tui] terminal_title in $codex_home/config.toml, so Codex titles this thread's pane with its id, which spawn.sh finds the pane by. A running Codex reads it only when it restarts or resumes: unless this thread was opened with codex-anderton.sh, resume it in its pane before spawning a worker: $resume_command"
+  fi
+fi
 if [ -n "$displaced" ]; then
   trap '' PIPE
   echo "Took it over from $dprovider session ${dsid:-unknown}${dname:+ ($dname)}.${logged:+ Logged it in $holders/takeovers.log.} To hand it back, that session runs $hand_back once the user says so." || true

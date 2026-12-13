@@ -116,7 +116,10 @@ codex plugin add agent-anderton@agent-anderton
 With the local Codex daemon running, open `skills/anderton/scripts/codex-anderton.sh`
 from a herdr or tmux pane in the repository and invoke `$agent-anderton:anderton`.
 The launcher titles the pane with the thread's id, which is how `spawn.sh` finds the pane
-to open that thread's workers beside, and gives its tool shells the pane's context. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
+to open that thread's workers beside, and gives its tool shells the pane's context. A Codex
+opened another way shows the id once its home's `config.toml` has `"thread-id"` in `[tui]
+terminal_title`, which `claim.sh` adds, keeping any other items; Codex reads it when it starts
+or resumes, so the claim says to resume the thread once when it adds it. For a separate Claude profile, set the same `CLAUDE_CONFIG_DIR` Claude
 uses before launching Codex. Both coordinators read their claims and worker
 records there, under `anderton/`. A custom directory isolates standalone plugin
 state. NanoClaw deployment authority comes from `$HOME/.claude/anderton`.
@@ -676,9 +679,10 @@ startup details for the operator. Existing background sessions use `claude attac
   under. A Codex caller's tool shells run under the Codex daemon, which may carry no pane's variables
   or another pane's, so for Codex those variables only name which herdr socket and tmux server to ask
   (else herdr's default socket and tmux's default server), and the pane is chosen only by the thread
-  id in its title, as `spawn.sh` and `codex-anderton.sh` set it. herdr's reported session does not
-  count for Codex: its Codex hook runs in the daemon too. A Codex opened some other way is refused,
-  with a request to reopen it with `codex-anderton.sh resume <thread>`. A shell with a Codex thread
+  id in its title, as `spawn.sh` and `codex-anderton.sh` set it and as `claim.sh` configures it for
+  the claiming Codex home, as a word of its own among any other title items. herdr's reported session
+  does not count for Codex: its Codex hook runs in the daemon too. A Codex whose title does not show
+  its id is refused, with a request to reopen it with `codex-anderton.sh resume <thread>`. A shell with a Codex thread
   id is a Codex caller even when it carries a Claude session's variables.
   A pane moved to another tmux session before the window opens refuses too. No pane, or two that match equally, refuses the spawn: the Anderton stops and tells you, and never
   creates a tmux server, tmux session or herdr workspace to host workers.

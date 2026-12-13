@@ -703,6 +703,303 @@ def sweep_worker(worker, state_dir, stage_dir, limited=None):
     return events
 
 
+# Codex shows a thread's id in its terminal title only with "thread-id" (or its alias "session-id") among
+# [tui] terminal_title, and mux_context finds a Codex Anderton's pane by nothing else.
+TITLE_ITEM = "thread-id"
+TITLE_ALIASES = {"thread-id", "session-id"}
+
+
+class ConfigShape(ValueError):
+    pass
+
+
+def _skip_space(text, i):
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    return i
+
+
+def _line_end(text, i):
+    end = text.find("\n", i)
+    return len(text) if end < 0 else end
+
+
+def _string_end(text, i):
+    quote = text[i]
+    if text.startswith(quote * 3, i):
+        j = i + 3
+        while True:
+            j = text.find(quote * 3, j)
+            if j < 0:
+                raise ConfigShape("an unterminated multi-line string")
+            if quote == '"' and _escaped(text, j):
+                j += 1
+                continue
+            # A closing delimiter may be followed by up to two more quotes that belong to the string.
+            while text.startswith(quote, j + 3):
+                j += 1
+            return j + 3
+    j = i + 1
+    while j < len(text) and text[j] != "\n":
+        if text[j] == quote and not (quote == '"' and _escaped(text, j)):
+            return j + 1
+        j += 1
+    raise ConfigShape("an unterminated string")
+
+
+def _escaped(text, j):
+    backslashes = 0
+    while j - 1 - backslashes >= 0 and text[j - 1 - backslashes] == "\\":
+        backslashes += 1
+    return backslashes % 2 == 1
+
+
+def _string_value(token):
+    if token.startswith(('"""', "'''")):
+        raise ConfigShape("a multi-line string where a name was expected")
+    if token.startswith("'"):
+        return token[1:-1]
+    return json.loads(token)
+
+
+def _key(text, i):
+    parts = []
+    while True:
+        i = _skip_space(text, i)
+        if i < len(text) and text[i] in "\"'":
+            end = _string_end(text, i)
+            parts.append(_string_value(text[i:end]))
+        else:
+            match = re.compile(r"[A-Za-z0-9_-]+").match(text, i)
+            if not match:
+                raise ConfigShape("a line that is neither a key, a table nor a comment")
+            parts.append(match.group())
+            end = match.end()
+        i = _skip_space(text, end)
+        if i < len(text) and text[i] == ".":
+            i += 1
+            continue
+        return tuple(parts), i
+
+
+def _value_end(text, i):
+    if i < len(text) and text[i] in "\"'":
+        return _string_end(text, i)
+    if i < len(text) and text[i] in "[{":
+        depth = 0
+        while i < len(text):
+            c = text[i]
+            if c in "\"'":
+                i = _string_end(text, i)
+                continue
+            if c == "#":
+                i = _line_end(text, i)
+                continue
+            if c in "[{":
+                depth += 1
+            elif c in "]}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+            i += 1
+        raise ConfigShape("an unterminated array or inline table")
+    j = i
+    while j < len(text) and text[j] not in "#\r\n":
+        j += 1
+    while j > i and text[j - 1] in " \t":
+        j -= 1
+    if j == i:
+        raise ConfigShape("a key with no value")
+    return j
+
+
+def _end_of_statement(text, i):
+    i = _skip_space(text, i)
+    if i < len(text) and text[i] == "#":
+        i = _line_end(text, i)
+    if i < len(text) and text[i] == "\r":
+        i += 1
+    if i < len(text) and text[i] != "\n":
+        raise ConfigShape("more than one statement on a line")
+    return i
+
+
+def scan_config(text):
+    """The tables and keys of TOML text, each as a dict of its name and where it lies in the text."""
+    tables, keys = [], []
+    table = ()
+    i = 0
+    while i < len(text):
+        line_start = i
+        i = _skip_space(text, i)
+        if i >= len(text):
+            break
+        if text[i] in "\r\n":
+            i = _line_end(text, i) + 1
+            continue
+        if text[i] == "#":
+            i = _line_end(text, i) + 1
+            continue
+        if text[i] == "[":
+            array = text.startswith("[[", i)
+            name, j = _key(text, i + (2 if array else 1))
+            close = "]]" if array else "]"
+            if not text.startswith(close, j):
+                raise ConfigShape("a table header that does not close")
+            end = _end_of_statement(text, j + len(close))
+            tables.append({"name": name, "array": array, "start": line_start, "end": end})
+            table = name
+            i = end + 1
+            continue
+        name, j = _key(text, i)
+        if j >= len(text) or text[j] != "=":
+            raise ConfigShape("a key with no value")
+        value_start = _skip_space(text, j + 1)
+        value_end = _value_end(text, value_start)
+        end = _end_of_statement(text, value_end)
+        keys.append({"table": table, "name": name, "start": line_start, "value_start": value_start,
+                     "value_end": value_end})
+        i = end + 1
+    return tables, keys
+
+
+def _string_array(value):
+    if not value.startswith("[") or not value.endswith("]"):
+        raise ConfigShape("tui.terminal_title is not an array")
+    items, i = [], 1
+    while True:
+        i = _skip_space(value, i)
+        if value[i] == "]":
+            return items
+        if value[i] not in "\"'":
+            raise ConfigShape("tui.terminal_title holds something other than strings")
+        end = _string_end(value, i)
+        items.append(_string_value(value[i:end]))
+        i = _skip_space(value, end)
+        if value[i] == ",":
+            i += 1
+        elif value[i] != "]":
+            raise ConfigShape("tui.terminal_title is not a plain array of strings")
+
+
+def with_title_item(text):
+    """(new text, terminal_title as found, terminal_title after) for config.toml text; the new text is None when the
+    title already shows the thread id. terminal_title as found is None when the file does not set it.
+
+    Only a top-level [tui] table and a one-line array are edited; anything else is refused, never guessed at."""
+    tables, keys = scan_config(text)
+    if any(key["table"] == () and key["name"][0] == "tui" for key in keys):
+        raise ConfigShape("tui is set by a dotted key or an inline table at the top of the file")
+    if any(table["name"][0] == "tui" and (table["array"] or table["name"][1:2] == ("terminal_title",))
+           for table in tables):
+        raise ConfigShape("tui or tui.terminal_title is declared as a table of its own")
+    headers = [table for table in tables if table["name"] == ("tui",)]
+    if len(headers) > 1:
+        raise ConfigShape("[tui] is declared more than once")
+    found = [key for key in keys if key["table"] == ("tui",) and key["name"][0] == "terminal_title"]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    line = f'terminal_title = ["{TITLE_ITEM}"]'
+    if found:
+        key = found[0]
+        if len(found) > 1 or key["name"] != ("terminal_title",):
+            raise ConfigShape("tui.terminal_title is set in a form this does not edit")
+        value = text[key["value_start"]:key["value_end"]]
+        if "\n" in value:
+            raise ConfigShape("tui.terminal_title spans more than one line")
+        items = _string_array(value)
+        if TITLE_ALIASES.intersection(items):
+            return None, items, items
+        close = key["value_end"] - 1
+        last = close
+        while text[last - 1] in " \t":
+            last -= 1
+        if text[last - 1] == "[":
+            insert = f'"{TITLE_ITEM}"'
+        elif text[last - 1] == ",":
+            insert = f' "{TITLE_ITEM}"'
+        else:
+            insert = f', "{TITLE_ITEM}"'
+        return text[:last] + insert + text[last:], items, items + [TITLE_ITEM]
+    if headers:
+        end = headers[0]["end"]
+        if end < len(text):
+            return text[:end + 1] + line + newline + text[end + 1:], None, [TITLE_ITEM]
+        return text + newline + line + newline, None, [TITLE_ITEM]
+    body = text
+    if body and not body.endswith("\n"):
+        body += newline
+    if body:
+        body += newline
+    return body + "[tui]" + newline + line + newline, None, [TITLE_ITEM]
+
+
+def ensure_title_item(home):
+    """Adds "thread-id" to [tui] terminal_title in home's config.toml unless it is there. Returns "added" or "present".
+
+    The edit goes through a symlinked config.toml to its target and keeps the file's mode. It is refused when the file
+    is read-only, changed meanwhile, or, where Python has its TOML reader (3.11 and later), reads differently from this
+    scan or would differ in anything but tui.terminal_title."""
+    path = Path(home) / "config.toml"
+    target = Path(os.path.realpath(path))
+    try:
+        original = target.read_bytes()
+    except FileNotFoundError:
+        original = None
+    text = original.decode("utf-8") if original is not None else ""
+    manual = f'add "{TITLE_ITEM}" to terminal_title under [tui] in {path} by hand'
+    try:
+        updated, current, items = with_title_item(text)
+    except ConfigShape as error:
+        raise ValueError(f"{path} was left alone: it has {error}; {manual}") from None
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib is not None:
+        try:
+            before = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise ValueError(f"{path} was left alone: it does not parse as TOML ({error}); {manual}") from None
+        tui = before.get("tui")
+        if (tui.get("terminal_title") if isinstance(tui, dict) else None) != current:
+            raise ValueError(f"{path} was left alone: its tui.terminal_title could not be read reliably; {manual}")
+    if updated is None:
+        return "present"
+    if original is not None and not os.access(target, os.W_OK):
+        raise ValueError(f"{path} was left alone: it is read-only; {manual}")
+    if tomllib is not None:
+        expected = tomllib.loads(text)
+        expected.setdefault("tui", {})["terminal_title"] = items
+        try:
+            after = tomllib.loads(updated)
+        except tomllib.TOMLDecodeError:
+            after = None
+        if after != expected:
+            raise ValueError(f"{path} was left alone: the edit would change more than tui.terminal_title; {manual}")
+    mode = target.stat().st_mode & 0o7777 if original is not None else 0o600
+    descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".config.toml.")
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(updated.encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temporary, mode)
+        try:
+            now = target.read_bytes()
+        except FileNotFoundError:
+            now = None
+        if now != original:
+            raise ValueError(f"{path} changed while it was being edited, so it was left alone; claim again")
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return "added"
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -759,6 +1056,8 @@ def main():
             action.add_argument("--directions-only", action="store_true")
         if command in {"state", "inactive"}:
             action.add_argument("--prune", action="store_true", help="save reconciled directions under the worker lock")
+    title = commands.add_parser("title-config")
+    title.add_argument("home", type=Path)
     sweep = commands.add_parser("sweep")
     sweep.add_argument("records", nargs="+", type=Path)
     args = parser.parse_args()
@@ -767,6 +1066,8 @@ def main():
         # The Codex command runner ends its tool's process group after the command returns.
         subprocess.Popen([args.script, "--codex", args.claim], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif args.command == "title-config":
+        print(ensure_title_item(args.home))
     elif args.command == "find":
         directory = args.directory.resolve()
         with Codex(args.home) as client:

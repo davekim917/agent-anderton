@@ -63,9 +63,11 @@ case $1 in
     if [ -s "$3/blocked" ]; then cp "$3/message" "$FIXTURE_NOTICE_HOME/second"; fi
     ;;
   sweep) ;;
+  title-config) exec python3 -B "$FIXTURE_HELPER" "$@" ;;
   *) exit 2 ;;
 esac
 STUB
+export FIXTURE_HELPER="$repo/skills/anderton/scripts/codex-worker.py"
 cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 case $1 in agents) echo '[]' ;; *) exit 2 ;; esac
@@ -135,7 +137,14 @@ claims="$CLAUDE_CONFIG_DIR/anderton"
 root_claim="$claims/$(printf '%s' "$PWD" | git hash-object --stdin).json"
 claude_role "$script/claim.sh"
 refused_claim codex_role "$script/claim.sh"
-codex_role "$script/claim.sh" --project tools
+# A Codex claim makes its home title panes with the thread id, which mux_context finds a Codex Anderton by, and says
+# once how this running TUI picks that up; claiming again finds it in place and says nothing.
+codex_role "$script/claim.sh" --project tools > "$tmp/claimed" 2>&1
+grep -qxF '[tui]' "$CODEX_HOME/config.toml" && grep -qxF 'terminal_title = ["thread-id"]' "$CODEX_HOME/config.toml"
+[ "$(grep -c 'thread-id' "$tmp/claimed")" = 1 ]
+grep -qF "resume it in its pane before spawning a worker: CODEX_HOME=$CODEX_HOME codex resume $FIXTURE_THREAD --remote unix://$CODEX_HOME/app-server-control/app-server-control.sock" "$tmp/claimed"
+codex_role "$script/claim.sh" --project tools > "$tmp/claimed" 2>&1
+if grep -q 'thread-id' "$tmp/claimed"; then exit 1; fi
 refused_claim codex_role "$script/claim.sh" --take-over
 for provider in claude codex; do
   status=0

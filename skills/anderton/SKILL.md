@@ -33,8 +33,9 @@ reopen it in the pane with `agy --dangerously-skip-permissions --conversation=<i
 where `<id>` is this conversation's (`$ANTIGRAVITY_CONVERSATION_ID`, which agy also
 prints as it quits), then run `/anderton` again. Never retry outside the sandbox, and never change agy's
 mode or settings yourself. If `claim.sh` says this agy prompts, pass that on once. In Codex, use an interactive thread opened
-from herdr or tmux with `scripts/codex-anderton.sh`, which titles its pane with the
-thread id: that is how spawn.sh finds the pane your workers open beside. Its tools need access to the selected Codex daemon socket,
+from herdr or tmux, best with `scripts/codex-anderton.sh`. spawn.sh finds the pane your
+workers open beside only by the thread id in its title; `claim.sh` adds it to the Codex
+home's title config, and if it says to resume the thread, pass that on once. Its tools need access to the selected Codex daemon socket,
 the shared Anderton files, and the worker worktrees. Ask the operator to approve
 the specific host command if Codex's sandbox requires it. Use
 `$agent-anderton:anderton` in Codex and `/anderton` in Claude Code. The operator
