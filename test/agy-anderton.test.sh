@@ -380,10 +380,12 @@ check "and the watch commits once acknowledged, taking it from the mailbox" eval
 # What a notice told the role and the role acknowledged is heard: a listener started again, without an id as agy's Stop
 # hook starts one, is offered none of it again.
 listener_job "$lead_jobs" "$record" "" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77
-sleep 2
-stop_listeners "$record" "$bg_job"
-check "a listener started again offers nothing the role has acknowledged" eval '! grep -qF "agent configuration changed" "$bg_job.out" &&
-  ! grep -qsF "agent configuration changed" "$lead_pending/message"'
+eventually eval 'ls "${record%.json}".listener.* > /dev/null 2>&1'
+send_peer peer-r "DIRECTION: after the restart."
+eventually [ -e "$bg_job.status" ]
+check "a listener started again offers what is new, and nothing the role has acknowledged" eval '
+  grep -qF "DIRECTION: after the restart." "$bg_job.out" && ! grep -qF "agent configuration changed" "$bg_job.out"'
+ack "$(sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' "$bg_job.out" | head -n 1)"
 rm -rf "$repo/.agents"
 drain
 # agy's Stop hook: an agy holding the role with no listener in this conversation is told, at its turn's end, to start one.
@@ -471,10 +473,19 @@ fixture_groups="$fixture_groups $unnamed_watch"
 printf '%s %s 0 %s\n' "$unnamed_watch" "$(agy_id "$record")" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$unnamed_watch")" \
   > "${record%.json}.watch"
 echo "$unnamed_watch" > "${record%.json}.watch.agy-inbox"
+# What it staged, read for no role in particular, names another role's session.
+rm -rf "$lead_pending"
+mkdir -p "$lead_pending"
+printf '%s\n' 00000000-0000-4000-8000-0000000000aa > "$lead_pending/id"
+printf 'Anderton notice 00000000-0000-4000-8000-0000000000aa.\n\n=== stale-foreign (worker)  /example  (waiting: permission prompt)\n' > "$lead_pending/message"
+printf '=== stale-foreign (worker)  /example  (waiting: permission prompt)' > "$lead_pending/blocked"
+printf '=== stale-foreign (worker)  /example  (waiting: permission prompt)\n' > "${lead_pending%.pending}.blocked"
 in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh"
 check "a reclaim replaces a watch that names no agy process" eventually eval '! kill -0 "$unnamed_watch" 2>/dev/null &&
   replacement=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) && [ -n "$replacement" ] && [ "$replacement" != "$unnamed_watch" ] &&
   grep -qF " $(agy_id "$record")@$lead_agy " "${record%.json}.watch"'
+check "and drops what that watch staged, which no listener then offers" eventually eval '
+  ! grep -qsF "stale-foreign" "$lead_pending/message" "${lead_pending%.pending}.blocked"'
 rm -f "$FAKE/screen.w9:p77"
 # The input box is read as empty only when it plainly is; worker.sh message types an Anderton's direction into an agy
 # worker's pane only then.
