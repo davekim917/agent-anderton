@@ -2,6 +2,8 @@
 # write_codex_rules: the Codex rules file a Codex Anderton's claim and launcher write so it runs its lifecycle scripts
 # without approval. Runs under macOS's bash 3.2 as well as Linux: bash test/codex-rules.test.sh
 set -euo pipefail
+# Folders an allowed script lives in must be writable by no one else, so the fixtures are made that way.
+umask 022
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-rules.XXXXXX")
@@ -187,6 +189,38 @@ chmod +x "$work/badfind/find"
 PATH="$work/badfind:$PATH" write_rules "$v2" "$home" >/dev/null
 if grep -q '^prefix_rule' "$rules"; then fail "a failed find allows nothing"; fi
 write_rules "$v2" "$home" >/dev/null
+
+# A Codex home that is not ~/.codex or ~/.codex-<name>, such as one inside a workspace, allows nothing, and says why.
+ws_home="$work/workspace/codex-home"
+mkdir -p "$ws_home/plugins/cache/market/agent-anderton/1.0.0/skills/anderton"
+cp -R "$v2" "$ws_home/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/"
+if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" \
+  "$ws_home/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$ws_home" 2>&1); then
+  fail "a Codex home inside a workspace allows nothing"
+fi
+if grep -q '^prefix_rule' "$ws_home/rules/agent-anderton.rules"; then fail "a Codex home inside a workspace writes no rule"; fi
+case $out in *"not ~/.codex/plugins/cache or ~/.codex-<name>/plugins/cache"*) ;; *) fail "the refusal says why: $out" ;; esac
+[ "$(printf '%s\n' "$out" | grep -c Warning)" -eq 1 ] || fail "the refusal is said once: $out"
+rm -rf "$work/workspace"
+# A ~/.codex-<name> home of its own is allowed.
+named="$work/.codex-named"
+mkdir -p "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton"
+cp -R "$v2" "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/"
+write_rules "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$named" >/dev/null
+has_rule "$named/rules/agent-anderton.rules" "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts/spawn.sh" ||
+  fail "a ~/.codex-<name> home allows its own cached copy"
+# A folder from the home down to the scripts that a group may write allows nothing, the home itself or one in the cache.
+chmod g+w "$named"
+if out=$(bash -c '. "$1/session-lib.sh"; anderton_scripts=$2; refresh_codex_rules "$3"' _ "$scripts" \
+  "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$named" 2>&1); then
+  fail "a group-writable Codex home allows nothing"
+fi
+case $out in *"$named is writable by a group or other users"*) ;; *) fail "the refusal names the open folder: $out" ;; esac
+chmod g-w "$named"
+chmod o+w "$named/plugins/cache/market/agent-anderton"
+write_rules "$named/plugins/cache/market/agent-anderton/1.0.0/skills/anderton/scripts" "$named" >/dev/null
+if grep -q '^prefix_rule' "$named/rules/agent-anderton.rules"; then fail "a world-writable folder in the cache allows nothing"; fi
+rm -rf "$named"
 
 # A path a string literal would have to escape, or with a control character, is left out, so the file always parses.
 odd="$cache/odd\"quote\\back/skills/anderton/scripts"

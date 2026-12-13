@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The Codex rules allow scripts only in folders no one else may write.
+umask 022
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d /tmp/adtn-coord.XXXXXX)
 tmp=$(cd "$tmp" && pwd -P)
@@ -17,7 +19,7 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" CODEX_HOME="$tmp/codex"
+export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" CODEX_HOME="$tmp/home/.codex"
 export ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_START_WAIT=1
 # No Codex account helper on this machine's PATH is reached.
 export ANDERTON_CODEX_ACCOUNTS="$tmp/no-codex-accounts"
@@ -549,7 +551,7 @@ jq -e --arg thread "$FIXTURE_THREAD" '.provider == "codex" and .sessionId == $th
 # A Codex Anderton at its usage limit resumes on the next account, whose home reads the same conversation store: the
 # helper marks the old account and names the new home, and the claim names the new home only once its daemon has the
 # thread loaded, after the old home's watch is stopped.
-moved_home="$tmp/codex-moved"
+moved_home="$tmp/home/.codex-moved"
 mkdir -p "$moved_home/app-server-control"
 python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$moved_home/app-server-control/app-server-control.sock"
 cat > "$tmp/accounts" <<STUB

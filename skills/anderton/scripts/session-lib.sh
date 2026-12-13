@@ -178,18 +178,35 @@ codex_rules_name=agent-anderton.rules
 # replaced whole by a rename. Its other files are never touched. Sets codex_rules_changed when the content changed;
 # fails when it cannot be written, or its name is taken by anything but a plain file.
 write_codex_rules() {
-  local rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args rules_own rules_suffix
+  local rules_home rules_open rules_folder="$1/rules" rules_file rules_cache rules_dirs rules_dir rules_real rules_script rules_tmp rules_held rules_args rules_own rules_suffix
   # Byte ranges in the patterns below, whatever the user's locale.
   local LC_ALL=C
-  codex_rules_changed=""
+  codex_rules_changed="" codex_rules_refused=""
   rules_file="$rules_folder/$codex_rules_name"
   rules_cache=$(cd "$1/plugins/cache" 2>/dev/null && pwd -P) || rules_cache=""
-  # The cache must be this home's own, or the default home's that an account home links its plugins to: a root that
-  # resolves anywhere else, a workspace say, could have its scripts changed after they were checked.
+  rules_home=$(cd "$HOME" 2>/dev/null && pwd -P) || rules_home=""
+  # The cache must be this home's own, or the default home's that an account home links its plugins to, and a Codex
+  # home's own folder in this user's home, ~/.codex or ~/.codex-<name>, with every folder from the home down to it this
+  # user's and writable by no one else: one inside a workspace, or open to a group, could change after the check.
   case $rules_cache in
+    "") codex_rules_refused="it has no plugin cache" ;;
     "$(cd "$1" 2>/dev/null && pwd -P)/plugins/cache" | "$(cd "$HOME/.codex" 2>/dev/null && pwd -P)/plugins/cache") ;;
-    *) rules_cache="" ;;
+    *) codex_rules_refused="its plugin cache resolves to $rules_cache, which is neither its own nor ~/.codex's" ;;
   esac
+  if [ -z "$codex_rules_refused" ]; then
+    case $rules_cache in
+      "$rules_home/.codex/plugins/cache") ;;
+      "$rules_home"/.codex-*/plugins/cache)
+        case ${rules_cache#"$rules_home"/.codex-} in
+          */*/*/* | /*) codex_rules_refused="its plugin cache resolves to $rules_cache, not ~/.codex-<name>/plugins/cache" ;;
+        esac ;;
+      *) codex_rules_refused="its plugin cache resolves to $rules_cache, not ~/.codex/plugins/cache or ~/.codex-<name>/plugins/cache" ;;
+    esac
+  fi
+  if [ -z "$codex_rules_refused" ] && ! rules_open=$(open_dir_between "$rules_home" "$rules_cache"); then
+    codex_rules_refused="$rules_open is writable by a group or other users, or is not this user's"
+  fi
+  [ -z "$codex_rules_refused" ] || rules_cache=""
   mkdir -p "$rules_folder" 2>/dev/null || return 1
   if [ -L "$rules_file" ] || { [ -e "$rules_file" ] && [ ! -f "$rules_file" ]; }; then return 1; fi
   rules_dirs=$(
@@ -218,6 +235,7 @@ write_codex_rules() {
       [ "$rules_real" = "$rules_cache$rules_suffix" ] || continue
       # Only the resolved path itself, never an alias through a linked home: no link on the way is trusted.
       [ "$rules_dir" = "$rules_real" ] || continue
+      open_dir_between "$rules_cache" "$rules_dir" >/dev/null || continue
       # The same scripts as the copy writing the rules, which vouches only for its own checks, and none a link that could
       # be pointed elsewhere.
       for rules_own in "$anderton_scripts"/*; do
@@ -252,6 +270,21 @@ write_codex_rules() {
   codex_rules_changed=1
 }
 
+# Prints the first folder from $2 up to $1 (a folder above it, or itself) that this user does not own or that a group or
+# other users may write, and fails; succeeds, printing nothing, when there is none.
+open_dir_between() {
+  local dir=$2 uid
+  uid=$(id -u)
+  while :; do
+    if [ -z "$(find "$dir" -prune -type d -user "$uid" ! -perm -0020 ! -perm -0002 2>/dev/null)" ]; then
+      printf '%s\n' "$dir"
+      return 1
+    fi
+    [ "$dir" != "$1" ] || return 0
+    case $dir in "$1"/*) dir=${dir%/*} ;; *) printf '%s\n' "$dir"; return 1 ;; esac
+  done
+}
+
 # True when file $1 has no other name; a find that fails counts as one that does.
 single_link() {
   local linked
@@ -264,6 +297,10 @@ single_link() {
 refresh_codex_rules() {
   if ! write_codex_rules "$1"; then
     echo "Warning: could not write $1/rules/$codex_rules_name, the Codex rules that let an Anderton run its lifecycle scripts without approval, so Codex asks before each." >&2
+    return 1
+  fi
+  if [ -n "$codex_rules_refused" ]; then
+    echo "Warning: $1/rules/$codex_rules_name allows none of this skill's lifecycle scripts, because $codex_rules_refused, so Codex asks before each." >&2
     return 1
   fi
   if ! grep -q '^prefix_rule' "$1/rules/$codex_rules_name"; then
