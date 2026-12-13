@@ -201,14 +201,6 @@ if [ "$provider" = claude ] && [ -z "$mode" ] && [ "$caller_provider" = claude ]
   exit 1
 fi
 
-# The role is read again before each effect: a take-over while this waited, for the brief above or a lock, ends it.
-still_acting_for_role() {
-  [ "$(caller_claim "$root")" = "$role" ] && { [ -z "$role" ] || [ "$(jq -r '.claimId // empty' "$role" 2>/dev/null)" = "$role_claim" ]; }
-}
-if ! still_acting_for_role; then
-  echo "This session no longer holds the role it was starting '$name' for; no worker was started." >&2
-  exit 1
-fi
 mkdir -p "$holders/workers"
 record="$holders/workers/$name.json"
 # Creating the record exclusively reserves the name, so two spawns of one name cannot both pass the checks below.
@@ -282,11 +274,6 @@ write_launch_record() {
   local updated
   take_repository_lock "$root"
   lock_worker "$record" || return 1
-  # Before the first write, while the record is still the empty reservation and nothing has started.
-  if [ ! -s "$record" ] && ! still_acting_for_role; then
-    echo "This session no longer holds the role it was starting '$name' for; no worker was started." >&2
-    return 1
-  fi
   updated=$(mktemp "$record.XXXXXX")
   jq -nc --arg name "$name" --arg launcher "$launcher" --arg id "$id" --arg tab "$tab" --arg dir "$dir" --arg root "$root" \
     --arg socket "$socket" --arg server "$server" --arg base "$base" --arg spawner "$me" --arg label "$label" --argjson worktree "$worktree" \
@@ -395,9 +382,8 @@ else
       --settings '{"permissions":{"disableBypassPermissionsMode":"disable"}}'
   fi
 fi
-# A tab or window id is unique only within its server, so the record keeps which server it was opened in. A refusal here
-# comes before anything has started, so the worktree is removed with the reservation.
-write_record || failed
+# A tab or window id is unique only within its server, so the record keeps which server it was opened in.
+write_record
 if [ "$launcher" = herdr ]; then
   socket=$mux_socket
   # Every herdr call below, and the tab's own, goes to the server hosting this session.

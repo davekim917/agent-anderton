@@ -66,19 +66,9 @@ case $1 in
   *) exit 2 ;;
 esac
 STUB
-# With $FIXTURE_AGENTS_GATE, `agents` marks $FIXTURE_AGENTS_REACHED and waits for the gate file before it answers.
 cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
-case $1 in
-  agents)
-    if [ -n "${FIXTURE_AGENTS_GATE:-}" ]; then
-      : > "$FIXTURE_AGENTS_REACHED"
-      while [ ! -e "$FIXTURE_AGENTS_GATE" ]; do sleep 0.1; done
-    fi
-    echo '[]'
-    ;;
-  *) exit 2 ;;
-esac
+case $1 in agents) echo '[]' ;; *) exit 2 ;; esac
 STUB
 # A fake tmux. The server at socket -S <path> lists the panes in $FIXTURE_TMUX_SERVERS/<basename of path>, the default
 # server those in $FIXTURE_TMUX_PANES, as tab-separated list-panes fields. display-message reports a listed pane's server
@@ -707,50 +697,6 @@ jq -e --arg home "$moved_home" '
   "$claims/workers/codex-side-default.json" >/dev/null
 rm "$claims/workers/codex-side-default.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-side-default"
-# A take-over while spawn.sh waits for its brief starts nothing: the role is read again before the worker is reserved.
-mkfifo "$tmp/brief-fifo"
-(
-  code=0
-  env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" TMUX=/tmp/fixture-tmux,10,0 \
-    "$script/spawn.sh" --effort low taken-mid-brief "$tmp/brief-fifo" > "$tmp/taken.out" 2>&1 || code=$?
-  echo "$code" > "$tmp/taken.rc"
-) &
-taken_spawn=$!
-# Opening the pipe waits until spawn.sh opens it to read the brief, after it has read the role it acts for.
-exec 7> "$tmp/brief-fifo"
-env CODEX_THREAD_ID=019a0000-abab-7222-8333-444455556666 CODEX_HOME="$moved_home" \
-  "$script/claim.sh" --project codex-side --take-over > /dev/null
-printf 'Fixture task.\n' >&7
-exec 7>&-
-wait "$taken_spawn"
-[ "$(cat "$tmp/taken.rc")" = 1 ]
-grep -qF "no longer holds the role it was starting 'taken-mid-brief' for" "$tmp/taken.out"
-[ ! -e "$claims/workers/taken-mid-brief.json" ]
-[ ! -e "$ANDERTON_WORKTREES/wt-taken-mid-brief" ]
-env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" "$script/claim.sh" --project codex-side --take-over > /dev/null
-# A take-over after that check, once the name is reserved, is refused under the lock before anything starts, and the
-# worktree made meanwhile is removed with the reservation.
-(
-  code=0
-  printf 'Fixture task.\n' | env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" TMUX=/tmp/fixture-tmux,10,0 \
-    FIXTURE_AGENTS_GATE="$tmp/agents-gate" FIXTURE_AGENTS_REACHED="$tmp/agents-reached" \
-    "$script/spawn.sh" --effort low taken-reserved > "$tmp/taken.out" 2>&1 || code=$?
-  echo "$code" > "$tmp/taken.rc"
-) &
-taken_spawn=$!
-for _ in $(seq 1 100); do [ -e "$tmp/agents-reached" ] && break; sleep 0.1; done
-[ -e "$tmp/agents-reached" ]
-[ -e "$claims/workers/taken-reserved.json" ]
-env CODEX_THREAD_ID=019a0000-abab-7222-8333-444455556666 CODEX_HOME="$moved_home" \
-  "$script/claim.sh" --project codex-side --take-over > /dev/null
-: > "$tmp/agents-gate"
-wait "$taken_spawn"
-[ "$(cat "$tmp/taken.rc")" = 1 ]
-grep -qF "no longer holds the role it was starting 'taken-reserved' for" "$tmp/taken.out"
-[ ! -e "$claims/workers/taken-reserved.json" ]
-[ ! -e "$ANDERTON_WORKTREES/wt-taken-reserved" ]
-if git worktree list | grep -qF wt-taken-reserved; then exit 1; fi
-env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" "$script/claim.sh" --project codex-side --take-over > /dev/null
 printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --effort low --provider codex claude-lead-codex
 jq -e --arg id "$FIXTURE_WORKER" --arg home "$CODEX_HOME" '
   .provider == "codex" and .id == $id and .codexHome == $home and .spawnerProvider == "claude" and .spawnerScope == "tools"' "$claims/workers/claude-lead-codex.json" >/dev/null

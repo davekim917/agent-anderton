@@ -216,6 +216,8 @@ write_codex_rules() {
         *) continue ;;
       esac
       [ "$rules_real" = "$rules_cache$rules_suffix" ] || continue
+      # Only the resolved path itself, never an alias through a linked home: no link on the way is trusted.
+      [ "$rules_dir" = "$rules_real" ] || continue
       # The same scripts as the copy writing the rules, which vouches only for its own checks, and none a link that could
       # be pointed elsewhere.
       for rules_own in "$anderton_scripts"/*; do
@@ -254,20 +256,6 @@ write_codex_rules() {
 single_link() {
   local linked
   linked=$(find "$1" -prune -links +1 2>/dev/null) && [ -z "$linked" ]
-}
-
-# A copy of worker record $1, printed as its path, taken once the record is shown to belong to role $3 in repository $2
-# and still the same as the copy: what reads the copy never reads a record another role wrote under the same name after
-# the check. The caller removes the copy. Fails, with nothing left behind, otherwise.
-owned_record_snapshot() {
-  local snapshot
-  snapshot=$(mktemp "${TMPDIR:-/tmp}/anderton-record.XXXXXX") || return 1
-  if cp "$1" "$snapshot" && worker_belongs "$1" "$2" "$3" && cmp -s "$1" "$snapshot"; then
-    printf '%s\n' "$snapshot"
-    return 0
-  fi
-  rm -f "$snapshot"
-  return 1
 }
 
 # Writes home $1's Codex rules (write_codex_rules) and says on stderr when Codex will still ask before each lifecycle

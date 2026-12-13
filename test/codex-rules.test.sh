@@ -151,8 +151,8 @@ if names "$rules" "$v2/"; then fail "a copy that differs from the writer's is dr
 rm -rf "$cache/0.9.0"
 write_rules "$v2" "$home" >/dev/null
 
-# A home whose rules and plugins link to another home's writes through the links, keeps them, and allows the cached
-# copy as that home names it and as it resolves.
+# A home whose rules and plugins link to the default home's writes through the links and keeps them, and allows the
+# cached copy only as it resolves: no link on the way, even this one, is trusted.
 home2="$work/home2"
 mkdir -p "$home2"
 ln -s "$home/rules" "$home2/rules"
@@ -160,8 +160,7 @@ ln -s "$home/plugins" "$home2/plugins"
 rm "$rules"
 write_rules "$home2/plugins/cache/market/agent-anderton/2.0.0/skills/anderton/scripts" "$home2" >/dev/null
 [ -L "$home2/rules" ] || fail "a linked rules folder stays a link"
-has_rule "$rules" "$home2/plugins/cache/market/agent-anderton/2.0.0/skills/anderton/scripts/waiting.sh" ||
-  fail "the copy is allowed as the linked home names it"
+if names "$rules" "$home2/"; then fail "the copy is not allowed as the linked home names it"; fi
 has_rule "$rules" "$v2/waiting.sh" || fail "the copy is allowed as it resolves"
 cmp -s "$work/default.before" "$home/rules/default.rules" || fail "default.rules behind the link is left as it was"
 

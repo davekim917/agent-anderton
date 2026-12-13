@@ -437,12 +437,6 @@ if [ "$action" = status ]; then
   exit
 fi
 if [ "$action" = output ]; then
-  if ! snapshot=$(owned_record_snapshot "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")"); then
-    echo "Codex worker '$2' changed while its output was read." >&2
-    exit 1
-  fi
-  trap 'rm -f "$snapshot"' EXIT
-  "$scripts/codex-worker.py" output "$snapshot"
-  exit
+  exec "$scripts/codex-worker.py" output "$record"
 fi
 "$scripts/codex-worker.py" message "$record" -- "$3"
