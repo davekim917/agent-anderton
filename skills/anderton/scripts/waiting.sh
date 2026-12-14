@@ -54,7 +54,7 @@ if [ -n "$bound" ] && { [ -z "$mine" ] || ! [ "$mine" -ef "$bound" ]; }; then
   scope=$(jq -r '.scope // empty' "$bound" 2>/dev/null || true)
   printf -v reclaim '%q%s' "$anderton_scripts/claim.sh" "${scope:+ --project $(printf '%q' "$scope")}"
   if [ -n "$bound_agy" ] && [ -z "$bound_holder" ]; then
-    why="started before these scripts were updated, so it cannot tell which role it serves and reports no session: run $reclaim again, which restarts it"
+    why="started before these scripts were updated, so it cannot tell which role it serves and reports no session: end it, or restart this agy Anderton, then run $reclaim again"
   else
     why="cannot confirm it still serves this role, so it reports no session until it can; if this lasts, run $reclaim again, which restarts it"
   fi

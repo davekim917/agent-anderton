@@ -462,21 +462,6 @@ check "a reclaim ends the watch from before the listener, and what it started, b
   ! kill -0 -- "-$earlier_watch" 2>/dev/null && ! kill -0 "$earlier_child" 2>/dev/null'
 check "and a watch of this version serves the role" eventually eval 'replacement=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
   [ -n "$replacement" ] && [ "$replacement" != "$earlier_watch" ] && [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$replacement" ]'
-# A watch of this script from before the watch named the agy process it serves records the holder's session alone. The
-# holder re-claiming keeps the claim as that watch compares it, so it would never leave: the reclaim's watch replaces it.
-pkill -f -- "$scripts/watch.sh --agy $record" || true
-eventually eval '! pgrep -f -- "$scripts/watch.sh --agy $record" > /dev/null && [ ! -e "${record%.json}.watch" ]'
-python3 -c 'import subprocess, sys; print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
-  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' bash -c 'sleep 600; :' "$scripts/watch.sh" --agy "$record" > "$tmp/earlier-watch/pid"
-unnamed_watch=$(cat "$tmp/earlier-watch/pid")
-fixture_groups="$fixture_groups $unnamed_watch"
-printf '%s %s 0 %s\n' "$unnamed_watch" "$(agy_id "$record")" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$unnamed_watch")" \
-  > "${record%.json}.watch"
-echo "$unnamed_watch" > "${record%.json}.watch.agy-inbox"
-in_agy "$lead_jobs" "${lead[@]}" -- "$scripts/claim.sh"
-check "a reclaim replaces a watch that names no agy process" eventually eval '! kill -0 "$unnamed_watch" 2>/dev/null &&
-  replacement=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) && [ -n "$replacement" ] && [ "$replacement" != "$unnamed_watch" ] &&
-  grep -qF " $(agy_id "$record")@$lead_agy " "${record%.json}.watch"'
 rm -f "$FAKE/screen.w9:p77"
 # The input box is read as empty only when it plainly is; worker.sh message types an Anderton's direction into an agy
 # worker's pane only then.
@@ -833,10 +818,10 @@ check "the role's watch is not told of another role's blocked worker" eval '[ "$
 # A watch from before the watch named the agy process it serves gives no holder, so it cannot be confirmed as the role's.
 in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/waiting.sh" --blocked
 check "nor is a watch that cannot be confirmed as the role's" eval '[ "$status" -eq 0 ] && ! contains "foreign-worker"'
-check "which is told once, in one unchanging line, that it reports nothing until claim.sh restarts it" eval '
+check "which is told once, in one unchanging line, that it reports nothing and how to restart it" eval '
   [ "$(printf "%s\n" "$out" | grep -c "^=== ")" -eq 1 ] &&
   contains "=== Anderton agy-watched (its watch started before these scripts were updated, so it cannot tell which role it serves" &&
-  contains "run $scripts/claim.sh --project watched again"'
+  contains "end it, or restart this agy Anderton, then run $scripts/claim.sh --project watched again"'
 eval 'first_unbound=$out'
 in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/waiting.sh" --blocked
 check "  the same line on every pass, so the watch tells it once" eval '[ "$out" = "$first_unbound" ]'

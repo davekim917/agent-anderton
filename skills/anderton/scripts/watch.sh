@@ -436,17 +436,11 @@ until take_watch; do
     *watch.sh*)
       if orphaned "$other" "${parent:-0}"; then
         rm -f "$watcher"
-      # A lock naming a start the process at its pid does not have was left by a watch that ended, its pid since reused.
-      elif [ -n "$other_start" ] && ! process_start_matches "$other" "$other_start"; then
-        rm -f "$watcher"
       # An agy watch an earlier version of this script started records no start time, so what it runs cannot read as
       # its claim: it is replaced too.
-      # And an agy watch that types: one whose inbox file does not name it predates the listener. And one that records
-      # its session with no agy process: it predates the watch naming the process it serves, and the claim's own holder
-      # re-claiming, which keeps every field it compares, would never see it leave.
+      # And an agy watch that types: one whose inbox file does not name it predates the listener.
       elif ! same_script "$command" || { [ "$runtime" = agy ] &&
-        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ] ||
-          case $owner in *@*) false ;; *) true ;; esac; }; }; then
+        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; }; then
         # A watch from another install of the plugin, one an update or a reload left running, would keep the job
         # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
         kill -TERM "$other" 2>/dev/null
