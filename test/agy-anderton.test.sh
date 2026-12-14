@@ -377,6 +377,15 @@ listen
 check "which the next listener offers" eval '[ "$status" -eq 0 ] && contains "Peer message peer-a from Anderton example-peer"'
 ack "$notice"
 check "and the watch commits once acknowledged, taking it from the mailbox" eval '! queued peer-a'
+# What a notice told the role and the role acknowledged is heard: a listener started again, without an id as agy's Stop
+# hook starts one, is offered none of it again.
+listener_job "$lead_jobs" "$record" "" "${lead[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-w9:p77
+eventually eval 'ls "${record%.json}".listener.* > /dev/null 2>&1'
+send_peer peer-r "DIRECTION: after the restart."
+eventually [ -e "$bg_job.status" ]
+check "a listener started again offers what is new, and nothing the role has acknowledged" eval '
+  grep -qF "DIRECTION: after the restart." "$bg_job.out" && ! grep -qF "agent configuration changed" "$bg_job.out"'
+ack "$(sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' "$bg_job.out" | head -n 1)"
 rm -rf "$repo/.agents"
 drain
 # agy's Stop hook: an agy holding the role with no listener in this conversation is told, at its turn's end, to start one.
@@ -789,6 +798,40 @@ in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WA
 check "nor claim as the holder" eval '[ "$status" -ne 0 ] && [ "$(jq -r .agyPid "$watched_record")" = "$watched_agy" ]'
 as "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/waiting.sh" --workers
 check "and a shell not under the watch, naming the claim, lists nothing" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+# Another role's worker blocked on a permission prompt: a Claude session the repository's Anderton answers for.
+mkdir -p "$repo/foreign"
+sleep 600 &
+foreign_pid=$!
+agy_procs="$agy_procs $foreign_pid"
+jq -nc --arg d "$repo/foreign" --arg root "$repo" '{name: "foreign-worker", dir: $d, root: $root, spawner: "example-other", spawnerScope: "other"}' \
+  > "$CLAUDE_CONFIG_DIR/anderton/workers/foreign-worker.json"
+jq -nc --argjson pid "$foreign_pid" --arg d "$repo/foreign" \
+  '{pid: $pid, sessionId: "foreign-1", cwd: $d, name: "foreign-worker", status: "waiting", waitingFor: "permission prompt"}' \
+  > "$CLAUDE_CONFIG_DIR/sessions/$foreign_pid.json"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/foreign"
+echo '{"type":"user","message":{"content":"run the checks"}}' > "$CLAUDE_CONFIG_DIR/projects/foreign/foreign-1.jsonl"
+as "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" -- "$scripts/waiting.sh" --blocked
+check "a session holding no role sees the other role's blocked worker" contains "=== foreign-worker (worker)"
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- \
+  "$scripts/waiting.sh" --blocked
+check "the role's watch is not told of another role's blocked worker" eval '[ "$status" -eq 0 ] && ! contains "foreign-worker"'
+# A watch from before the watch named the agy process it serves gives no holder, so it cannot be confirmed as the role's.
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/waiting.sh" --blocked
+check "nor is a watch that cannot be confirmed as the role's" eval '[ "$status" -eq 0 ] && ! contains "foreign-worker"'
+check "which is told once, in one unchanging line, that it reports nothing and how to restart it" eval '
+  [ "$(printf "%s\n" "$out" | grep -c "^=== ")" -eq 1 ] &&
+  contains "=== Anderton agy-watched (its watch started before these scripts were updated, so it cannot tell which role it serves" &&
+  contains "end it, or restart this agy Anderton, then run $scripts/claim.sh --project watched again"'
+eval 'first_unbound=$out'
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" -- "$scripts/waiting.sh" --blocked
+check "  the same line on every pass, so the watch tells it once" eval '[ "$out" = "$first_unbound" ]'
+in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" ANDERTON_AGY_WATCH_CLAIM_ID=earlier-claim "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- \
+  "$scripts/waiting.sh" --blocked
+check "and a watch that served an earlier claim of the role is told nothing of it either" eval '! contains "foreign-worker" &&
+  contains "=== Anderton agy-watched (its watch cannot confirm it still serves this role"'
+kill "$foreign_pid" 2>/dev/null || true
+wait "$foreign_pid" 2>/dev/null || true
+rm -rf "$repo/foreign" "$CLAUDE_CONFIG_DIR/anderton/workers/foreign-worker.json" "$CLAUDE_CONFIG_DIR/sessions/$foreign_pid.json"
 # A watch an earlier version started, which records no start time, is named for a restart.
 printf '%s %s 0\n' "$watch_sim" "$(agy_id "$watched_record")" > "${watched_record%.json}.watch"
 in_agy "$watched_jobs" "${watched[@]}" -- "$scripts/waiting.sh"

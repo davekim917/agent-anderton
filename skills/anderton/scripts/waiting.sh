@@ -9,6 +9,9 @@
 # reported.
 # Portable to macOS's bash 3.2 and BSD userland: jq does the date arithmetic, not date -d.
 set -euo pipefail
+# The claim the watch calling this serves, read before session-lib.sh drops an agy watch's claim it cannot confirm.
+bound=${ANDERTON_WATCH_CLAIM:-${ANDERTON_AGY_WATCH_CLAIM:-}}
+bound_agy=${ANDERTON_AGY_WATCH_CLAIM:-} bound_holder=${ANDERTON_AGY_WATCH_HOLDER:-}
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
@@ -42,6 +45,22 @@ records=$(project_holders "$root")
 # reads, so it reports to no Anderton; only its permission prompt reaches the repository's, under --blocked.
 anderton_watch_reads=1
 mine=$(caller_claim "$root")
+# A watch names the claim it serves: ANDERTON_WATCH_CLAIM, or for agy ANDERTON_AGY_WATCH_CLAIM, which every agy watch has
+# exported. Called from a watch, this reports for that claim or for no session at all. A watch that cannot be confirmed as
+# its claim's, as one an earlier version started cannot, would otherwise read as a caller holding no role and be told
+# about every session in the repository. One unchanging line says so instead, which the watch tells once.
+if [ -n "$bound" ] && { [ -z "$mine" ] || ! [ "$mine" -ef "$bound" ]; }; then
+  [ -z "$handoff$worker_list" ] || exit 0
+  scope=$(jq -r '.scope // empty' "$bound" 2>/dev/null || true)
+  printf -v reclaim '%q%s' "$anderton_scripts/claim.sh" "${scope:+ --project $(printf '%q' "$scope")}"
+  if [ -n "$bound_agy" ] && [ -z "$bound_holder" ]; then
+    why="started before these scripts were updated, so it cannot tell which role it serves and reports no session: end it, or restart this agy Anderton, then run $reclaim again"
+  else
+    why="cannot confirm it still serves this role, so it reports no session until it can; if this lasts, run $reclaim again, which restarts it"
+  fi
+  printf '=== Anderton %s (its watch %s)\n' "$(claim_name "$bound" 2>/dev/null || true)" "$why"
+  exit 0
+fi
 answering_role() {
   local worker
   worker=$(worker_record "$@")

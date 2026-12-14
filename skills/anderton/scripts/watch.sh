@@ -832,7 +832,11 @@ while still_holds_role; do
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
     now=$(cd "$cwd" 2>/dev/null &&
       ANDERTON_PENDING_PROBE_STAGE="$pending/probe/stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
-        "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+        ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+    # What a watch that lost the role or its lock while waiting.sh ran found is not its to tell: waiting.sh, unable to
+    # confirm the role, says only that. The loop's top takes back a lock that vanished, or ends the watch.
+    still_holds_role || exit 0
+    [ "$(watch_owner)" = "$$" ] || continue
     # The receipt stays with the message already submitted. Keep later blockers for the next message,
     # even if the user answers them in their pane while this receipt is still pending.
     new=$(printf '%s\n' "$now" | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
@@ -844,7 +848,9 @@ while still_holds_role; do
     sleep "$tick"
     continue
   fi
-  now=$(cd "$cwd" 2>/dev/null && "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+  now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+  still_holds_role || exit 0
+  [ "$(watch_owner)" = "$$" ] || continue
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
