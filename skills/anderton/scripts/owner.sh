@@ -292,13 +292,6 @@ EOF
       unrouted=$((unrouted + fresh)) last_why="$(who "$claim"): $why"
       continue
     fi
-    # Released while this ran, its role may never read the mailbox again: the items come here as well.
-    if [ "$(jq -r '[.root, (.scope // "")] | @tsv' "$claim" 2>/dev/null)" != "$(printf '%s\t%s' "$troot" "$tscope")" ]; then
-      why="its claim was released while this ran"
-      while IFS=$'\t' read -r _ line; do not_routed "$(who "$claim")" "$why" "$line" >>"$tmp/kept"; done <"$tmp/fresh"
-      unrouted=$((unrouted + fresh)) last_why="$(who "$claim"): $why"
-      continue
-    fi
     while IFS=$'\t' read -r id _; do
       if ! mkdir -p "$mailbox/.taken/$id" 2>/dev/null; then
         unmarked=$((unmarked + 1))
