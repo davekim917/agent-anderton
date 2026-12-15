@@ -32,7 +32,7 @@ for arg in "$@"; do
     --agy-workers) worker_list=agy ;;
     --workers) worker_list=all ;;
     --handoff) handoff=1 ;;
-    *) echo "usage: waiting.sh [--all] [--blocked | --codex-workers | --handoff]" >&2; exit 2 ;;
+    *) echo "usage: waiting.sh [--all] [--blocked | --workers | --codex-workers | --handoff]" >&2; exit 2 ;;
   esac
 done
 
@@ -105,7 +105,14 @@ if [ -n "$worker_list" ]; then
       codex | agy) [ "$(record_provider "$r")" = "$worker_list" ] || continue ;;
       transcript) uses_claude_transcript "$r" "$(invoking_provider)" || continue ;;
     esac
-    if worker_belongs "$r" "$root" "$mine"; then printf '%s\n' "$r"; fi
+    worker_belongs "$r" "$root" "$mine" || continue
+    # The other lists are read as bare record paths by the scripts that call them.
+    if [ "$worker_list" = all ]; then
+      jq -r --arg r "$r" '"\($r)\t\(.provider // "claude"), model \(.model // "not recorded"), effort \(.effort // if .provider == "agy" and (.model // "default") != "default" then "named by the model id" else "not recorded" end)"' "$r" 2>/dev/null ||
+        printf '%s\tunreadable record\n' "$r"
+    else
+      printf '%s\n' "$r"
+    fi
   done
   exit 0
 fi

@@ -320,7 +320,7 @@ normal `gh` login. agy's guard hook, from your bootstrap checkout, gates every t
 Then start a worker:
 
 ```sh
-skills/anderton/scripts/spawn.sh --provider agy --effort high <name> brief.md
+skills/anderton/scripts/spawn.sh --provider agy --model default --effort high <name> brief.md
 ```
 
 Before it starts agy, `spawn.sh` runs `agy-hooks.sh check`. The check refuses unless all of these hold:
@@ -348,7 +348,7 @@ worktree for that agy session only, with agy's `--settings`, which is never save
 names for the session, so it carries your saved `~/.gemini/antigravity-cli/settings.json` with the worktree added to
 its `trustedWorkspaces`. In a trusted workspace agy loads the worktree's `.agents`, `.agent`, `_agents` and
 `_agent` with no prompt, as Claude Code does in a trusted folder; `agy-hooks.sh check --workspace` runs on the
-worktree before agy starts, and refuses one whose workspace hooks would replace the guard's. With `--model`, the model id names the effort (`gemini-4-neon-low`), and
+worktree before agy starts, and refuses one whose workspace hooks would replace the guard's. With a model id other than `default`, the id names the effort (`gemini-4-neon-low`), and
 `--effort` is not passed, since agy rejects it beside one. agy runs its default model when it does not know the one
 named, and says so only in a warning on its screen, so `spawn.sh` reads the screen once more after the prompt shows and
 refuses the worker on that warning; `agy models` lists the ids it knows.
@@ -671,7 +671,7 @@ that may be it, else from when it was started. A line notes uncommitted work, or
 would keep. `--blocked` leaves this section out. `--handoff` prints only the caller's role's handoff file and when it last
 changed.
 
-**`spawn.sh --effort LEVEL [--provider claude|codex|agy] [--model M] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
+**`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at
 `$ANDERTON_WORKTREES/wt-<name>` (default: the folder that holds the repository). The base is
 `origin/HEAD`, else `origin/main`, `origin/master` or `HEAD`.
@@ -709,8 +709,19 @@ startup details for the operator. Existing background sessions use `claude attac
 - `--effort` is required (`low`, `medium`, `high`, `xhigh` or `max`), so a worker never runs at the
   default just because nobody chose. The Anderton picks it from your request and says so; a level you
   name wins.
-- Claude workers default to Opus, and Codex workers use the configured Codex model. The Anderton
-  passes `--model` when you name a model.
+- `--model` is required too, and must be on the allowlist for the worker's runtime, so no worker
+  starts on a model by accident or on a mistyped id. For this release only, a spawn without it warns and
+  starts on the model spawn.sh chose before (`opus` for Claude, `default` for Codex and agy) while the
+  allowlist still has it, and is refused otherwise; the next release refuses it outright. The model `default` passes the runtime no model
+  flag, so it runs the model its own configuration names. The built-in lists use family aliases, never
+  versioned ids, so they follow each CLI's current model: Claude `opus` and `sonnet`, Codex and agy
+  `default`. To change them, write `~/.claude/anderton/models.json` (under `$CLAUDE_CONFIG_DIR` when
+  set), a JSON object of lists keyed by runtime, each strongest first, since the skill's rubric reads the first id as the strongest and the last as the lightest, such as `{"claude": ["opus", "sonnet", "haiku"], "codex":
+  ["default", "<model id>"]}`. A runtime the file names uses its list in place of the built-in one,
+  so to extend a list, repeat the built-in ids; a runtime it leaves out keeps the built-in list. A file
+  that is not that shape, with a key other than `claude`, `codex` or `agy` or an id that is empty,
+  holds whitespace or starts with `-`, refuses every spawn until it is fixed or removed. The Anderton
+  picks the model and effort from the task by the rubric in its skill, and a model or level you name wins.
 - `--speed` applies only to Codex workers. `fast` and `ultrafast` request that service tier for
   the worker's launch; it is a request, not an account choice. If the account or model the worker
   starts on doesn't allow that tier, Codex runs it at Standard. `standard` or omitting the flag uses
@@ -720,7 +731,8 @@ startup details for the operator. Existing background sessions use `claude attac
   SendMessage. Other pairings report in final replies. The brief also sets the rules for sub-agents
   and external actions.
 - The worker is recorded in `~/.claude/anderton/workers/<name>.json`, with the herdr or tmux server
-  it was opened in. For Claude the record reserves its session UUID before opening the worker.
+  it was opened in and the model and effort it started on, which `waiting.sh --workers` lists beside
+  each record (`not recorded` for a worker started before this or adopted; an agy worker on a named model id records no effort, shown as `named by the model id`). For Claude the record reserves its session UUID before opening the worker.
   The startup hook records its process identity. A `/clear` in the same process keeps the worker's
   previous transcript available for unread reports. An older Codex-launched Claude worker can bind
   on its next Stop when its original pane and launch brief still verify its identity. Direct other

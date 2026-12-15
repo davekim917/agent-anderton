@@ -79,7 +79,7 @@ check "before any claim, a named background sub-agent starts" eval '[ "$status" 
 (cd "$repo" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" >/dev/null)
 gate "$p_lead" lead-1 "$retained"
 check "once the session holds the role, the same call is refused" [ "$status" -eq 2 ]
-check "naming spawn.sh by its path" contains "$scripts/spawn.sh --effort <level> <name> <brief-file>"
+check "naming spawn.sh by its path" contains "$scripts/spawn.sh --model <model> --effort <level> <name> <brief-file>"
 check "saying quick one-shot helpers stay allowed" contains "Quick one-shot helpers stay allowed"
 check "and that it overrides a plugin's advice to keep a retained sub-agent" contains "overrides any plugin's advice"
 gate "$p_lead" lead-1 '{"name":"fix-ci","subagent_type":"general-purpose","prompt":"p","run_in_background":true}'

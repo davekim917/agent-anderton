@@ -32,7 +32,7 @@ main() {
   {
     echo "Not started: this session is an Anderton, and a named sub-agent in the background runs inside it, where the"
     echo "user cannot watch or steer it. Work that owns a PR, builds, fixes or iterates goes to a worker in its own tab:"
-    echo "  $anderton_scripts/spawn.sh --effort <level> <name> <brief-file>"
+    echo "  $anderton_scripts/spawn.sh --model <model> --effort <level> <name> <brief-file>"
     echo "In an Anderton this overrides any plugin's advice to keep a retained sub-agent as a task's owner: that owner is"
     echo "a spawn.sh worker. Quick one-shot helpers stay allowed: start one without a name, and it returns its result."
   } >&2

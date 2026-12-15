@@ -138,8 +138,10 @@ refused_claim codex_role "$script/claim.sh"
 codex_role "$script/claim.sh" --project tools
 refused_claim codex_role "$script/claim.sh" --take-over
 for provider in claude codex; do
+  model=default
+  [ "$provider" = codex ] || model=opus
   status=0
-  codex_role "$script/spawn.sh" --effort low --provider "$provider" "no-mux-$provider" </dev/null > "$tmp/refused" 2>&1 || status=$?
+  codex_role "$script/spawn.sh" --model "$model" --effort low --provider "$provider" "no-mux-$provider" </dev/null > "$tmp/refused" 2>&1 || status=$?
   [ "$status" -eq 2 ]
   grep -q 'Stop and tell the user to reopen this Codex Anderton' "$tmp/refused"
   grep -q 'Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
@@ -169,7 +171,7 @@ other_thread=019a0000-2222-7222-8333-444455556666
 herdr_panes w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")" w6:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo" \
   w8:p1 claude "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")"
 printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" \
-  "$script/spawn.sh" --effort low --provider claude codex-in-herdr
+  "$script/spawn.sh" --model opus --effort low --provider claude codex-in-herdr
 jq -e --arg socket "$FIXTURE_HERDR_SOCKET" '.launcher == "herdr" and .socket == $socket and .tab == "w5:t9"' \
   "$claims/workers/codex-in-herdr.json" >/dev/null
 [ "$(head -n 1 "$FIXTURE_HERDR_LOG")" = "$FIXTURE_HERDR_SOCKET" ]
@@ -181,7 +183,7 @@ git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-in-herdr"
 # titled with this thread, not the pane they name.
 herdr_panes w6:p1 codex "$FIXTURE_ROOT" "$(titled "$other_thread")" w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")"
 printf 'Fixture task.\n' | codex_role env HERDR_ENV=1 HERDR_WORKSPACE_ID=w6 HERDR_PANE_ID=w6:p1 HERDR_SOCKET_PATH="$FIXTURE_HERDR_SOCKET" \
-  FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" "$script/spawn.sh" --effort low --provider claude codex-inherited
+  FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" "$script/spawn.sh" --model opus --effort low --provider claude codex-inherited
 [ "$(grep -A1 -x -- --workspace "$FIXTURE_HERDR_LOG" | tail -n 1)" = w5 ]
 rm "$claims/workers/codex-inherited.json" "$FIXTURE_HERDR_LOG"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-inherited"
@@ -197,7 +199,7 @@ with_session w6:p1 "$FIXTURE_THREAD"
 with_session w5:p1 "$other_thread"
 printf 'Fixture task.\n' | codex_role env CLAUDE_PID="$claimer" CLAUDE_CODE_SESSION_ID=fixture-claude HERDR_ENV=1 HERDR_WORKSPACE_ID=w6 \
   HERDR_PANE_ID=w6:p1 HERDR_SOCKET_PATH="$FIXTURE_HERDR_SOCKET" FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" \
-  "$script/spawn.sh" --effort low --provider claude codex-crossed
+  "$script/spawn.sh" --model opus --effort low --provider claude codex-crossed
 [ "$(grep -A1 -x -- --workspace "$FIXTURE_HERDR_LOG" | tail -n 1)" = w5 ]
 jq -e '.spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-crossed.json" >/dev/null
 rm "$claims/workers/codex-crossed.json" "$FIXTURE_HERDR_LOG"
@@ -222,7 +224,7 @@ for case in name-only session-only inherited-herdr inherited-tmux two; do
     two) herdr_panes w5:p1 codex "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")" w6:p1 codex "$FIXTURE_ROOT" "Action Required | $(titled "$FIXTURE_THREAD")" ;;
   esac
   status=0
-  printf 'Fixture task.\n' | codex_role env "$@" "$script/spawn.sh" --effort low --provider claude "codex-$case" > "$tmp/refused" 2>&1 || status=$?
+  printf 'Fixture task.\n' | codex_role env "$@" "$script/spawn.sh" --model opus --effort low --provider claude "codex-$case" > "$tmp/refused" 2>&1 || status=$?
   [ "$status" -eq 2 ]
   grep -q 'Never create a tmux server, tmux session or herdr workspace' "$tmp/refused"
   case $case in
@@ -245,7 +247,7 @@ herdr_panes w5:p1 codex "$FIXTURE_ROOT" "fixture-codex | repo"
 # shellcheck disable=SC2016 # $1 is a tmux session id, not a parameter
 printf '%s\t77\t$1\t%%4\t1\tcodex\t%s\t⠴ %s\n' "$tmp/tmux-default" "$FIXTURE_ROOT" "$(titled "$FIXTURE_THREAD")" > "$tmp/tmux-panes"
 printf 'Fixture task.\n' | codex_role env FIXTURE_HERDR_PANES="$tmp/herdr-panes.json" FIXTURE_TMUX_PANES="$tmp/tmux-panes" ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --provider claude codex-in-tmux
+  "$script/spawn.sh" --model opus --effort low --provider claude codex-in-tmux
 jq -e --arg socket "$tmp/tmux-default" '.launcher == "tmux" and .socket == $socket and .server == "77"' \
   "$claims/workers/codex-in-tmux.json" >/dev/null
 [ "$(head -n 1 "$FIXTURE_TMUX_LOG")" = "$tmp/tmux-default" ]
@@ -257,7 +259,7 @@ git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-in-tmux"
 # A pane whose window moved to another session since it was found opens nothing.
 status=0
 printf 'Fixture task.\n' | codex_role env FIXTURE_TMUX_PANES="$tmp/tmux-panes" FIXTURE_TMUX_MOVED=1 ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --provider claude codex-moved > "$tmp/refused" 2>&1 || status=$?
+  "$script/spawn.sh" --model opus --effort low --provider claude codex-moved > "$tmp/refused" 2>&1 || status=$?
 [ "$status" -eq 1 ]
 grep -q 'no longer in the server and session spawn.sh found it in' "$tmp/refused"
 [ ! -e "$FIXTURE_TMUX_LOG" ]
@@ -276,19 +278,19 @@ other_scoped_thread=019a0000-cccc-7222-8333-444455556666
 [ ! -e "$FIXTURE_HERDR_LOG.other" ]
 if grep -nE 'new-session|new-server|start-server|tmux +-L|workspace +create' "$repo"/skills/anderton/scripts/*; then exit 1; fi
 # --provider overrides a Codex Anderton's own runtime, the default for its workers.
-printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 "$script/spawn.sh" --effort low --provider claude codex-lead-claude
+printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 "$script/spawn.sh" --model opus --effort low --provider claude codex-lead-claude
 jq -e '(.provider // "claude") == "claude" and .spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-lead-claude.json" >/dev/null
 # Claude picks the worker's mode from its settings, and is told to refuse bypassPermissions mode.
 if grep -qx -- --permission-mode "$FIXTURE_TMUX_LOG"; then exit 1; fi
 [ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1)" = '{"permissions":{"disableBypassPermissionsMode":"disable"}}' ]
 status=0
 printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --provider claude --mode bypassPermissions codex-bypass > "$tmp/refused" 2>&1 || status=$?
+  "$script/spawn.sh" --model opus --effort low --provider claude --mode bypassPermissions codex-bypass > "$tmp/refused" 2>&1 || status=$?
 [ "$status" -eq 2 ]
 grep -q 'use auto, default, acceptEdits or plan permission mode' "$tmp/refused"
 [ ! -e "$claims/workers/codex-bypass.json" ] && [ ! -e "$ANDERTON_WORKTREES/wt-codex-bypass" ]
 printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --provider claude --mode auto codex-auto
+  "$script/spawn.sh" --model opus --effort low --provider claude --mode auto codex-auto
 [ "$(grep -A1 -x -- --permission-mode "$FIXTURE_TMUX_LOG" | tail -n 1)" = auto ]
 [ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1)" = '{"permissions":{"disableBypassPermissionsMode":"disable"}}' ]
 rm "$claims/workers/codex-auto.json"
@@ -657,20 +659,20 @@ jq -nc --argjson pid "$loose_pid" --arg cwd "$PWD" '{pid:$pid, sessionId:"loose-
   > "$CLAUDE_CONFIG_DIR/sessions/$loose_pid.json"
 status=0
 printf 'Fixture task.\n' | env CLAUDE_PID="$loose_pid" CLAUDE_CODE_SESSION_ID=loose-claude TMUX=/tmp/fixture-tmux,10,0 \
-  "$script/spawn.sh" --effort low loose-default > "$tmp/refused" 2>&1 || status=$?
+  "$script/spawn.sh" --model default --effort low loose-default > "$tmp/refused" 2>&1 || status=$?
 [ "$status" -eq 1 ]
 grep -q 'Only the Anderton holding this repository or project' "$tmp/refused"
 [ ! -e "$claims/workers/loose-default.json" ]
 [ ! -e "$ANDERTON_WORKTREES/wt-loose-default" ]
 printf 'Fixture task.\n' | env CLAUDE_PID="$loose_pid" CLAUDE_CODE_SESSION_ID=loose-claude TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --provider claude --mode default loose-claude-worker
+  "$script/spawn.sh" --model opus --effort low --provider claude --mode default loose-claude-worker
 jq -e '(.provider // "claude") == "claude" and .spawner == "loose-claude" and (has("spawnerProvider") | not)' \
   "$claims/workers/loose-claude-worker.json" >/dev/null
 rm "$claims/workers/loose-claude-worker.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-loose-claude-worker"
 # A project's Claude Anderton starts Claude workers by default.
 printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --mode default claude-lead-default
+  "$script/spawn.sh" --model opus --effort low --mode default claude-lead-default
 jq -e '(.provider // "claude") == "claude" and .spawnerProvider == "claude" and .spawnerScope == "tools"' "$claims/workers/claude-lead-default.json" >/dev/null
 rm "$claims/workers/claude-lead-default.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-claude-lead-default"
@@ -678,13 +680,13 @@ git worktree remove --force "$ANDERTON_WORKTREES/wt-claude-lead-default"
 scoped_thread=019a0000-cccc-7222-8333-444455556666
 env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" "$script/claim.sh" --project codex-side
 printf 'Fixture task.\n' | env CODEX_THREAD_ID="$scoped_thread" CODEX_HOME="$moved_home" TMUX=/tmp/fixture-tmux,10,0 \
-  "$script/spawn.sh" --effort low codex-side-default
+  "$script/spawn.sh" --model default --effort low codex-side-default
 jq -e --arg home "$moved_home" '
   .provider == "codex" and .codexHome == $home and .spawnerProvider == "codex" and .spawnerScope == "codex-side"' \
   "$claims/workers/codex-side-default.json" >/dev/null
 rm "$claims/workers/codex-side-default.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-side-default"
-printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --effort low --provider codex claude-lead-codex
+printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 "$script/spawn.sh" --model default --effort low --provider codex claude-lead-codex
 jq -e --arg id "$FIXTURE_WORKER" --arg home "$CODEX_HOME" '
   .provider == "codex" and .id == $id and .codexHome == $home and .spawnerProvider == "claude" and .spawnerScope == "tools"' "$claims/workers/claude-lead-codex.json" >/dev/null
 refused_claim env CODEX_THREAD_ID="$FIXTURE_WORKER" "$script/claim.sh" --project worker-scope
@@ -703,7 +705,7 @@ codex_role "$script/adopt.sh" --provider codex independent-thread "$pending"
 codex_role "$script/retire.sh" independent-thread
 rm "$claims/workers/registering-codex.json"
 printf 'Fixture task.\n' | claude_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
-  "$script/spawn.sh" --effort low --provider claude --mode default explicit-claude
+  "$script/spawn.sh" --model opus --effort low --provider claude --mode default explicit-claude
 jq -e '(.provider // "claude") == "claude"' "$claims/workers/explicit-claude.json" >/dev/null
 if codex_role "$script/adopt.sh" --provider codex duplicate "$FIXTURE_WORKER" > "$tmp/refused" 2>&1; then exit 1; fi
 grep -q 'already has a worker record' "$tmp/refused"
