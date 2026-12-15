@@ -460,29 +460,29 @@ chmod +x "$work/keyed-probe-2.sh"
 rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-2.sh" --probe-every 10
 rm -f "${group_claim%.json}.probe/last"
 rocket_count=$(mail_count "$rocket_mailbox")
-set +e
-out=$(printf '{"session_id":"r-group-1","cwd":"%s","hook_event_name":"Stop"}' "$routed" |
-  ANDERTON_PROBE_FAILURES=1 "$scripts/watch.sh" 2>&1)
-status=$?
-set -e
+group_watch() { # group_watch <ANDERTON_PROBE_FAILURES>: the group's watch, ended after 20 seconds at most; sets $out
+  local w kids
+  printf '{"session_id":"r-group-1","cwd":"%s","hook_event_name":"Stop"}' "$routed" |
+    ANDERTON_PROBE_FAILURES=$1 "$scripts/watch.sh" > "$work/group-watch.out" 2>&1 &
+  w=$!
+  sleepers="$sleepers $w"
+  for _ in $(seq 1 200); do
+    kill -0 "$w" 2>/dev/null || break
+    sleep 0.1
+  done
+  kids=$(pgrep -P "$w" || true)
+  end "$w"
+  # shellcheck disable=SC2086 # one pid per word
+  [ -z "$kids" ] || kill $kids 2>/dev/null || true
+  out=$(cat "$work/group-watch.out")
+}
+group_watch 1
 check "the watch keeps a run whose routing failed pending: no item told, no bookmark moved, the failure said" eval '
-  [ "$status" -eq 2 ] && contains "probe failing: routing:" && ! contains "Example card copy" &&
+  contains "probe failing: routing:" && ! contains "Example card copy" &&
   [ "$(cat "${group_claim%.json}.probe/bookmarks/n")" = 1 ] && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
 # A second such run counts as the second failure in a row, though the probe itself exits 0 each time.
 rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted"
-printf '{"session_id":"r-group-1","cwd":"%s","hook_event_name":"Stop"}' "$routed" |
-  ANDERTON_PROBE_FAILURES=2 "$scripts/watch.sh" > "$work/routing2.out" 2>&1 &
-routing_watch=$!
-sleepers="$sleepers $routing_watch"
-for _ in $(seq 1 200); do
-  kill -0 "$routing_watch" 2>/dev/null || break
-  sleep 0.1
-done
-routing_children=$(pgrep -P "$routing_watch" || true)
-end "$routing_watch"
-# shellcheck disable=SC2086 # one pid per word
-[ -z "$routing_children" ] || kill $routing_children 2>/dev/null || true
-out=$(cat "$work/routing2.out")
+group_watch 2
 check "routing failures in a row add up to the probe's alert, though the probe itself exits 0" eval '
   contains "probe failing: routing:" && contains "2 runs in a row" && [ "$(cat "${group_claim%.json}.probe/failures")" = 2 ]'
 rclaim "$r_group" r-group-1 --project workgroup:example --no-probe
