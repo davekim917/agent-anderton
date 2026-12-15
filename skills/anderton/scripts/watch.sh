@@ -440,19 +440,34 @@ if monitor:
             mode = os.fstat(c).st_mode
         except OSError:
             continue
-        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
             channels.append(c)
-poller = select.poll()
-for c in channels:
-    poller.register(c, 0)
-closed = select.POLLHUP | select.POLLERR | select.POLLNVAL
-while os.getppid() == watch:
-    if channels:
-        events = poller.poll(250)
-    else:
+# Closed only once nothing can read what this watch writes: Claude Code has closed its end, not merely stopped writing
+# to it. Linux reports that as POLLHUP (a socket) or POLLERR (a pipe); kqueue, as EOF on the write filter.
+if hasattr(select, "kqueue"):
+    kq = select.kqueue()
+    changes = [select.kevent(c, select.KQ_FILTER_WRITE) for c in channels]
+    def closed():
+        if not changes:
+            time.sleep(0.25)
+            return False
+        events = kq.control(changes, len(changes), 0.25)
+        if any(e.flags & select.KQ_EV_EOF for e in events):
+            return True
         time.sleep(0.25)
-        events = []
-    if any(e & closed for _, e in events):
+        return False
+else:
+    poller = select.poll()
+    for c in channels:
+        poller.register(c, 0)
+    def closed():
+        if not channels:
+            time.sleep(0.25)
+            return False
+        gone = select.POLLHUP | select.POLLERR | select.POLLNVAL
+        return any(e & gone for _, e in poller.poll(250))
+while os.getppid() == watch:
+    if closed():
         os.kill(watch, signal.SIGTERM)
         for _ in range(10):
             time.sleep(0.1)
