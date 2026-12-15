@@ -108,7 +108,7 @@ if [ -n "$worker_list" ]; then
     worker_belongs "$r" "$root" "$mine" || continue
     # The other lists are read as bare record paths by the scripts that call them.
     if [ "$worker_list" = all ]; then
-      jq -r --arg r "$r" '"\($r)\t\(.provider // "claude"), model \(.model // "not recorded"), effort \(.effort // "not recorded")"' "$r" 2>/dev/null ||
+      jq -r --arg r "$r" '"\($r)\t\(.provider // "claude"), model \(.model // "not recorded"), effort \(.effort // if .provider == "agy" and (.model // "default") != "default" then "named by the model id" else "not recorded" end)"' "$r" 2>/dev/null ||
         printf '%s\tunreadable record\n' "$r"
     else
       printf '%s\n' "$r"

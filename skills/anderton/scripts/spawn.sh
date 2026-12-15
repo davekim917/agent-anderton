@@ -111,31 +111,36 @@ if [ "$provider" != codex ] && [ -n "$speed" ]; then
   exit 2
 fi
 models_file="$holders/models.json"
-worker_models() { # worker_models <runtime>: the model ids a worker on that runtime may start on, one per line
+allowed_models() { # allowed_models <runtime>: a JSON array of the model ids a worker on that runtime may start on
   local defaults='["default"]'
   # Family aliases, never versioned ids, so the defaults follow each CLI's own current model.
   [ "$1" != claude ] || defaults='["opus","sonnet"]'
-  if [ ! -e "$models_file" ]; then
-    printf '%s' "$defaults" | jq -r '.[]'
+  # A link whose target is gone is a file that cannot be read, not a missing one.
+  if [ ! -e "$models_file" ] && [ ! -L "$models_file" ]; then
+    printf '%s' "$defaults"
     return
   fi
-  jq -r --arg r "$1" --argjson d "$defaults" '
-    if type == "object" and (keys - ["claude", "codex", "agy"] | length) == 0
-      and all(.[]; type == "array" and all(.[]; type == "string" and test("^[^-\\s][^\\s]*$")))
-    then (if has($r) then .[$r] else $d end)[] else error("bad shape") end' "$models_file" 2>/dev/null
+  # Slurped, so a file holding a second JSON value after the first is refused rather than read as two lists.
+  jq -cs --arg r "$1" --argjson d "$defaults" '
+    if length == 1 and (.[0] | type == "object" and (keys - ["claude", "codex", "agy"] | length) == 0
+      and all(.[]; type == "array" and all(.[]; type == "string" and test("^[^-\\s\\p{Cc}][^\\s\\p{Cc}]*$"))))
+    then .[0] | if has($r) then .[$r] else $d end else error("bad shape") end' "$models_file" 2>/dev/null
 }
-if ! allowed=$(worker_models "$provider"); then
-  echo "spawn.sh: $models_file is not a JSON object of claude, codex and agy lists of model ids, so no worker was started. Fix or remove it." >&2
+if ! allowed=$(allowed_models "$provider"); then
+  echo "spawn.sh: $models_file is not one JSON object of claude, codex and agy lists of model ids, so no worker was started. Fix or remove it." >&2
   exit 2
 fi
-if ! printf '%s\n' "$allowed" | grep -qxF -- "$model"; then
-  listed=$(printf '%s' "$allowed" | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+if ! printf '%s' "$allowed" | jq -e --arg m "$model" 'any(.[]; . == $m)' >/dev/null; then
+  listed=$(printf '%s' "$allowed" | jq -r 'join(", ")')
   echo "spawn.sh: model '$model' is not on the allowlist for $provider workers (${listed:-none}), so no worker was started. Pick one of those, or add it to the \"$provider\" list in $models_file." >&2
   exit 2
 fi
 # "default" passes no model flag, so the runtime runs the model its own configuration names.
 model_flag=$model
 [ "$model" != default ] || model_flag=""
+# An agy model id names its effort, and agy rejects --effort beside one, so the level given is not applied then.
+effort_applied=$effort effort_said="at $effort effort"
+if [ "$provider" = agy ] && [ -n "$model_flag" ]; then effort_applied="" effort_said="with the effort its id names"; fi
 if [ "$provider" = agy ]; then
   if [ "$launcher" != herdr ]; then
     echo "agy workers start only inside herdr, whose pane carries their status and directions." >&2
@@ -310,10 +315,10 @@ write_launch_record() {
     --arg spawner_scope "$role_scope" --arg spawner_claim "$role_claim" --arg role "$role" --arg claude_launch "$claude_launch" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg provider "$provider" --arg codex "$codex_home" --arg launched "$launched_at" --arg token "$launch_token" \
     --arg agy_instance "$agy_instance" --arg agy_launch_pid "$agy_launch_pid" --arg agy_launch_start "$agy_launch_start" \
-    --arg model "$model" --arg effort "$effort" --slurpfile previous "$record" '
+    --arg model "$model" --arg effort "$effort_applied" --slurpfile previous "$record" '
       ($previous[0] // {}) + {name: $name, launcher: $launcher, id: ($previous[0].id // $id), tab: $tab, socket: $socket, server: $server, dir: $dir, root: $root,
       base: $base, worktree: $worktree, spawner: $spawner, spawnerSession: $spawner_session, label: $label, startedAt: ($previous[0].startedAt // $at),
-      model: $model, effort: $effort}
+      model: $model, effort: (if $effort == "" then null else $effort end)}
       + if $pane != "" then {pane: $pane} else {} end
       + if $role != "" then {spawnerProvider: $spawner_provider, spawnerScope: (if $spawner_scope == "" then null else $spawner_scope end)}
           + (if $spawner_claim != "" then {spawnerClaimId: $spawner_claim} else {} end) else {} end
@@ -587,4 +592,4 @@ if [ "$provider" = codex ]; then
   bind_codex_worker "$record" "$id" "$launch_token"
 fi
 emit_event "$role_claim" "$role_scope" start "worker=$name"
-echo "Started worker '$name' in $where, in $dir ($mode), on model $model at $effort effort. It reports to '$me'."
+echo "Started worker '$name' in $where, in $dir ($mode), on model $model $effort_said. It reports to '$me'."

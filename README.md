@@ -730,7 +730,7 @@ startup details for the operator. Existing background sessions use `claude attac
   and external actions.
 - The worker is recorded in `~/.claude/anderton/workers/<name>.json`, with the herdr or tmux server
   it was opened in and the model and effort it started on, which `waiting.sh --workers` lists beside
-  each record (`not recorded` for a worker started before this or adopted). For Claude the record reserves its session UUID before opening the worker.
+  each record (`not recorded` for a worker started before this or adopted; an agy worker on a named model id records no effort, shown as `named by the model id`). For Claude the record reserves its session UUID before opening the worker.
   The startup hook records its process identity. A `/clear` in the same process keeps the worker's
   previous transcript available for unread reports. An older Codex-launched Claude worker can bind
   on its next Stop when its original pane and launch brief still verify its identity. Direct other

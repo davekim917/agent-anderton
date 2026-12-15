@@ -828,14 +828,25 @@ check "default passes Claude no --model, so its configured model runs" eval '[ "
   [ "$(jq -r .model "$CLAUDE_CONFIG_DIR/anderton/workers/default-model.json")" = default ]'
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" default-model
 rm -f "$FAKE_LOG.window"
-for bad in '{"claude": "opus"}' '{"claud": ["opus"]}' '{"claude": ["--dangerously-skip-permissions"]}' '["opus"]' 'not json'; do
+for bad in '{"claude": "opus"}' '{"claud": ["opus"]}' '{"claude": ["--dangerously-skip-permissions"]}' '["opus"]' 'not json' \
+  '{"claude": ["sonnet"]} {}' '{"claude": ["op\u0000us"]}'; do
   printf '%s' "$bad" > "$models"
   run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high no-model <<'BRIEF'
 Task.
 BRIEF
-  model_refused "a models.json of $bad refuses every spawn rather than fall back to the built-in list" "is not a JSON object of claude, codex and agy lists"
+  model_refused "a models.json of $bad refuses every spawn rather than fall back to the built-in list" "is not one JSON object of claude, codex and agy lists"
 done
 rm -f "$models"
+ln -s "$work/moved-models.json" "$models"
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "so does a models.json link whose target is gone" "is not one JSON object of claude, codex and agy lists"
+rm -f "$models"
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model "$(printf 'opus\nhaiku')" --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "a model holding a listed id on one of its lines is not that id" "is not on the allowlist for claude workers"
 mkdir -p "$work/elsewhere"
 set +e
 out=$(cd "$work/elsewhere" && echo "Task." | env CLAUDE_CODE_SESSION_ID=lead-1 CLAUDE_PID="$p_lead" \
@@ -3411,6 +3422,7 @@ before=$(date +%s)
 cx_spawn --provider codex cx-titled
 check "spawn.sh starts a Codex worker in tmux" [ "$status" -eq 0 ]
 check "titling its tab with the thread id" grep -qxF 'tui.terminal_title=["thread-id"]' "$FAKE_LOG.window"
+check "at the effort it was given" grep -qxF 'model_reasoning_effort="low"' "$FAKE_LOG.window"
 check "on the model its Codex configuration names, passing no -m for default" eval '! grep -qx -- -m "$FAKE_LOG.window" &&
   [ "$(jq -r '"'"'"\(.model) \(.effort)"'"'"' "$CLAUDE_CONFIG_DIR/anderton/workers/cx-titled.json")" = "default low" ]'
 check "omitting --speed leaves the Codex launch tier at the account default" no_match '^service_tier=' "$FAKE_LOG.window"
@@ -3897,6 +3909,8 @@ EOF
 agy_spawn "${herdr_env[@]}" "HOME=$agyhome" "PATH=$no_agy_path" -- --provider agy --model default --effort high agy-refused
 agy_refused "an agy worker is refused when no agy is on PATH" 1 "needs the agy CLI on PATH"
 chmod u+w "$agyhome/.gemini/config/hooks.json"
+agy_spawn "${agy_env[@]}" -- --provider agy --model gemini-unlisted --effort high agy-refused
+agy_refused "an agy model off the allowlist is refused before agy is checked or started" 2 "is not on the allowlist for agy workers (default, gemini-example, gemini-example-unknown)"
 agy_spawn "${agy_env[@]}" -- --provider agy --model default --effort high agy-refused
 agy_refused "an agy worker is refused while its guard registration is writable" 1 "agy would run unguarded"
 HOME="$agyhome" "$scripts/agy-hooks.sh" register --guard "$work/agyguard" >/dev/null
@@ -3940,7 +3954,7 @@ rm -f "$FAKE_LOG.prompt"
 # It draws the warning a moment after its prompt.
 cp "$work/agy-ready-screen" "$work/agy-unknown-model-late"
 (sleep 0.5 && cp "$work/agy-unknown-model-screen" "$work/agy-unknown-model-late") &
-agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-unknown-model-late" -- --provider agy --model default --effort high --model gemini-example-unknown --base HEAD agy-refused
+agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-unknown-model-late" -- --provider agy --effort high --model gemini-example-unknown --base HEAD agy-refused
 wait "$!" 2>/dev/null || true
 agy_refused "an agy worker whose model agy does not know is refused" 1 "agy does not know the model gemini-example-unknown"
 check "with no brief sent to the other model" eval '[ ! -e "$FAKE_LOG.prompt" ] && grep -qx w9:t40 "$FAKE_LOG.closed"'
@@ -3956,7 +3970,7 @@ agy_agent agy
 # agy shows its prompt a moment after herdr reports it ready.
 rm -f "$work/agy-ready-late"
 (sleep 1 && cp "$work/agy-ready-screen" "$work/agy-ready-late") &
-agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-ready-late" -- --provider agy --model default --effort xhigh --model gemini-example --base HEAD agy-worker
+agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-ready-late" -- --provider agy --effort xhigh --model gemini-example --base HEAD agy-worker
 wait "$!" 2>/dev/null || true
 check "spawn.sh starts an agy worker in herdr, its brief sent once agy shows its prompt" eval '[ "$status" -eq 0 ] && [ -e "$FAKE_LOG.prompt" ]'
 check "running herdr's agy kind, the agy on PATH, in that tab's pane without prompts, with the model, which names its effort, with agy's saved settings plus that worktree's trust" \
@@ -3965,6 +3979,8 @@ check "given the brief, with milestones in its replies" eval 'grep -qF "Tidy the
   grep -qF "Put each milestone in your final reply" "$FAKE_LOG.prompt"'
 check "recording it as an agy worker in that pane, bound to the session herdr reports" \
   [ "$(jq -r '"\(.provider) \(.pane) \(.agyInstance)"' "$agy_record")" = "agy w9:p5 agy-session-1" ]
+check "with its model, and no effort, since the id names the one agy runs" [ "$(jq -c '[.model, .effort]' "$agy_record")" = '["gemini-example",null]' ]
+check "which the start message says" contains "on model gemini-example with the effort its id names"
 check "with what agy loads hooks from, as it started" grep -qF "$work/wt-agy-worker/.agent/hooks.json	absent" "${agy_record%.json}.agy-config"
 # The same worker as a Codex record, so the sweep's own selection is what keeps the agy one out.
 jq -c '.name = "cx-control" | .provider = "codex"' "$agy_record" > "$CLAUDE_CONFIG_DIR/anderton/workers/cx-control.json"
