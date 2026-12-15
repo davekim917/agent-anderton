@@ -1114,15 +1114,24 @@ message_stamp() {
   python3 -c 'import time, uuid; print("%019d" % time.time_ns(), uuid.uuid4())'
 }
 
-# mailbox_put <root> <scope, empty for the repository's> <nanoseconds> <id> <message JSON>: writes the message into that
-# role's mailbox whole, never half-written, and prints the mailbox.
+# mailbox_put <root> <scope, empty for the repository's> <nanoseconds> <id> <message JSON> [once]: writes the message
+# into that role's mailbox whole, never half-written, and prints the mailbox. With "once", an id the mailbox has taken
+# before (in the last 30 days) is not taken again: the call succeeds and writes nothing.
 mailbox_put() {
   local mailbox staged=""
   mailbox=$(mailbox_dir "$1" "$2")
+  if [ "${6:-}" = once ] && [ -d "$mailbox/.taken/$4" ]; then
+    printf '%s\n' "$mailbox"
+    return 0
+  fi
   if ! mkdir -p "$mailbox" || ! staged=$(mktemp "$mailbox/.incoming.XXXXXX") || ! printf '%s\n' "$5" >"$staged" ||
     ! mv -f "$staged" "$mailbox/$3-$4.json"; then
     [ -z "$staged" ] || rm -f "$staged"
     return 1
+  fi
+  if [ "${6:-}" = once ]; then
+    mkdir -p "$mailbox/.taken/$4" 2>/dev/null || true
+    find "$mailbox/.taken" -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} + 2>/dev/null || true
   fi
   printf '%s\n' "$mailbox"
 }

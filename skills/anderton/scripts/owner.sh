@@ -10,7 +10,7 @@ set -euo pipefail
 help() {
   cat <<'EOF'
 usage: owner.sh [--root <path>] <key>...
-       owner.sh --route <claim file>   (a probe's output on stdin; what stays with that role on stdout)
+       owner.sh --route <claim file> --spool <folder>   (a probe's output on stdin; what stays with that role on stdout)
 Prints the role that owns an item with these keys: "owner<TAB><claim file>", or "claim<TAB><claim file>" for a live
 project a key names when no map lists any of the keys. Exit 3: no role owns it. Exit 4: more than one project lists or
 matches a key.
@@ -146,75 +146,45 @@ resolve() {
   esac
 }
 
-# route <claim>: sorts a probe's output on stdin for the role of that claim. A line "[key <key>...] <text>" whose owner
-# is another role goes to that role's mailbox, one message per role and kind; everything else is printed, without its
-# keys. A key two projects list is printed with why. A first line ending in " probe:" is the output's heading, left out
-# when every line after it went elsewhere. Exit 5, printing nothing, when an item's owner cannot be found (no usable
-# ownership map) or its mailbox cannot take it: the caller keeps the whole run pending and tries it again.
+# route <claim> <spool>: sorts a probe's output on stdin for the role of that claim, after the lines held in the spool
+# folder by earlier runs. A line "[key <key>...] <text>" whose owner is another role goes to that role's mailbox, one
+# message per role and kind, under an id made from what it carries, so a repeat of it is dropped there. Everything else
+# is printed, without its keys: unkeyed lines whatever happens to keyed ones. A role holding a scope forwards only
+# inside its own workgroup (the part of its scope before the first "/"); only the repository's role forwards across
+# workgroups. A key two projects list, or an owner outside that reach, stays here, said on the line and on stderr. A
+# keyed line whose owner cannot be found or reached now (no usable ownership map, a mailbox that cannot take it) is held
+# in the spool, one file per line, and tried again on the next call; stderr's last line is then "held <n>: <why>". A
+# first line on stdin ending in " probe:" is the output's heading, left out when nothing else is printed. Exit 1 only
+# when the spool cannot be written.
 route() {
-  local self=$1 r line keys text out status kept=0 failed heading="" n=0 tmp pair kind claim stamp_out ns id body troot tscope
+  local self=$1 spool=$2 r reach line n=0 heading="" kept=0 held_why="" tmp f pair kind claim body ids bid stamp_out
+  local troot tscope
   r=$(jq -er '.root | select(type == "string" and . != "")' "$self" 2>/dev/null) || {
     echo "the claim $self names no repository" >&2
     return 1
   }
+  reach=$(jq -r '.scope // ""' "$self" 2>/dev/null)
+  reach=${reach%%/*}
+  mkdir -p "$spool" || return 1
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/anderton-route.XXXXXX") || return 1
   : >"$tmp/kept"
   : >"$tmp/forward"
+  for f in "$spool"/*; do
+    if [ -f "$f" ]; then route_line "$(cat "$f")" || { rm -rf "$tmp"; return 1; }; fi
+  done
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    case $line in
-      '[key '*'] '*) ;;
-      *)
-        if [ "$n" = 1 ]; then
-          case $line in *' probe:') heading=$line; continue ;; esac
-        fi
-        printf '%s\n' "$line" >>"$tmp/kept"
-        kept=$((kept + 1))
-        continue
-        ;;
-    esac
-    keys=${line#\[key }
-    keys=${keys%%\] *}
-    text=${line#*\] }
-    status=0
-    # shellcheck disable=SC2086 # the keys are one word each, never a pattern
-    out=$(set -f; resolve "$r" $keys 2>"$tmp/why") || status=$?
-    case $status in
-      0) ;;
-      3)
-        printf '%s\n' "$text" >>"$tmp/kept"
-        kept=$((kept + 1))
-        continue
-        ;;
-      4)
-        printf '%s (not routed: %s)\n' "$line" "$(grep . "$tmp/why" | tail -n 1)" >>"$tmp/kept"
-        kept=$((kept + 1))
-        continue
-        ;;
-      *)
-        echo "the owner of [key $keys] cannot be found: $(grep . "$tmp/why" | tail -n 1)" >&2
-        rm -rf "$tmp"
-        return 5
-        ;;
-    esac
-    kind=${out%%$'\t'*} claim=${out#*$'\t'}
-    if [ "$claim" = "$self" ] && [ "$kind" = owner ]; then
-      printf '%s\n' "$text" >>"$tmp/kept"
-      kept=$((kept + 1))
-    elif [ "$claim" = "$self" ]; then
-      printf '%s (it names your project, and no map of it lists these keys: claim it if it is yours)\n' "$line" >>"$tmp/kept"
-      kept=$((kept + 1))
-    elif [ "$kind" = owner ]; then
-      printf '%s\t%s\t%s\n' "$kind" "$claim" "$text" >>"$tmp/forward"
-    else
-      printf '%s\t%s\t%s\n' "$kind" "$claim" "$line" >>"$tmp/forward"
+    if [ "$n" = 1 ]; then
+      case $line in '[key '*) ;; *' probe:') heading=$line; continue ;; esac
     fi
+    route_line "$line" || { rm -rf "$tmp"; return 1; }
   done
-  failed=""
   while IFS= read -r pair; do
     [ -n "$pair" ] || continue
     kind=${pair%%$'\t'*} claim=${pair#*$'\t'}
-    body=$(K="$kind" C="$claim" awk -F '\t' '$1 == ENVIRON["K"] && $2 == ENVIRON["C"] { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$tmp/forward")
+    body=$(K="$kind" C="$claim" awk -F '\t' '$1 == ENVIRON["K"] && $2 == ENVIRON["C"] { sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, ""); print }' "$tmp/forward")
+    ids=$(K="$kind" C="$claim" awk -F '\t' '$1 == ENVIRON["K"] && $2 == ENVIRON["C"] { print $3 }' "$tmp/forward")
+    bid=$(printf '%s\n%s\n%s' "$kind" "$claim" "$body" | git hash-object --stdin)
     # What the item is and what to do with it travel in the text, which every version of the watch shows.
     if [ "$kind" = claim ]; then
       body="Items $(claim_name "$self")'s probe found that name your project, and no map of it lists their keys. If they are your project's, claim them: add their keys to your project's map. Nothing has been answered or approved.
@@ -228,36 +198,95 @@ $body"
     # The address is read once, and must still be a claim of this version's mailbox: one released meanwhile, or held
     # by an earlier version whose watch reads no mailbox, would never deliver it.
     if ! troot=$(jq -er 'select(.inbox == "mailbox-1") | .root | select(type == "string" and . != "")' "$claim" 2>/dev/null) ||
-      ! tscope=$(jq -er '.scope // ""' "$claim" 2>/dev/null) || ! stamp_out=$(message_stamp); then
-      failed="the claim of $claim cannot take its items now (released, or on a version whose watch reads no mailbox)"
+      ! tscope=$(jq -er '.scope // ""' "$claim" 2>/dev/null) || ! stamp_out=$(message_stamp) ||
+      ! jq -nc --arg id "$bid" --arg from "$(claim_name "$self")" --arg scope "$(jq -r '.scope // empty' "$self")" \
+        --arg root "$r" --arg body "$body" --arg kind "$kind" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+        {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body,
+         sentAt: $at, probe: $kind}' >"$tmp/message" ||
+      ! mailbox_put "$troot" "$tscope" "${stamp_out%% *}" "$bid" "$(cat "$tmp/message")" once >/dev/null; then
+      held_why="$(claim_name "$claim") cannot take its items now (released, on a version whose watch reads no mailbox, or its mailbox cannot be written)"
       continue
     fi
-    ns=${stamp_out%% *} id=${stamp_out#* }
-    if ! jq -nc --arg id "$id" --arg from "$(claim_name "$self")" --arg scope "$(jq -r '.scope // empty' "$self")" \
-      --arg root "$r" --arg body "$body" --arg kind "$kind" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-      {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body,
-       sentAt: $at, probe: $kind}' >"$tmp/message" ||
-      ! mailbox_put "$troot" "$tscope" "$ns" "$id" "$(cat "$tmp/message")" >/dev/null; then
-      failed="the mailbox of $(claim_name "$claim") could not be written"
-    fi
+    for f in $ids; do rm -f "$spool/$f"; done
   done <<EOF
 $(cut -f 1,2 "$tmp/forward" | awk '!seen[$0]++')
 EOF
-  if [ -n "$failed" ]; then
-    echo "$failed" >&2
-    rm -rf "$tmp"
-    return 5
-  fi
-  if [ -n "$heading" ] && { [ "$kept" -gt 0 ] || [ ! -s "$tmp/forward" ]; }; then printf '%s\n' "$heading"; fi
+  if [ -n "$heading" ] && [ "$kept" -gt 0 ]; then printf '%s\n' "$heading"; fi
   cat "$tmp/kept"
   rm -rf "$tmp"
+  n=0
+  for f in "$spool"/*; do
+    if [ -f "$f" ]; then n=$((n + 1)); fi
+  done
+  if [ "$n" -gt 0 ]; then echo "held $n: ${held_why:-their owner could not be found}" >&2; fi
 }
 
-root="" self=""
+# route_line <line>, for route: keeps, holds or queues one line.
+route_line() {
+  local line=$1 keys text out status id why kind claim dest
+  case $line in
+    '[key '*'] '*) ;;
+    *)
+      printf '%s\n' "$line" >>"$tmp/kept"
+      kept=$((kept + 1))
+      return 0
+      ;;
+  esac
+  keys=${line#\[key }
+  keys=${keys%%\] *}
+  text=${line#*\] }
+  id=$(printf '%s' "$line" | git hash-object --stdin)
+  # A line held from an earlier run and printed again by this one is one item.
+  if grep -qx "$id" "$tmp/ids" 2>/dev/null; then return 0; fi
+  echo "$id" >>"$tmp/ids"
+  status=0
+  # shellcheck disable=SC2086 # the keys are one word each, never a pattern
+  out=$(set -f; resolve "$r" $keys 2>"$tmp/why") || status=$?
+  why=$(grep . "$tmp/why" | tail -n 1) || why=""
+  case $status in
+    0) ;;
+    3 | 4)
+      if [ "$status" = 3 ]; then printf '%s\n' "$text" >>"$tmp/kept"; else printf '%s (not routed: %s)\n' "$line" "$why" >>"$tmp/kept"; fi
+      kept=$((kept + 1))
+      rm -f "$spool/$id"
+      return 0
+      ;;
+    *)
+      held_why="the owner of [key $keys] cannot be found: $why"
+      hold_line
+      return
+      ;;
+  esac
+  kind=${out%%$'\t'*} claim=${out#*$'\t'}
+  dest=$(jq -r '.scope // ""' "$claim" 2>/dev/null)
+  if [ "$claim" = "$self" ] && [ "$kind" = owner ]; then
+    printf '%s\n' "$text" >>"$tmp/kept"
+  elif [ "$claim" = "$self" ]; then
+    printf '%s (it names your project, and no map of it lists these keys: claim it if it is yours)\n' "$line" >>"$tmp/kept"
+  elif [ -n "$reach" ] && [ "$dest" != "$reach" ] && case $dest in "$reach"/*) false ;; *) true ;; esac; then
+    printf '%s (not forwarded: its owner, %s, is outside this role'"'"'s workgroup)\n' "$line" "${dest:-the repository}" >>"$tmp/kept"
+    echo "not forwarded: [key $keys] belongs to ${dest:-the repository}, outside workgroup $reach" >&2
+  else
+    printf '%s\t%s\t%s\t%s\n' "$kind" "$claim" "$id" "$(if [ "$kind" = owner ]; then printf '%s' "$text"; else printf '%s' "$line"; fi)" >>"$tmp/forward"
+    hold_line || return 1
+    return 0
+  fi
+  kept=$((kept + 1))
+  rm -f "$spool/$id"
+}
+
+# hold_line, for route_line: the line in the spool until it is forwarded; writing it whole or not at all.
+hold_line() {
+  [ -f "$spool/$id" ] && return 0
+  printf '%s\n' "$line" >"$spool/.$id" && mv -f "$spool/.$id" "$spool/$id"
+}
+
+root="" self="" spool=""
 while [ "$#" -gt 0 ]; do
   case $1 in
     --root) [ -n "${2:-}" ] || usage; root=$(project_root "$2"); shift 2 ;;
     --route) [ -n "${2:-}" ] || usage; self=$2; shift 2 ;;
+    --spool) [ -n "${2:-}" ] || usage; spool=$2; shift 2 ;;
     --) shift; break ;;
     -*) usage ;;
     *) break ;;
@@ -265,8 +294,8 @@ while [ "$#" -gt 0 ]; do
 done
 require_tools owner.sh
 if [ -n "$self" ]; then
-  [ "$#" -eq 0 ] || usage
-  route "$self"
+  [ "$#" -eq 0 ] && [ -n "$spool" ] || usage
+  route "$self" "$spool"
   exit
 fi
 [ "$#" -gt 0 ] || usage
