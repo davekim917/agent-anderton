@@ -491,7 +491,7 @@ fi
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
 probe_fail_at=${ANDERTON_PROBE_FAILURES:-3}
-probe_news="" probe_alert="" probe_why="" probe_run="" probe_commit=""
+probe_news="" probe_alert="" probe_why="" probe_run="" probe_commit="" probe_told=""
 stage_moves() { # true when this run's stage would change a bookmark
   local f
   for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
@@ -501,7 +501,7 @@ stage_moves() { # true when this run's stage would change a bookmark
 }
 run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
   local p d status=0 waited=0 fails=""
-  probe_news="" probe_alert="" probe_why="" probe_commit=""
+  probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told=""
   mkdir -p "$probe_dir/bookmarks" 2>/dev/null || return 0
   # A run whose watch was killed outright: end what it started before clearing it away.
   for d in "$probe_dir"/run.*; do
@@ -570,6 +570,8 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
     ! stage_moves; then
     probe_news=""
   fi
+  # What it printed, before routing sends some of it to other roles: those are told by their mailboxes.
+  if [ -n "$probe_news" ]; then probe_told=$(printf '%s' "$probe_news" | cksum); fi
   if [ "$status" = 0 ]; then
     rm -f "$probe_dir/failures"
     return 0
@@ -587,7 +589,7 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
 commit_probe() {
   local f
   [ -n "$probe_run" ] || return 0
-  if [ -n "$probe_news" ]; then printf '%s' "$probe_news" | cksum > "$probe_dir/told"; fi
+  if [ -n "$probe_told" ]; then printf '%s\n' "$probe_told" > "$probe_dir/told"; fi
   if [ -n "$probe_alert" ]; then printf '%s\n' "$probe_why" > "$probe_dir/alerted"; fi
   if [ -n "$probe_commit" ]; then
     for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
@@ -622,13 +624,22 @@ probe_last() {
 }
 
 message() {
-  local from where
+  local from where why
   if [ -n "$peer" ]; then
     from=$(jq -r '.from // empty' "$peer_file")
     where=$(jq -r 'if .fromRoot == null then "" else " (\(.fromScope // "repository") in \(.fromRoot))" end' "$peer_file")
-    printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$peer" "$from" "$where" \
-      "$(jq -r '.text // empty' "$peer_file")"
-    if [ -n "$where" ]; then
+    case $(jq -r '.probe // empty' "$peer_file") in
+      owner) why="its probe found items that are yours: their keys put them in your scope. Nothing has been answered or approved." ;;
+      claim) why="its probe found items that name your project, and no map of it lists their keys. If they are your project's, claim them: add their keys to your project's map. Nothing has been answered or approved." ;;
+      *) why="" ;;
+    esac
+    if [ -n "$why" ]; then
+      printf 'Peer message %s from Anderton %s%s: %s\n\n%s\n' "$peer" "$from" "$where" "$why" "$(jq -r '.text // empty' "$peer_file")"
+    else
+      printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$peer" "$from" "$where" \
+        "$(jq -r '.text // empty' "$peer_file")"
+    fi
+    if [ -n "$where" ] && [ -z "$why" ]; then
       printf "\nTo reply: %q%s --root %q '<message>'\n" "$scripts/role-message.sh" \
         "$(jq -r '.fromScope // empty | " --project \(@sh)"' "$peer_file")" "$(jq -r '.fromRoot' "$peer_file")"
     fi
@@ -754,6 +765,7 @@ stage_delivery() {
   if [ -n "$probe_run" ]; then
     printf '%s' "$probe_dir" > "$staged/probe-dir"
     printf '%s' "$probe_news" > "$staged/news"
+    printf '%s' "$probe_told" > "$staged/told"
     printf '%s' "$probe_alert" > "$staged/alert"
     printf '%s' "$probe_why" > "$staged/why"
     printf '%s' "$probe_commit" > "$staged/commit"
@@ -775,6 +787,7 @@ deliver_pending() {
     probe_run="$pending/probe"
     probe_dir=$(cat "$pending/probe-dir")
     probe_news=$(cat "$pending/news")
+    probe_told=$(cat "$pending/told" 2>/dev/null)
     probe_alert=$(cat "$pending/alert")
     probe_why=$(cat "$pending/why")
     probe_commit=$(cat "$pending/commit")
@@ -854,7 +867,7 @@ while still_holds_role; do
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
-  probe_news="" probe_alert="" probe_run=""
+  probe_news="" probe_alert="" probe_run="" probe_told=""
   # A reporting probe ends this watch. Give the least recently run probe the first chance to wake it. A session already
   # blocked is told now: a probe can run for minutes, and the next watch runs the probes this one skipped.
   order="$(probe_last "$holders/$key.codex-probe") codex
@@ -892,7 +905,12 @@ EOF
       if [ "$source" = custom ] && [ "$(jq -r '.probe.command // empty' "$record" 2>/dev/null)" != "$probe" ]; then
         rm -rf "$probe_run"
         rm -f "$probe_dir/failures" "$probe_dir/told"
-        probe_news="" probe_alert=""
+        probe_news="" probe_alert="" probe_told=""
+      fi
+      # Lines keyed to an item another role owns go to that role's mailbox; this holder hears the rest. A routing that
+      # fails leaves the output whole, keys and all, so nothing is lost.
+      if [ -n "$probe_news" ] && routed=$(printf '%s\n' "$probe_news" | "$scripts/owner.sh" --route "$record" 2>/dev/null); then
+        probe_news=$routed
       fi
       # Nothing to tell, so nothing a bookmark could pass unheard.
       if [ -n "$probe_news" ] || [ -n "$probe_alert" ]; then break; fi

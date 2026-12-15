@@ -335,6 +335,106 @@ check "an Anderton running from another repository reaches its own repository's 
   [ "$status" -eq 0 ] && grep -qsF "Example for the sender own repository." "$(lib mailbox_dir "$repo" dup)"/[0-9]*.json &&
   ! grep -qsF "Example for the sender own repository." "$(lib mailbox_dir "$other_repo" dup)"/[0-9]*.json'
 
+# Ownership routing: a probe line keyed to an item goes to the narrowest live role that owns it, by the repository's
+# maps: the project that lists it, then the scope above it, then the repository's role. Nothing is dropped.
+routed="$work/routed"
+mkdir -p "$routed" "$work/projects/rocket" "$work/projects/comet"
+git -C "$routed" init -q
+rsession() { # rsession <pid> <session id> <name>: a live Claude Code session in the routed repository
+  printf '{"pid":%s,"startedAt":%s,"sessionId":"%s","cwd":"%s","name":"%s","kind":"interactive"}\n' \
+    "$1" "$now_ms" "$2" "$routed" "$3" > "$CLAUDE_CONFIG_DIR/sessions/$1.json"
+}
+rclaim() { # rclaim <pid> <session id> [claim.sh args...]
+  local p=$1 id=$2
+  shift 2
+  (cd "$routed" && env CLAUDE_CODE_SESSION_ID="$id" CLAUDE_PID="$p" "$scripts/claim.sh" "$@" >/dev/null 2>&1)
+}
+spawn; r_repo=$pid; rsession "$r_repo" r-repo-1 r-repo; rclaim "$r_repo" r-repo-1
+spawn; r_group=$pid; rsession "$r_group" r-group-1 r-group; rclaim "$r_group" r-group-1 --project workgroup:example
+spawn; r_rocket=$pid; rsession "$r_rocket" r-rocket-1 r-rocket; rclaim "$r_rocket" r-rocket-1 --project workgroup:example/rocket
+spawn; r_other=$pid; rsession "$r_other" r-other-1 r-other; rclaim "$r_other" r-other-1 --project workgroup:example/other
+group_claim=$(lib holder_path "$routed" workgroup:example)
+other_claim=$(lib holder_path "$routed" workgroup:example/other)
+rocket_mailbox=$(lib mailbox_dir "$routed" workgroup:example/rocket)
+group_mailbox=$(lib mailbox_dir "$routed" workgroup:example)
+repo_mailbox=$(lib mailbox_dir "$routed" "")
+printf -- '- slack:C0EXAMPLE1:1700000000.000100  the rocket launch thread\n' > "$work/projects/rocket/PROJECT.md"
+printf 'Nothing listed yet.\n' > "$work/projects/comet/PROJECT.md"
+jq -n --arg root "$routed" --arg files "$work/projects/*/PROJECT.md" '{($root): [{scope: "workgroup:example/{dir}", files: $files}]}' \
+  > "$CLAUDE_CONFIG_DIR/anderton/owners.json"
+# A card copy names its source thread by a link to one reply in it, HTML-escaped the way Slack returns message text.
+card='[key https://example.slack.com/archives/C0EXAMPLE1/p1700000000000200?thread_ts=1700000000.000100&amp;cid=C0EXAMPLE1] [slack] Example card copy'
+route_as() { # route_as <claim> <lines...>: routes those lines as that role's probe output; sets $out and $status
+  local c=$1
+  shift
+  set +e
+  out=$(printf '%s\n' "example probe:" "$@" | "$scripts/owner.sh" --route "$c" 2>&1)
+  status=$?
+  set -e
+}
+in_mailbox() { grep -qsF -- "$2" "$1"/[0-9]*.json; }
+
+route_as "$group_claim" "$card" '[slack] Example item with no key'
+check "a workgroup probe line keyed to a thread a live project's map lists goes to that project's mailbox, not the workgroup's" eval '
+  [ "$status" -eq 0 ] && ! contains "Example card copy" && contains "Example item with no key" && contains "example probe:" &&
+  in_mailbox "$rocket_mailbox" "Example card copy" && jq -se "map(select(.text | contains(\"Example card copy\")))[0].probe == \"owner\"" "$rocket_mailbox"/[0-9]*.json >/dev/null'
+
+# The watch routes its probe's lines: one another role owns goes to that role's mailbox, never wakes this holder, and
+# its bookmark still moves, since the item has been handed on.
+cat > "$work/keyed-probe.sh" <<FAKE
+#!/usr/bin/env bash
+echo 1 > "\$ANDERTON_PROBE_STAGE/n"
+echo "example probe:"
+echo '$card'
+FAKE
+chmod +x "$work/keyed-probe.sh"
+rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe.sh" --probe-every 10
+printf '{"session_id":"r-group-1","cwd":"%s","hook_event_name":"Stop"}' "$routed" | "$scripts/watch.sh" > "$work/keyed.out" 2>&1 &
+keyed_watch=$!
+sleepers="$sleepers $keyed_watch"
+for _ in $(seq 1 150); do
+  [ ! -s "${group_claim%.json}.probe/bookmarks/n" ] || break
+  sleep 0.1
+done
+sleep 1
+keyed_alive=""
+if kill -0 "$keyed_watch" 2>/dev/null; then keyed_alive=1; fi
+# Its tick's sleep would outlive it, so it ends after the watch.
+keyed_children=$(pgrep -P "$keyed_watch" || true)
+end "$keyed_watch"
+# shellcheck disable=SC2086 # one pid per word
+[ -z "$keyed_children" ] || kill $keyed_children 2>/dev/null || true
+out=$(cat "$work/keyed.out")
+check "the watch puts a probe line another role owns in that role's mailbox, wakes no one with it, and moves the bookmark" eval '
+  [ -n "$keyed_alive" ] && [ -z "$out" ] && [ "$(grep -lF "Example card copy" "$rocket_mailbox"/[0-9]*.json | wc -l | tr -d " ")" = 2 ] &&
+  [ "$(cat "${group_claim%.json}.probe/bookmarks/n")" = 1 ]'
+rclaim "$r_group" r-group-1 --project workgroup:example --no-probe
+route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000999 rocket] [slack] Example new rocket thread'
+check "a line that names a live project no map lists it under asks that project to claim it, and is not the prober's news" eval '
+  [ "$status" -eq 0 ] && ! contains "Example new rocket thread" &&
+  jq -se "map(select(.text | contains(\"Example new rocket thread\")))[0].probe == \"claim\"" "$rocket_mailbox"/[0-9]*.json >/dev/null'
+route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000999] [slack] Example unlisted thread'
+check "a keyed line no map lists and no key of which names a project stays with the prober, without its keys" eval '
+  contains "[slack] Example unlisted thread" && ! contains "[key "'
+cp "$work/projects/rocket/PROJECT.md" "$work/projects/comet/PROJECT.md"
+route_as "$group_claim" "$card"
+check "a key two projects list stays with the prober and says why" eval 'contains "Example card copy" && contains "more than one project"'
+printf 'Nothing listed yet.\n' > "$work/projects/comet/PROJECT.md"
+
+end "$r_rocket"
+route_as "$(lib holder_path "$routed" "")" "$card" '[key rocket] [slack] Example rocket mention'
+check "with the project's holder gone, its items go to the workgroup's role, as news, never a claim request" eval '
+  [ "$status" -eq 0 ] && ! contains "Example card copy" && in_mailbox "$group_mailbox" "Example card copy" &&
+  in_mailbox "$group_mailbox" "Example rocket mention" && ! in_mailbox "$rocket_mailbox" "Example rocket mention"'
+(cd "$routed" && "$scripts/release.sh" --root "$routed" --project workgroup:example/rocket 'Example.' >/dev/null 2>&1)
+route_as "$group_claim" "$card"
+check "with the project's role released, the workgroup's probe keeps its item" eval '
+  [ "$status" -eq 0 ] && contains "[slack] Example card copy" && [ ! -e "$(lib holder_path "$routed" workgroup:example/rocket)" ]'
+end "$r_group"
+route_as "$other_claim" "$card"
+check "with no live project or workgroup holder, the item goes to the repository's role" eval '
+  [ "$status" -eq 0 ] && ! contains "Example card copy" && in_mailbox "$repo_mailbox" "Example card copy"'
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures roles check(s) failed"
   exit 1
