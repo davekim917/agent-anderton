@@ -2,7 +2,9 @@
 # Start a full worker in its own worktree of the caller's repository, in a herdr tab or tmux window.
 # $ANDERTON_START_WAIT (seconds, default 30) bounds the wait for a tmux worker to register; $ANDERTON_AGY_READY_WAIT
 # (half-seconds, default 60) the wait for an agy worker's prompt before its brief is sent.
-# Claude workers run on Opus unless --model supplies another model. Codex and agy workers use their configured model.
+# --model must be on the allowlist for the worker's runtime: $CLAUDE_CONFIG_DIR/anderton/models.json (default
+# ~/.claude/anderton/models.json), or, for a runtime the file does not name, the built-in list (worker_models). The id
+# "default" runs the runtime's own configured model and passes it no model flag.
 # agy workers start only inside herdr, run the agy on PATH, and only while agy-hooks.sh check passes.
 # Worktrees go under $ANDERTON_WORKTREES, default the folder that holds the repository, as wt-<name>.
 # Portable to macOS's bash 3.2 and BSD userland.
@@ -11,7 +13,7 @@ set -euo pipefail
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools spawn.sh
-usage="usage: spawn.sh --effort low|medium|high|xhigh|max [--provider claude|codex|agy] [--model M] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name: a-z 0-9 -> [brief-file]"
+usage="usage: spawn.sh --model M --effort low|medium|high|xhigh|max [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name: a-z 0-9 -> [brief-file]"
 model="" effort="" mode="" speed="" base="" provider="" codex_home="" launched_at="" launch_token="" claude_launch=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -52,6 +54,7 @@ case $effort in
   low | medium | high | xhigh | max) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+[ -n "$model" ] || { echo "$usage" >&2; exit 2; }
 root=$(invoking_root)
 caller_provider=$(invoking_provider)
 role=$(caller_claim "$root")
@@ -107,6 +110,32 @@ if [ "$provider" != codex ] && [ -n "$speed" ]; then
   echo "Only Codex workers support --speed. Omit --speed for $provider workers." >&2
   exit 2
 fi
+models_file="$holders/models.json"
+worker_models() { # worker_models <runtime>: the model ids a worker on that runtime may start on, one per line
+  local defaults='["default"]'
+  # Family aliases, never versioned ids, so the defaults follow each CLI's own current model.
+  [ "$1" != claude ] || defaults='["opus","sonnet"]'
+  if [ ! -e "$models_file" ]; then
+    printf '%s' "$defaults" | jq -r '.[]'
+    return
+  fi
+  jq -r --arg r "$1" --argjson d "$defaults" '
+    if type == "object" and (keys - ["claude", "codex", "agy"] | length) == 0
+      and all(.[]; type == "array" and all(.[]; type == "string" and test("^[^-\\s][^\\s]*$")))
+    then (if has($r) then .[$r] else $d end)[] else error("bad shape") end' "$models_file" 2>/dev/null
+}
+if ! allowed=$(worker_models "$provider"); then
+  echo "spawn.sh: $models_file is not a JSON object of claude, codex and agy lists of model ids, so no worker was started. Fix or remove it." >&2
+  exit 2
+fi
+if ! printf '%s\n' "$allowed" | grep -qxF -- "$model"; then
+  listed=$(printf '%s' "$allowed" | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+  echo "spawn.sh: model '$model' is not on the allowlist for $provider workers (${listed:-none}), so no worker was started. Pick one of those, or add it to the \"$provider\" list in $models_file." >&2
+  exit 2
+fi
+# "default" passes no model flag, so the runtime runs the model its own configuration names.
+model_flag=$model
+[ "$model" != default ] || model_flag=""
 if [ "$provider" = agy ]; then
   if [ "$launcher" != herdr ]; then
     echo "agy workers start only inside herdr, whose pane carries their status and directions." >&2
@@ -281,9 +310,10 @@ write_launch_record() {
     --arg spawner_scope "$role_scope" --arg spawner_claim "$role_claim" --arg role "$role" --arg claude_launch "$claude_launch" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg provider "$provider" --arg codex "$codex_home" --arg launched "$launched_at" --arg token "$launch_token" \
     --arg agy_instance "$agy_instance" --arg agy_launch_pid "$agy_launch_pid" --arg agy_launch_start "$agy_launch_start" \
-    --slurpfile previous "$record" '
+    --arg model "$model" --arg effort "$effort" --slurpfile previous "$record" '
       ($previous[0] // {}) + {name: $name, launcher: $launcher, id: ($previous[0].id // $id), tab: $tab, socket: $socket, server: $server, dir: $dir, root: $root,
-      base: $base, worktree: $worktree, spawner: $spawner, spawnerSession: $spawner_session, label: $label, startedAt: ($previous[0].startedAt // $at)}
+      base: $base, worktree: $worktree, spawner: $spawner, spawnerSession: $spawner_session, label: $label, startedAt: ($previous[0].startedAt // $at),
+      model: $model, effort: $effort}
       + if $pane != "" then {pane: $pane} else {} end
       + if $role != "" then {spawnerProvider: $spawner_provider, spawnerScope: (if $spawner_scope == "" then null else $spawner_scope end)}
           + (if $spawner_claim != "" then {spawnerClaimId: $spawner_claim} else {} end) else {} end
@@ -353,7 +383,7 @@ $brief"
   case $speed in
     fast | ultrafast) set -- "$@" -c "service_tier=\"$speed\"" ;;
   esac
-  if [ -n "$model" ]; then set -- "$@" -m "$model"; fi
+  if [ -n "$model_flag" ]; then set -- "$@" -m "$model_flag"; fi
 elif [ "$provider" = agy ]; then
   provider_name=agy
   # agy's prompting mode would stop on routine commands, as a Claude worker in auto mode does not: the guard, which sees
@@ -365,7 +395,7 @@ elif [ "$provider" = agy ]; then
     set -- --dangerously-skip-permissions
   fi
   # An agy model id names its effort (gemini-4-neon-low), and agy rejects --effort beside one.
-  if [ -n "$model" ]; then set -- "$@" --model "$model"; else set -- "$@" --effort "$effort"; fi
+  if [ -n "$model_flag" ]; then set -- "$@" --model "$model_flag"; else set -- "$@" --effort "$effort"; fi
   # The worktree spawn.sh just made is trusted for this session alone (agy_session_settings).
   agy_settings=$(agy_session_settings "$dir") || failed "$agy_settings"
   set -- "$@" --settings "$agy_settings"
@@ -374,7 +404,9 @@ agy would run unguarded, so no agy worker was started."
 else
   set -- -n "$name"
   if [ -n "$mode" ]; then set -- "$@" --permission-mode "$mode"; else mode="Claude's configured default permission mode"; fi
-  set -- "$@" --effort "$effort" --model "${model:-opus}" --session-id "$claude_launch"
+  set -- "$@" --effort "$effort"
+  if [ -n "$model_flag" ]; then set -- "$@" --model "$model_flag"; fi
+  set -- "$@" --session-id "$claude_launch"
   if [ "$caller_provider" != claude ]; then
     # Settings given on the command line outrank user and project settings, so no profile or settings file can start
     # this worker with permissions bypassed.
@@ -437,7 +469,7 @@ if [ "$launcher" = herdr ]; then
     done
     # agy runs another model when it does not know the one named, and says so only in a warning it may draw after its
     # prompt, wrapped to the pane's width.
-    if [ "$started" -eq 0 ] && [ -n "$model" ]; then
+    if [ "$started" -eq 0 ] && [ -n "$model_flag" ]; then
       sleep 1
       case $(herdr agent read "$pane" --source recent --lines 60 2>/dev/null | tr -s '[:space:]' ' ' || true) in
         *"is not recognized as a known model"*)
@@ -555,4 +587,4 @@ if [ "$provider" = codex ]; then
   bind_codex_worker "$record" "$id" "$launch_token"
 fi
 emit_event "$role_claim" "$role_scope" start "worker=$name"
-echo "Started worker '$name' in $where, in $dir ($mode). It reports to '$me'."
+echo "Started worker '$name' in $where, in $dir ($mode), on model $model at $effort effort. It reports to '$me'."

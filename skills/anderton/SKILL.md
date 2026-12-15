@@ -273,8 +273,8 @@ state in one sentence. A one-shot sub-agent of this session (`/orchestrate`, if 
 fits a small, self-contained lookup or check that returns its result.
 Work that owns a PR, builds, fixes or iterates goes to a spawn.sh worker, never a sub-agent of this session: in an Anderton this rule overrides any plugin's advice to keep a retained sub-agent as a task's owner, since here that owner is a worker. Under Claude Code a hook refuses a named sub-agent in the background, and your watch tells you about any sub-agent still in one turn after 10 minutes: let it finish its current change, then send the rest to a worker.
 
-**Start a session** with `scripts/spawn.sh --effort <level> <name> <brief-file>`
-(`--model`, `--base <ref>`). It makes a worktree beside the repository (under
+**Start a session** with `scripts/spawn.sh --model <model> --effort <level> <name> <brief-file>`
+(`--base <ref>`). It makes a worktree beside the repository (under
 `$ANDERTON_WORKTREES` when set), starts a full session there, and appends to the
 brief that the worker reports to you by name. Each worker opens in a new tab or
 window beside the herdr or tmux pane you run in, which spawn.sh finds even when
@@ -296,8 +296,8 @@ disabled. A bypassed session you adopt or inherit keeps its mode. Claude workers
 report milestones in their final reply. A Codex worker runs
 with workspace writes, and Codex's automatic reviewer answers its approval
 requests, as auto mode does for a Claude worker. A command the host's managed
-Codex requirements mark `prompt-user` still waits for the user in the worker's tab. It uses the configured Codex model
-unless the user names one, with the effort you pass. The local Codex daemon
+Codex requirements mark `prompt-user` still waits for the user in the worker's tab. It runs the model and effort you pass;
+`default` is the configured Codex model. The local Codex daemon
 and Python 3 must be available. If startup stops before the worker gets a
 thread ID, inspect its tab. An agy worker, the default under an agy Anderton and
 from any other only when the user asks for one, starts inside herdr, with no
@@ -353,19 +353,30 @@ recorded at launch or adoption after it changes its Claude display name.
 `scripts/retire.sh <name>` releases it and leaves it running. For an adopted
 Codex session, wait until its Anderton directions have finished.
 
-**Choose the effort yourself for every worker.** `spawn.sh` refuses to start without
-it, and you are the one holding the user's actual words. A level the user named
-wins. Otherwise judge the request and the work, whatever words they used:
-- `low`: well-understood or mechanical work, or they asked for a quick pass.
-- `medium` or `high`: everything in between, in proportion.
-- `xhigh`: ambiguous investigation or design, work with many interacting parts, or
-  any request for unusual care ("use lots of tokens", "iterate until you're proud",
-  "don't miss anything").
+**Choose the model and effort yourself for every worker.** `spawn.sh` refuses to start
+without both, and you are the one holding the user's actual words. A model or level the
+user named wins. Otherwise judge the work, whatever words they used:
+- **Mechanical or lookup** (a rename, a version or config change, a fix you can state in
+  one sentence, gathering facts): the lighter model when the list has one, at `low`.
+- **Building** (a feature or fix with a clear definition of done): the strongest model on
+  the list, at `medium` or `high` in proportion to its size and risk.
+- **Design or architecture** (an ambiguous investigation, a data model or module boundary,
+  a migration, many interacting parts, or any request for unusual care such as "don't
+  miss anything"): the strongest model, at `xhigh`.
+- **Review** of a plan or another worker's PR: the strongest model, at `high`, or `xhigh`
+  for a risky change.
 - `max`: only when the user asks for it.
 
-Say your pick in one line so the user can overrule it. Claude workers default to
-Opus and Codex workers use the configured Codex model. Pass `--model` when the user
-names a model.
+The worker runs on your own runtime unless the user names another (`--provider`), and the
+model must be on that runtime's list. The built-in lists: Claude `opus` (strongest) and
+`sonnet` (lighter); Codex and agy `default`, the model their own configuration names, so
+out of the box a Codex or agy worker varies only by effort. The user changes the lists in
+`anderton/models.json` under the Claude config directory (`~/.claude/anderton/models.json`
+unless `CLAUDE_CONFIG_DIR` is set), for example `{"claude": ["opus", "sonnet", "haiku"]}`.
+A runtime the file names uses its list in place of the built-in one, so to extend a list,
+repeat the built-in ids beside the new ones; a runtime it leaves out keeps the built-in
+list. An agy model id names its own effort, so with one `spawn.sh` passes agy no
+`--effort`. Say your pick of model and effort in one line so the user can overrule it.
 
 After starting a worker:
 - It messages you only with a `RESULT:`, `QUESTION:`, `BLOCKED:` or `ANSWER:`, one per

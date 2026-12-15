@@ -640,7 +640,7 @@ run() { # run <script> [args...]: as the lead session; sets $out and $status
   set -e
 }
 tmux_env=("TMUX=/tmp/fake-tmux,1,0" FAKE_TMUX_LIVE=1)
-run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@1 "$scripts/spawn.sh" --effort high fix-login <<'BRIEF'
+run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@1 "$scripts/spawn.sh" --model opus --effort high fix-login <<'BRIEF'
 Fix the login redirect. Done when the redirect test passes.
 BRIEF
 check "spawn.sh starts the worker" [ "$status" -eq 0 ]
@@ -655,7 +655,8 @@ check "and no acknowledgements or waiting notes" grep -qF 'Never send acknowledg
 check "telling it to give each sub-agent an explicit effort" grep -qF 'Give every sub-agent you start an explicit effort' "$FAKE_LOG.window"
 check "recording its tmux window and pane" [ "$(jq -r '"\(.launcher) \(.tab) \(.pane)"' "$CLAUDE_CONFIG_DIR/anderton/workers/fix-login.json")" = "tmux @1 %70" ]
 check "at the effort it was given" [ "$(grep -A1 -x -- --effort "$FAKE_LOG.window" | tail -n 1)" = high ]
-check "on Opus when no model is named" [ "$(grep -A1 -x -- --model "$FAKE_LOG.window" | tail -n 1)" = opus ]
+check "on the model it was given" [ "$(grep -A1 -x -- --model "$FAKE_LOG.window" | tail -n 1)" = opus ]
+check "recording that model and effort" [ "$(jq -r '"\(.model) \(.effort)"' "$CLAUDE_CONFIG_DIR/anderton/workers/fix-login.json")" = "opus high" ]
 
 # report-gate.sh: the worker's messages to its lead must be a result, question, blocker or answer.
 worker_sid=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/fix-login.json")
@@ -772,16 +773,16 @@ out=$(jq -nc '{session_id: "worker-1", cwd: "/", hook_event_name: "PreToolUse", 
 status=$?
 set -e
 check "a body that dies with status 2 allows the message" [ "$status" -eq 0 ]
-run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@2 "$scripts/spawn.sh" --effort high --model fable named-model <<'BRIEF'
+run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@2 "$scripts/spawn.sh" --effort high --model sonnet named-model <<'BRIEF'
 Task.
 BRIEF
-check "on the model the caller names instead" [ "$(grep -A1 -x -- --model "$FAKE_LOG.window" | tail -n 1)" = fable ]
+check "on the model the caller names instead" [ "$(grep -A1 -x -- --model "$FAKE_LOG.window" | tail -n 1)" = sonnet ]
 check "and passes one model, not two" [ "$(grep -cx -- --model "$FAKE_LOG.window")" -eq 1 ]
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" named-model
 rm -f "$FAKE_LOG.window"
 for bad in "" "--effort turbo"; do
   # shellcheck disable=SC2086 # split on purpose: an empty $bad is no flag at all
-  run env "${tmux_env[@]}" "$scripts/spawn.sh" $bad no-effort <<'BRIEF'
+  run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus $bad no-effort <<'BRIEF'
 Task.
 BRIEF
   check "spawn.sh refuses a worker whose effort is '$bad'" [ "$status" -eq 2 ]
@@ -790,21 +791,66 @@ BRIEF
   check "and makes no worktree" [ ! -e "$work/wt-no-effort" ]
   check "and records no worker" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-effort.json" ]
 done
+# The model: required, and only from the allowlist for the worker's runtime.
+models="$CLAUDE_CONFIG_DIR/anderton/models.json"
+model_refused() { # model_refused <description> <text>: the last spawn of no-model was refused and started nothing
+  check "$1" eval "[ \"\$status\" -eq 2 ] && contains \"$2\" && [ ! -e \"\$FAKE_LOG.window\" ] && [ ! -e \"\$work/wt-no-model\" ] &&
+    [ ! -e \"\$CLAUDE_CONFIG_DIR/anderton/workers/no-model.json\" ]"
+}
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "spawn.sh refuses a worker with no model" "--model M --effort"
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model haiku --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "with no models.json, refuses a Claude model off the built-in list" "is not on the allowlist for claude workers (opus, sonnet)"
+check "naming the file that would allow it" contains "\"claude\" list in $models"
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model default --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "the built-in Claude list holds no default, which would hand the choice to the user's settings" "not on the allowlist for claude"
+printf '{"claude": ["haiku", "default"]}' > "$models"
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "a list in models.json replaces the built-in one for its runtime" "not on the allowlist for claude workers (haiku, default)"
+run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@2 "$scripts/spawn.sh" --model haiku --effort low listed-model <<'BRIEF'
+Task.
+BRIEF
+check "and starts a worker on a model it lists" eval '[ "$status" -eq 0 ] && [ "$(grep -A1 -x -- --model "$FAKE_LOG.window" | tail -n 1)" = haiku ]'
+run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" listed-model
+rm -f "$FAKE_LOG.window"
+run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@2 "$scripts/spawn.sh" --model default --effort low default-model <<'BRIEF'
+Task.
+BRIEF
+check "default passes Claude no --model, so its configured model runs" eval '[ "$status" -eq 0 ] && ! grep -qx -- --model "$FAKE_LOG.window" &&
+  [ "$(jq -r .model "$CLAUDE_CONFIG_DIR/anderton/workers/default-model.json")" = default ]'
+run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" default-model
+rm -f "$FAKE_LOG.window"
+for bad in '{"claude": "opus"}' '{"claud": ["opus"]}' '{"claude": ["--dangerously-skip-permissions"]}' '["opus"]' 'not json'; do
+  printf '%s' "$bad" > "$models"
+  run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+  model_refused "a models.json of $bad refuses every spawn rather than fall back to the built-in list" "is not a JSON object of claude, codex and agy lists"
+done
+rm -f "$models"
 mkdir -p "$work/elsewhere"
 set +e
 out=$(cd "$work/elsewhere" && echo "Task." | env CLAUDE_CODE_SESSION_ID=lead-1 CLAUDE_PID="$p_lead" \
-  "${tmux_env[@]}" FAKE_TMUX_WINDOW=@3 ANDERTON_WORKTREES=../workers "$scripts/spawn.sh" --effort high rel-worker 2>&1)
+  "${tmux_env[@]}" FAKE_TMUX_WINDOW=@3 ANDERTON_WORKTREES=../workers "$scripts/spawn.sh" --model opus --effort high rel-worker 2>&1)
 status=$?
 set -e
 check "a relative ANDERTON_WORKTREES is resolved from the caller's directory" eval '[ "$status" -eq 0 ] &&
   [ "$(grep -A1 -x -- -c "$FAKE_LOG.window" | tail -n 1)" = "$work/workers/wt-rel-worker" ]'
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" rel-worker
-run env "${tmux_env[@]}" "$scripts/spawn.sh" --effort high fix-login <<'BRIEF'
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high fix-login <<'BRIEF'
 Again.
 BRIEF
 check "a second worker of the same name is refused" [ "$status" -eq 1 ]
 : > "$CLAUDE_CONFIG_DIR/anderton/workers/race-name.json"
-run env "${tmux_env[@]}" "$scripts/spawn.sh" --effort high race-name <<'BRIEF'
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high race-name <<'BRIEF'
 Task.
 BRIEF
 check "a name another spawn has reserved is refused" [ "$status" -eq 1 ]
@@ -812,13 +858,13 @@ check "and that reservation is left in place" [ -e "$CLAUDE_CONFIG_DIR/anderton/
 rm "$CLAUDE_CONFIG_DIR/anderton/workers/race-name.json"
 set +e
 out=$(echo "Task." | env CLAUDE_CODE_SESSION_ID=lead-1 CLAUDE_PID="$p_lead" \
-  "${tmux_env[@]}" FAKE_TMUX_FAIL=1 "$scripts/spawn.sh" --effort high fail-start 2>&1)
+  "${tmux_env[@]}" FAKE_TMUX_FAIL=1 "$scripts/spawn.sh" --model opus --effort high fail-start 2>&1)
 status=$?
 set -e
 check "a worker that fails to start releases its name" eval '[ "$status" -eq 1 ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/fail-start.json" ]'
 check "and its worktree" [ ! -e "$work/wt-fail-start" ]
 echo '[{"kind":"background","name":"busy-name","sessionId":"x","cwd":"/","state":"working"}]' > "$FAKE_AGENTS"
-run env "${tmux_env[@]}" "$scripts/spawn.sh" --effort high busy-name <<'BRIEF'
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high busy-name <<'BRIEF'
 Task.
 BRIEF
 check "a name a live session already has is refused" contains "already named 'busy-name'"
@@ -826,7 +872,7 @@ echo '[]' > "$FAKE_AGENTS"
 spawn; p_anon=$pid; session "$p_anon" anon-1 "$alpha" ""
 set +e
 out=$(echo "Task." | env CLAUDE_CODE_SESSION_ID=anon-1 CLAUDE_PID="$p_anon" \
-  "${tmux_env[@]}" "$scripts/spawn.sh" --effort high anon-worker 2>&1)
+  "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high anon-worker 2>&1)
 status=$?
 set -e
 check "an unnamed caller is refused: the worker would have no one to report to" contains "has no name"
@@ -837,7 +883,7 @@ check "the interactive report worker can be retired" [ "$status" -eq 0 ]
 # but its own Anderton, holds the retirement. The entries below follow Claude Code's transcript shapes.
 hc_n=0
 hc_spawn() { # hc_spawn <name>: a worker in tmux window @9, its transcript begun by its brief; sets $hc_sid and $hc_t
-  run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@9 "$scripts/spawn.sh" --effort high "$1" <<'BRIEF'
+  run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@9 "$scripts/spawn.sh" --model opus --effort high "$1" <<'BRIEF'
 Fix the login redirect.
 BRIEF
   hc_sid=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json")
@@ -1174,7 +1220,7 @@ check "it refuses a worker spawn.sh did not start" [ "$status" -eq 1 ]
 # Inside herdr a worker opens in its own tab; retire.sh closes the tab.
 herdr_env=(HERDR_ENV=1 HERDR_WORKSPACE_ID=w9 "HERDR_SOCKET_PATH=$work/herdr.sock")
 rm -f "$FAKE_LOG.bg"
-run env "${herdr_env[@]}" "$scripts/spawn.sh" --effort high tab-worker <<'BRIEF'
+run env "${herdr_env[@]}" "$scripts/spawn.sh" --model opus --effort high tab-worker <<'BRIEF'
 Tidy the README.
 BRIEF
 check "inside herdr, spawn.sh starts the worker" [ "$status" -eq 0 ]
@@ -1196,13 +1242,21 @@ check "and recording that pane, whose title retire.sh reads for a Codex worker" 
 lead_reg="$CLAUDE_CONFIG_DIR/sessions/$p_lead.json"
 cp "$lead_reg" "$work/lead-reg.bak"
 jq -c '.name = "Lead Session"' "$work/lead-reg.bak" > "$lead_reg"
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t7 "$scripts/spawn.sh" --effort high proj-worker <<'BRIEF'
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t7 "$scripts/spawn.sh" --model opus --effort high proj-worker <<'BRIEF'
 Task.
 BRIEF
 check "a project's Anderton opens its worker in a tab" [ "$status" -eq 0 ]
 check "labelled with the project Anderton's name, folded to one field, and the worker's" grep -qx -- "lead-session/proj-worker" "$FAKE_LOG.tab"
 check "while the brief still names the caller as it is" grep -qF 'Message "Lead Session" by SendMessage' "$FAKE_LOG.prompt"
 check "and records that label" [ "$(jq -r .label "$CLAUDE_CONFIG_DIR/anderton/workers/proj-worker.json")" = "lead-session/proj-worker" ]
+proj_record="$CLAUDE_CONFIG_DIR/anderton/workers/proj-worker.json"
+out=$(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/waiting.sh" --workers)
+check "waiting.sh --workers lists the role's worker with the model and effort it started on" contains "$proj_record	claude, model opus, effort high"
+cp "$proj_record" "$work/proj-record.bak"
+jq -c 'del(.model, .effort)' "$work/proj-record.bak" > "$proj_record"
+out=$(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/waiting.sh" --workers)
+check "and says so for a record from before, which holds neither" contains "$proj_record	claude, model not recorded, effort not recorded"
+mv "$work/proj-record.bak" "$proj_record"
 agents_before=$(cat "$FAKE_AGENTS")
 echo '[]' > "$FAKE_AGENTS"
 : > "$FAKE_LOG.closed"
@@ -1233,7 +1287,7 @@ check "and a project role's claim emits its start, and nothing else" eval 'wait_
 check "the same session keeps its claim id, and a rebind emits nothing" eval 'sleep 0.5;
   [ "$(jq -r .claimId "$ev_record")" = "$ev_claim" ] && [ "$(grep -c . "$events")" -eq 1 ]'
 
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t8 "$scripts/spawn.sh" --effort high ev-worker <<'BRIEF'
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t8 "$scripts/spawn.sh" --model opus --effort high ev-worker <<'BRIEF'
 Task.
 BRIEF
 ev_worker="$CLAUDE_CONFIG_DIR/anderton/workers/ev-worker.json"
@@ -1426,19 +1480,19 @@ unset ANDERTON_EVENT_COMMAND
 
 rm -f "$FAKE_LOG.tab" "$FAKE_LOG.window"
 for bad in 1-worker a-name-longer-than-thirty-two-chars; do
-  run env "${herdr_env[@]}" "$scripts/spawn.sh" --effort high "$bad" <<'BRIEF'
+  run env "${herdr_env[@]}" "$scripts/spawn.sh" --model opus --effort high "$bad" <<'BRIEF'
 Task.
 BRIEF
   check "inside herdr a name herdr would refuse is refused before any launch: $bad" \
     eval '[ "$status" -eq 2 ] && [ ! -e "$FAKE_LOG.tab" ] && [ ! -e "$work/wt-$bad" ]'
 done
-run "$scripts/spawn.sh" --effort high no-mux <<'BRIEF'
+run "$scripts/spawn.sh" --model opus --effort high no-mux <<'BRIEF'
 Task.
 BRIEF
 check "without herdr or tmux, spawning is refused" eval '[ "$status" -eq 2 ] && contains "Stop and tell the user"'
 check "without launching or allocating a worker" eval '[ ! -e "$FAKE_LOG.tab" ] && [ ! -e "$FAKE_LOG.window" ] &&
   [ ! -e "$FAKE_LOG.bg" ] && [ ! -e "$work/wt-no-mux" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-mux.json" ]'
-run env HERDR_ENV=1 "$scripts/spawn.sh" --effort high bare-herdr <<'BRIEF'
+run env HERDR_ENV=1 "$scripts/spawn.sh" --model opus --effort high bare-herdr <<'BRIEF'
 Task.
 BRIEF
 check "incomplete herdr without tmux is refused" eval '[ "$status" -eq 2 ] && contains "Stop and tell the user"'
@@ -1446,7 +1500,7 @@ check "without launching or allocating a worker" eval '[ ! -e "$FAKE_LOG.tab" ] 
   [ ! -e "$FAKE_LOG.bg" ] && [ ! -e "$work/wt-bare-herdr" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/bare-herdr.json" ]'
 # A shell without $TMUX that runs under a tmux pane's shell opens the worker in that pane's session and server.
 printf '/tmp/fake-tmux-default\t4242\t$3\t%%31\t%s\tbash\t%s\tlead\n' "$$" "$alpha" > "$FAKE_LOG.tmux-hosts"
-run env FAKE_TMUX_WINDOW=@14 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high hosted-tmux <<'BRIEF'
+run env FAKE_TMUX_WINDOW=@14 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high hosted-tmux <<'BRIEF'
 Task.
 BRIEF
 check "without \$TMUX, the tmux pane whose shell hosts the caller opens the worker" eval '[ "$status" -eq 0 ] &&
@@ -1461,7 +1515,7 @@ check "and retire.sh closes that window in that server" eval '[ "$status" -eq 0 
   [ ! -e "$work/wt-hosted-tmux" ]'
 
 : > "$FAKE_LOG.closed"
-run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t6 FAKE_HERDR_START_FAIL=1 "$scripts/spawn.sh" --effort high stuck-tab <<'BRIEF'
+run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t6 FAKE_HERDR_START_FAIL=1 "$scripts/spawn.sh" --model opus --effort high stuck-tab <<'BRIEF'
 Task.
 BRIEF
 check "a tab whose claude never becomes ready fails the spawn" [ "$status" -eq 1 ]
@@ -1484,7 +1538,7 @@ BRIEF
 done
 rm "$CLAUDE_CONFIG_DIR/anderton/workers/stuck-tab.herdr-failed"
 
-run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_CREATE_FAIL=1 "$scripts/spawn.sh" --effort high no-tab <<'BRIEF'
+run env "${tmux_env[@]}" "${herdr_env[@]}" FAKE_HERDR_CREATE_FAIL=1 "$scripts/spawn.sh" --model opus --effort high no-tab <<'BRIEF'
 Task.
 BRIEF
 check "a herdr that cannot open a tab fails the spawn" eval '[ "$status" -eq 1 ] && contains "Could not open a herdr tab"'
@@ -1492,13 +1546,13 @@ check "without dispatching elsewhere or leaving a retry marker" eval '[ ! -e "$F
   [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-tab.herdr-failed" ]'
 check "removing the unused worktree and record" eval '[ ! -e "$work/wt-no-tab" ] &&
   [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/no-tab.json" ]'
-run env "${herdr_env[@]}" "$scripts/spawn.sh" --effort high no-tab <<'BRIEF'
+run env "${herdr_env[@]}" "$scripts/spawn.sh" --model opus --effort high no-tab <<'BRIEF'
 Task.
 BRIEF
 check "the same worker name can be retried interactively" [ "$status" -eq 0 ]
 run "$scripts/retire.sh" no-tab
 
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t7 FAKE_HERDR_START_FAIL=1 FAKE_HERDR_START_LIVE=1 FAKE_HERDR_CLOSE_FAIL=1 "$scripts/spawn.sh" --effort high live-stuck <<'BRIEF'
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t7 FAKE_HERDR_START_FAIL=1 FAKE_HERDR_START_LIVE=1 FAKE_HERDR_CLOSE_FAIL=1 "$scripts/spawn.sh" --model opus --effort high live-stuck <<'BRIEF'
 Task.
 BRIEF
 check "a failed tab whose session is not confirmed stopped fails the spawn" [ "$status" -eq 1 ]
@@ -1536,7 +1590,7 @@ check "without claude stop or rm, which need an id a tab session lacks" [ ! -s "
 # Inside tmux a worker opens in its own window; retire.sh kills the window.
 echo '[]' > "$FAKE_AGENTS"
 rm -f "$FAKE_LOG.bg"
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high tmux-worker <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high tmux-worker <<'BRIEF'
 Tidy the changelog.
 BRIEF
 check "inside tmux, spawn.sh starts the worker" [ "$status" -eq 0 ]
@@ -1546,7 +1600,7 @@ check "with the brief and its report-by-name rule as one argument" grep -qF 'Mes
 check "leaving whether it may bypass permissions to the mode it inherits" eval '! grep -qF disableBypassPermissionsMode "$FAKE_LOG.window"'
 # Claude keys a profile's macOS Keychain entry on its path as named, so the window gets the caller's path unresolved.
 ln -s "$CLAUDE_CONFIG_DIR" "$work/claude-link"
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 CLAUDE_CONFIG_DIR="$work/claude-link" "$scripts/spawn.sh" --effort high --mode acceptEdits linked-worker <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 CLAUDE_CONFIG_DIR="$work/claude-link" "$scripts/spawn.sh" --model opus --effort high --mode acceptEdits linked-worker <<'BRIEF'
 Tidy the changelog.
 BRIEF
 check "a Claude Anderton's Claude home reaches the window as the path it names, links unresolved" eval '[ "$status" -eq 0 ] &&
@@ -1556,28 +1610,28 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/linked-worker.json" "$work/claude-lin
 check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
 check "recording its pane, by which retire.sh finds a Codex worker" [ "$(jq -r .pane "$CLAUDE_CONFIG_DIR/anderton/workers/tmux-worker.json")" = %70 ]
 check "recording its window and tmux server, which retire.sh kills it in" [ "$(jq -r '"\(.launcher) \(.tab) \(.socket)"' "$CLAUDE_CONFIG_DIR/anderton/workers/tmux-worker.json")" = "tmux @7 /tmp/fake-tmux" ]
-run env TMUX=/tmp/fake-tmux,1,0 "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t8 "$scripts/spawn.sh" --effort high both-muxes <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t8 "$scripts/spawn.sh" --model opus --effort high both-muxes <<'BRIEF'
 Task.
 BRIEF
 check "inside herdr and tmux at once, herdr opens it" [ "$(jq -r .launcher "$CLAUDE_CONFIG_DIR/anderton/workers/both-muxes.json" 2>/dev/null)" = herdr ]
 echo '[]' > "$FAKE_AGENTS"
 run "$scripts/retire.sh" both-muxes
 check "and retire.sh closes that tab" [ "$status" -eq 0 ]
-run env TMUX=/tmp/fake-tmux,1,0 HERDR_ENV=1 HERDR_WORKSPACE_ID=w9 FAKE_TMUX_WINDOW=@13 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high 1-no-herdr-socket <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 HERDR_ENV=1 HERDR_WORKSPACE_ID=w9 FAKE_TMUX_WINDOW=@13 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high 1-no-herdr-socket <<'BRIEF'
 Task.
 BRIEF
 check "herdr without its socket uses tmux, including tmux-compatible names" eval '[ "$status" -eq 0 ] &&
   [ "$(jq -r .launcher "$CLAUDE_CONFIG_DIR/anderton/workers/1-no-herdr-socket.json" 2>/dev/null)" = tmux ]'
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" 1-no-herdr-socket
 
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@9 FAKE_TMUX_GONE=1 "$scripts/spawn.sh" --effort high dead-window <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@9 FAKE_TMUX_GONE=1 "$scripts/spawn.sh" --model opus --effort high dead-window <<'BRIEF'
 Task.
 BRIEF
 check "a tmux worker whose window closes at once fails the spawn" [ "$status" -eq 1 ]
 check "saying claude exited" contains "exited at once"
 check "releasing its name" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/dead-window.json" ]
 check "and removing its worktree" [ ! -e "$work/wt-dead-window" ]
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@8 ANDERTON_START_WAIT=1 "$scripts/spawn.sh" --effort high slow-window <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@8 ANDERTON_START_WAIT=1 "$scripts/spawn.sh" --model opus --effort high slow-window <<'BRIEF'
 Task.
 BRIEF
 check "a tmux worker still unregistered with its window open is kept" eval '[ "$status" -eq 0 ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/slow-window.json" ]'
@@ -1601,7 +1655,7 @@ check "without claude stop or rm" [ ! -s "$FAKE_LOG.life" ]
 # A restarted server reuses ids: retire.sh closes only a tab or window that is still the worker's.
 echo '[]' > "$FAKE_AGENTS"
 : > "$FAKE_LOG.killed"
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@10 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high reuse-window <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@10 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high reuse-window <<'BRIEF'
 Task.
 BRIEF
 awk '$3 != "@10"' "$FAKE_LOG.windows-open" > "$FAKE_LOG.w.tmp" && mv "$FAKE_LOG.w.tmp" "$FAKE_LOG.windows-open"
@@ -1612,7 +1666,7 @@ check "a tmux window id now held by another server's window is not killed" no_ma
 check "and the worker counts as gone, so it is retired" [ "$status" -eq 0 ]
 check "leaving that other window open" grep -q "99 @10 someone-else" "$FAKE_LOG.windows-open"
 : > "$FAKE_LOG.closed"
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t9 "$scripts/spawn.sh" --effort high reuse-tab <<'BRIEF'
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t9 "$scripts/spawn.sh" --model opus --effort high reuse-tab <<'BRIEF'
 Task.
 BRIEF
 awk '$2 != "w9:t9"' "$FAKE_LOG.tabs-open" > "$FAKE_LOG.t.tmp" && mv "$FAKE_LOG.t.tmp" "$FAKE_LOG.tabs-open"
@@ -1625,7 +1679,7 @@ check "and the worker is retired" [ "$status" -eq 0 ]
 # while herdr shows the worker's Claude session in it in the recorded tab, before and after its conversation is read.
 renamed_tab() { # renamed_tab <name> <tab> <jq: pane fields herdr shows, $t the tab, $sid the worker's session> [jq: fields after one read]
   local f="$CLAUDE_CONFIG_DIR/anderton/workers/$1.json"
-  run env "${herdr_env[@]}" FAKE_HERDR_TAB="$2" "$scripts/spawn.sh" --effort high "$1" <<'BRIEF'
+  run env "${herdr_env[@]}" FAKE_HERDR_TAB="$2" "$scripts/spawn.sh" --model opus --effort high "$1" <<'BRIEF'
 Task.
 BRIEF
   sid=$(jq -r .claudeLaunchId "$f")
@@ -1705,7 +1759,7 @@ for n in reused paneless replaced moved stuck murky flaky; do
 done
 
 # An answer the check cannot read keeps the worker; a missing tmux socket means its server is gone.
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t10 "$scripts/spawn.sh" --effort high murky-tab <<'BRIEF'
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t10 "$scripts/spawn.sh" --model opus --effort high murky-tab <<'BRIEF'
 Task.
 BRIEF
 run env FAKE_HERDR_GET_GARBAGE=1 "$scripts/retire.sh" murky-tab
@@ -1713,18 +1767,18 @@ check "retire.sh keeps a tab worker whose herdr answer it cannot read" [ "$statu
 check "with its worktree" [ -d "$work/wt-murky-tab" ]
 run "$scripts/retire.sh" murky-tab
 check "and retires it once herdr answers" [ "$status" -eq 0 ]
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t11 "$scripts/spawn.sh" --effort high dead-herdr <<'BRIEF'
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t11 "$scripts/spawn.sh" --model opus --effort high dead-herdr <<'BRIEF'
 Task.
 BRIEF
 run env FAKE_HERDR_CLOSE_FAIL=1 FAKE_HERDR_NO_SERVER=1 "$scripts/retire.sh" dead-herdr
 check "a tab worker whose herdr server is not running is retired" [ "$status" -eq 0 ]
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@11 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high nosock-window <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@11 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high nosock-window <<'BRIEF'
 Task.
 BRIEF
 echo '[]' > "$FAKE_AGENTS"
 run env FAKE_TMUX_KILL_FAIL=1 FAKE_TMUX_NO_SOCKET=1 "$scripts/retire.sh" nosock-window
 check "a tmux worker whose server socket is gone is retired" [ "$status" -eq 0 ]
-run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@14 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --effort high murky-window <<'BRIEF'
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@14 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high murky-window <<'BRIEF'
 Task.
 BRIEF
 echo '[]' > "$FAKE_AGENTS"
@@ -1736,7 +1790,7 @@ check "and retires it once tmux answers" [ "$status" -eq 0 ]
 
 # A spawn cut short after its window opened still leaves a record retire.sh can finish from.
 echo "Task." | env CLAUDE_CODE_SESSION_ID=lead-1 CLAUDE_PID="$p_lead" TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_WINDOW=@12 \
-  ANDERTON_START_WAIT=30 "$scripts/spawn.sh" --effort high cut-short >/dev/null 2>&1 &
+  ANDERTON_START_WAIT=30 "$scripts/spawn.sh" --model opus --effort high cut-short >/dev/null 2>&1 &
 cut=$!
 for _ in $(seq 1 100); do
   if jq -e '.launcher == "tmux" and .tab == "@12"' "$CLAUDE_CONFIG_DIR/anderton/workers/cut-short.json" >/dev/null 2>&1; then break; fi
@@ -3349,7 +3403,7 @@ cx_spawn() {
   rm -f "$FAKE_LOG.window" "$FAKE_LOG.codex-worker"
   set +e
   out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID="$p_rl" CODEX_HOME="$cxhome" TMUX=/tmp/fake-tmux,1,0 \
-    FAKE_TMUX_WINDOW=@41 "$cxs/spawn.sh" --effort low "$@" 2>&1)
+    FAKE_TMUX_WINDOW=@41 "$cxs/spawn.sh" --model default --effort low "$@" 2>&1)
   status=$?
   set -e
 }
@@ -3357,6 +3411,8 @@ before=$(date +%s)
 cx_spawn --provider codex cx-titled
 check "spawn.sh starts a Codex worker in tmux" [ "$status" -eq 0 ]
 check "titling its tab with the thread id" grep -qxF 'tui.terminal_title=["thread-id"]' "$FAKE_LOG.window"
+check "on the model its Codex configuration names, passing no -m for default" eval '! grep -qx -- -m "$FAKE_LOG.window" &&
+  [ "$(jq -r '"'"'"\(.model) \(.effort)"'"'"' "$CLAUDE_CONFIG_DIR/anderton/workers/cx-titled.json")" = "default low" ]'
 check "omitting --speed leaves the Codex launch tier at the account default" no_match '^service_tier=' "$FAKE_LOG.window"
 check "and records the thread it registered" [ "$(jq -r .id "$CLAUDE_CONFIG_DIR/anderton/workers/cx-titled.json" 2>/dev/null)" = "$cx_thread" ]
 # Listing a worktree's threads by cwd scans the daemon's whole history when there are none, as in a new worktree.
@@ -3393,6 +3449,14 @@ done
 cx_spawn --provider codex --speed turbo cx-invalid
 check "spawn.sh refuses an unknown Codex speed" eval \
   '[ "$status" -eq 2 ] && contains "standard|fast|ultrafast" && [ ! -e "$FAKE_LOG.window" ]'
+cx_spawn --provider codex --model codex-fixture-model cx-model
+check "with no models.json, a Codex model other than default is refused" eval \
+  '[ "$status" -eq 2 ] && contains "not on the allowlist for codex workers (default)" && [ ! -e "$FAKE_LOG.window" ]'
+printf '{"codex": ["default", "codex-fixture-model"]}' > "$CLAUDE_CONFIG_DIR/anderton/models.json"
+cx_spawn --provider codex --model codex-fixture-model cx-model
+check "and one models.json lists starts on it, as -m" eval '[ "$status" -eq 0 ] && [ "$(grep -A1 -x -- -m "$FAKE_LOG.window" | tail -n 1)" = codex-fixture-model ]'
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-model.json" "$CLAUDE_CONFIG_DIR/anderton/models.json"
+[ ! -d "$work/wt-cx-model" ] || git -C "$rho" worktree remove --force "$work/wt-cx-model"
 
 # With a Codex account helper, a new worker starts on the home it names. Homes are compared as spawn.sh resolves them
 # (macOS's /tmp is a link).
@@ -3422,7 +3486,7 @@ rm -f "$FAKE_LOG.window" "$FAKE_LOG.accounts"
 set +e
 out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID="$p_rl" CODEX_HOME="$cxhome" TMUX=/tmp/fake-tmux,1,0 \
   FAKE_TMUX_WINDOW=@42 ANDERTON_CODEX_ACCOUNTS="$work/accounts" FAKE_ACCOUNTS_HOME="$cxnext" \
-  "$cxs/spawn.sh" --provider codex --effort low cx-moved 2>&1)
+  "$cxs/spawn.sh" --provider codex --model default --effort low cx-moved 2>&1)
 status=$?
 set -e
 check "spawn.sh starts a Codex worker on the home the account helper names, asked from the worker's worktree" eval \
@@ -3441,7 +3505,7 @@ rm -f "$FAKE_LOG.accounts" "$FAKE_LOG.start-dir"
 set +e
 out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID="$p_rl" CODEX_HOME="$cxhome" TMUX=/tmp/fake-tmux,1,0 \
   FAKE_TMUX_WINDOW=@43 ANDERTON_CODEX_ACCOUNTS="$rel_accounts" FAKE_ACCOUNTS_HOME="$cxnext" \
-  "$cxs/spawn.sh" --provider codex --effort low cx-relative 2>&1)
+  "$cxs/spawn.sh" --provider codex --model default --effort low cx-relative 2>&1)
 status=$?
 set -e
 check "spawn.sh reaches a relative account helper path from the caller's directory, asking it from the worktree" eval \
@@ -3461,7 +3525,7 @@ cxnodaemon=$(cd "$(mktemp -d /tmp/anderton-cx.XXXXXX)" && pwd -P)
 set +e
 out=$(cd "$rho" && printf 'Task.\n' | env CLAUDE_CODE_SESSION_ID=rl-1 CLAUDE_PID="$p_rl" CODEX_HOME="$cxhome" TMUX=/tmp/fake-tmux,1,0 \
   FAKE_TMUX_WINDOW=@44 ANDERTON_CODEX_ACCOUNTS="$work/accounts" FAKE_ACCOUNTS_HOME="$cxnodaemon" \
-  "$cxs/spawn.sh" --provider codex --effort low cx-nodaemon 2>&1)
+  "$cxs/spawn.sh" --provider codex --model default --effort low cx-nodaemon 2>&1)
 status=$?
 set -e
 git -C "$rho" config --unset core.hooksPath
@@ -3723,6 +3787,7 @@ cx_teardown
 rm -rf "$cxhome" "$cxnext"
 
 # tmux reads an argument ending in ";" as the end of its command, and expands formats in the start directory.
+printf '{"claude": ["opus;"]}' > "$CLAUDE_CONFIG_DIR/anderton/models.json"
 mkdir -p "$work/hash#{session_name}"
 rm -f "$FAKE_LOG.windows-open"
 run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 FAKE_TMUX_WINDOW=@31 ANDERTON_WORKTREES="$work/hash#{session_name}" \
@@ -3735,6 +3800,7 @@ check "and the format character in its start directory" [ "$(grep -A1 -x -- -c "
 check "while the worktree is made at the literal path" [ -d "$work/hash#{session_name}/wt-semi-worker" ]
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" semi-worker
 check "which retire.sh retires" [ "$status" -eq 0 ]
+rm -f "$CLAUDE_CONFIG_DIR/anderton/models.json"
 
 # agy workers start only in herdr, from the agy on PATH, and only while agy-hooks.sh check passes. Status, screen,
 # directions and retirement go through the worker's herdr pane, while herdr shows agy there in its worktree.
@@ -3793,6 +3859,8 @@ check "and the Anderton holding the claim it reports to sees the hold in its wat
   contains "=== hc-agy (retire held: agy keeps no transcript these scripts read, so nothing shows what it was told since its last report. Read it, then retire.sh hc-agy --reviewed-through <the current time>)"
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/hc-agy.json" "$CLAUDE_CONFIG_DIR/anderton/workers/hc-agy.held"
 git -C "$alpha" worktree remove --force "$work/wt-hc-agy"
+# The agy ids below are on the allowlist only because this file names them; Claude and Codex keep the built-in lists.
+printf '{"agy": ["default", "gemini-example", "gemini-example-unknown"]}' > "$CLAUDE_CONFIG_DIR/anderton/models.json"
 agy_spawn() { # agy_spawn <env...> -- <spawn args...>: as the lead session, with a one-line brief
   local envs=()
   while [ "$1" != -- ]; do envs+=("$1"); shift; done
@@ -3817,7 +3885,7 @@ agy_pane() { echo "$work/herdr.sock w9:p5 agy" >> "$FAKE_LOG.herdr-panes"; }
 agy_retire() { run env HOME="$agyhome" "$scripts/retire.sh" "$1" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
 agy_record="$CLAUDE_CONFIG_DIR/anderton/workers/agy-worker.json"
 
-agy_spawn "${tmux_env[@]}" "HOME=$agyhome" "PATH=$work/agybin:$PATH" -- --provider agy --effort high agy-refused
+agy_spawn "${tmux_env[@]}" "HOME=$agyhome" "PATH=$work/agybin:$PATH" -- --provider agy --model default --effort high agy-refused
 agy_refused "an agy worker outside herdr is refused" 2 "only inside herdr"
 # This machine's own agy, if it has one, is left off PATH too.
 no_agy_path=""
@@ -3826,17 +3894,17 @@ while IFS= read -r entry; do
 done <<EOF
 $(printf '%s\n' "$PATH" | tr ':' '\n')
 EOF
-agy_spawn "${herdr_env[@]}" "HOME=$agyhome" "PATH=$no_agy_path" -- --provider agy --effort high agy-refused
+agy_spawn "${herdr_env[@]}" "HOME=$agyhome" "PATH=$no_agy_path" -- --provider agy --model default --effort high agy-refused
 agy_refused "an agy worker is refused when no agy is on PATH" 1 "needs the agy CLI on PATH"
 chmod u+w "$agyhome/.gemini/config/hooks.json"
-agy_spawn "${agy_env[@]}" -- --provider agy --effort high agy-refused
+agy_spawn "${agy_env[@]}" -- --provider agy --model default --effort high agy-refused
 agy_refused "an agy worker is refused while its guard registration is writable" 1 "agy would run unguarded"
 HOME="$agyhome" "$scripts/agy-hooks.sh" register --guard "$work/agyguard" >/dev/null
 mkdir -p "$alpha/.agent"
 jq -nc '{"agent-anderton-agy-guard": {enabled: false}}' > "$alpha/.agent/hooks.json"
 git -C "$alpha" add .agent/hooks.json
 git -C "$alpha" -c user.name=t -c user.email=t@example.invalid commit -q -m "example workspace hooks"
-agy_spawn "${agy_env[@]}" -- --provider agy --effort high --base HEAD agy-refused
+agy_spawn "${agy_env[@]}" -- --provider agy --model default --effort high --base HEAD agy-refused
 agy_refused "an agy worker is refused in a worktree whose workspace hooks would switch the guard off" 1 "could override"
 git -C "$alpha" rm -q -r .agent
 git -C "$alpha" -c user.name=t -c user.email=t@example.invalid commit -q -m "drop example workspace hooks"
@@ -3854,7 +3922,7 @@ rm -f "$FAKE_LOG.prompt"
 # agy draws it a moment after herdr reports it ready.
 rm -f "$work/agy-terms-late"
 (sleep 1 && cp "$work/agy-terms-screen" "$work/agy-terms-late") &
-agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-terms-late" -- --provider agy --effort high --base HEAD agy-refused
+agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-terms-late" -- --provider agy --model default --effort high --base HEAD agy-refused
 wait "$!" 2>/dev/null || true
 agy_refused "an agy worker whose agy waits at its terms screen is refused, its tab closed" 1 \
   "agy is waiting for its terms screen: run agy once yourself and complete it"
@@ -3872,14 +3940,14 @@ rm -f "$FAKE_LOG.prompt"
 # It draws the warning a moment after its prompt.
 cp "$work/agy-ready-screen" "$work/agy-unknown-model-late"
 (sleep 0.5 && cp "$work/agy-unknown-model-screen" "$work/agy-unknown-model-late") &
-agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-unknown-model-late" -- --provider agy --effort high --model gemini-example-unknown --base HEAD agy-refused
+agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-unknown-model-late" -- --provider agy --model default --effort high --model gemini-example-unknown --base HEAD agy-refused
 wait "$!" 2>/dev/null || true
 agy_refused "an agy worker whose model agy does not know is refused" 1 "agy does not know the model gemini-example-unknown"
 check "with no brief sent to the other model" eval '[ ! -e "$FAKE_LOG.prompt" ] && grep -qx w9:t40 "$FAKE_LOG.closed"'
 # Nor into any other screen: without its prompt, agy gets no brief once the wait is over.
 printf 'Something agy has not shown before\n  > Continue\n' > "$work/agy-other-screen"
 : > "$FAKE_LOG.closed"
-agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-other-screen" -- --provider agy --effort high --base HEAD agy-refused
+agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-other-screen" -- --provider agy --model default --effort high --base HEAD agy-refused
 agy_refused "an agy worker whose agy never shows its prompt is refused when the wait ends" 1 "agy did not show its prompt"
 check "with no brief typed into that screen either" eval '[ ! -e "$FAKE_LOG.prompt" ] && grep -qx w9:t40 "$FAKE_LOG.closed"'
 
@@ -3888,7 +3956,7 @@ agy_agent agy
 # agy shows its prompt a moment after herdr reports it ready.
 rm -f "$work/agy-ready-late"
 (sleep 1 && cp "$work/agy-ready-screen" "$work/agy-ready-late") &
-agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-ready-late" -- --provider agy --effort xhigh --model gemini-example --base HEAD agy-worker
+agy_spawn "${agy_env[@]}" "FAKE_SCREEN=$work/agy-ready-late" -- --provider agy --model default --effort xhigh --model gemini-example --base HEAD agy-worker
 wait "$!" 2>/dev/null || true
 check "spawn.sh starts an agy worker in herdr, its brief sent once agy shows its prompt" eval '[ "$status" -eq 0 ] && [ -e "$FAKE_LOG.prompt" ]'
 check "running herdr's agy kind, the agy on PATH, in that tab's pane without prompts, with the model, which names its effort, with agy's saved settings plus that worktree's trust" \
@@ -4138,7 +4206,7 @@ check "and retires it once that work is gone, with its record and what it saw ag
 
 # A worker started in one of agy's own modes runs that mode instead, and prompts in its pane, which waiting.sh lists.
 agy_agent agy blocked
-agy_spawn "${agy_env[@]}" -- --provider agy --effort high --mode plan --base HEAD agy-worker
+agy_spawn "${agy_env[@]}" -- --provider agy --model default --effort high --mode plan --base HEAD agy-worker
 check "spawn.sh passes --mode to agy instead of skipping its prompts" eval '[ "$status" -eq 0 ] &&
   [ "$(tr "\n" " " < "$FAKE_LOG.start")" = "agent start agy-worker --kind agy --pane w9:p5 --timeout 120000 -- --mode plan --effort high --settings {\"exampleSetting\":true,\"trustedWorkspaces\":[\"$agyhome\",\"$work/wt-agy-worker\"]} " ]'
 agy_pane

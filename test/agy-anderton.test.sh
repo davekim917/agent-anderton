@@ -267,7 +267,7 @@ forged=("${lead[@]}" "ANDERTON_AGY_SESSION=$(agy_id "$record")" "ANDERTON_AGY_PI
 as "${forged[@]}" -- "$scripts/claim.sh"
 check "a shell naming the holder's session, pane and agy process, but not running under it, cannot claim as it" eval '[ "$status" -ne 0 ] &&
   [ "$(jq -r .agyPid "$record")" = "$lead_agy" ]'
-printf 'Tidy the example module.\n' | as "${forged[@]}" -- "$scripts/spawn.sh" --provider claude --effort low forged-worker
+printf 'Tidy the example module.\n' | as "${forged[@]}" -- "$scripts/spawn.sh" --provider claude --model opus --effort low forged-worker
 check "nor act as the Anderton" eval '[ "$status" -ne 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/forged-worker.json" ]'
 
 # The holder hears its watch through its inbox listener, one of its agy's background tasks: agy hands a finished task's
@@ -486,7 +486,7 @@ check "nor a screen herdr cannot read" eval '! PATH="$tmp/failbin:$PATH" bash -c
 
 # The workers it starts report to it the way they report to a Codex Anderton.
 printf 'Tidy the example module.\n' > "$tmp/brief.md"
-in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider claude --effort low lead-claude
+in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider claude --model opus --effort low lead-claude
 no_bypass='{"permissions":{"disableBypassPermissionsMode":"disable"}}'
 check "an agy Anderton starts a Claude worker in herdr, in the permission mode Claude's settings give it" eval '[ "$status" -eq 0 ] &&
   ! grep -qx -- --permission-mode "$FAKE/start" && grep -qx -- --plugin-dir "$FAKE/start"'
@@ -496,18 +496,18 @@ check "and the brief says so" grep -qF "w9:p5 Tidy the example module." "$FAKE/p
 mv "$CLAUDE_CONFIG_DIR/anderton/workers/lead-claude.json" "$tmp/lead-claude.json"
 git -C "$repo" worktree remove --force "$ANDERTON_WORKTREES/wt-lead-claude"
 rm -f "$FAKE/start"
-in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider claude --effort low --mode bypassPermissions bypass-claude
+in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider claude --model opus --effort low --mode bypassPermissions bypass-claude
 check "--mode bypassPermissions starts no Claude worker" eval '[ "$status" -eq 2 ] &&
   contains "use auto, default, acceptEdits or plan permission mode" && [ ! -e "$FAKE/start" ] &&
   [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/bypass-claude.json" ] && [ ! -e "$ANDERTON_WORKTREES/wt-bypass-claude" ]'
-in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider claude --effort low --mode auto auto-claude
+in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider claude --model opus --effort low --mode auto auto-claude
 check "while --mode auto starts one in auto mode, still refusing bypassPermissions" eval '[ "$status" -eq 0 ] &&
   [ "$(grep -A1 -x -- --permission-mode "$FAKE/start" | tail -n 1)" = auto ] &&
   [ "$(grep -A1 -x -- --settings "$FAKE/start" | tail -n 1)" = "$no_bypass" ] && contains "(auto)"'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/auto-claude.json"
 git -C "$repo" worktree remove --force "$ANDERTON_WORKTREES/wt-auto-claude"
 agent_in w9:p5 agy
-in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider agy --effort low lead-agy
+in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider agy --model default --effort low lead-agy
 jq -c --arg cwd "$ANDERTON_WORKTREES/wt-lead-agy" '.result.agent.cwd = $cwd' "$FAKE/agent-get.w9:p5" > "$FAKE/agent-get.tmp"
 mv "$FAKE/agent-get.tmp" "$FAKE/agent-get.w9:p5"
 check "and an agy worker" eval '[ "$status" -eq 0 ] && grep -qx -- agy "$FAKE/start" &&
@@ -656,7 +656,7 @@ plain_agy w9:p96 -- "$scripts/claim.sh" --project unguarded
 check "and one where agy would run unguarded" eval '[ "$status" -eq 1 ] && contains "agy would run unguarded"'
 # An agy worker's tool shells look like any plain agy session's: its record, by pane, refuses it the role.
 agent_in w9:p5 agy
-in_agy "$other_jobs" --stdin "$tmp/brief.md" "${other[@]}" -- "$scripts/spawn.sh" --provider agy --effort low plain-worker
+in_agy "$other_jobs" --stdin "$tmp/brief.md" "${other[@]}" -- "$scripts/spawn.sh" --provider agy --model default --effort low plain-worker
 check "an agy Anderton starts an agy worker" [ "$status" -eq 0 ]
 plain_agy w9:p5 -- "$scripts/claim.sh" --project from-worker
 check "whose session cannot claim a role" eval '[ "$status" -eq 3 ] && contains "managed as worker '"'"'plain-worker'"'"'"'
@@ -759,7 +759,7 @@ check "the same agy process's reclaim keeps the claim's id and its waiting direc
 agent_in w9:p76 agy idle conv-w9:p76 "$repo" "$single_agy"
 echo $$ > "$FAKE/pid.w9:p76"
 in_agy "$single_jobs" --stdin "$tmp/brief.md" ANTIGRAVITY_CONVERSATION_ID=conv-single ANDERTON_AGY_NAME=agy-single "${herdr_env[@]}" \
-  HERDR_PANE_ID=w9:p76 -- "$scripts/spawn.sh" --provider claude --effort low single-worker
+  HERDR_PANE_ID=w9:p76 -- "$scripts/spawn.sh" --provider claude --model opus --effort low single-worker
 check "once herdr shows another process in the role's pane, its agy cannot act as the Anderton" eval '[ "$status" -ne 0 ] &&
   [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/single-worker.json" ]'
 echo "$single_agy" > "$FAKE/pid.w9:p76"
@@ -770,7 +770,7 @@ watched_agy=$agy_pid watched_jobs=$agy_jobs
 watched=(ANTIGRAVITY_CONVERSATION_ID=conv-watched ANDERTON_AGY_NAME=agy-watched "${herdr_env[@]}" HERDR_PANE_ID=w9:p88)
 in_agy "$watched_jobs" "${watched[@]}" -- "$scripts/claim.sh" --project watched
 watched_record=$(grep -l '"scope":"watched"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
-in_agy "$watched_jobs" --stdin "$tmp/brief.md" "${watched[@]}" -- "$scripts/spawn.sh" --provider claude --effort low watched-worker
+in_agy "$watched_jobs" --stdin "$tmp/brief.md" "${watched[@]}" -- "$scripts/spawn.sh" --provider claude --model opus --effort low watched-worker
 check "an agy Anderton starts a worker" [ "$status" -eq 0 ]
 # Its watch is replaced by a stand-in this test controls, recorded as the watch is.
 eventually [ -s "${watched_record%.json}.watch" ]
@@ -792,7 +792,7 @@ check "a shell under the role's watch lists the role's workers" eval '[ "$status
 in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" ANDERTON_AGY_WATCH_HOLDER=1:1 -- \
   "$scripts/waiting.sh" --workers
 check "and a shell under a watch started for an agy process the claim no longer names lists nothing" eval '! contains "workers/watched-worker.json"'
-in_agy "$watch_jobs" --stdin "$tmp/brief.md" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/spawn.sh" --provider claude --effort low watch-spawned
+in_agy "$watch_jobs" --stdin "$tmp/brief.md" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/spawn.sh" --provider claude --model opus --effort low watch-spawned
 check "but cannot start one" eval '[ "$status" -ne 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/watch-spawned.json" ]'
 in_agy "$watch_jobs" "ANDERTON_AGY_WATCH_CLAIM=$watched_record" "ANDERTON_AGY_WATCH_CLAIM_ID=$watched_id" "ANDERTON_AGY_WATCH_HOLDER=$watched_holder" -- "$scripts/claim.sh" --project watched
 check "nor claim as the holder" eval '[ "$status" -ne 0 ] && [ "$(jq -r .agyPid "$watched_record")" = "$watched_agy" ]'
@@ -899,7 +899,7 @@ in_agy "$mixed_jobs" "${mixed_lead[@]}" -- "$scripts/claim.sh" --project mixed
 check "where an agy session claims a project's role" eval '[ "$status" -eq 0 ] && contains "project mixed claimed by agy session agy-"'
 agent_in w9:p5 agy
 rm -f "$FAKE/start"
-in_agy "$mixed_jobs" --stdin "$tmp/brief.md" "${mixed_lead[@]}" -- "$scripts/spawn.sh" --effort low mixed-default
+in_agy "$mixed_jobs" --stdin "$tmp/brief.md" "${mixed_lead[@]}" -- "$scripts/spawn.sh" --model default --effort low mixed-default
 check "and starts an agy worker when no provider is named" eval '[ "$status" -eq 0 ] && grep -qx -- agy "$FAKE/start" &&
   [ "$(jq -r "\"\(.provider) \(.spawnerProvider) \(.spawnerScope)\"" "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.json")" = "agy agy mixed" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.json" "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.agy-config"
