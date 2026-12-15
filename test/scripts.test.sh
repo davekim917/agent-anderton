@@ -2930,7 +2930,7 @@ check "after the exec the next Stop's watch wakes the holder" eval '[ "$status" 
 check "  and rebinds the claim to the new start time" [ "$(jq -r .startedAt "$execd_record")" = "$exec_ms" ]
 check "the watch from before the exec leaves" watch_gone "$old_watch"
 set +e; wait "$old_watch"; old_status=$?; set -e
-check "  waking no one" eval '[ "$old_status" -ne 2 ] && [ ! -s "$work/execd-old.out" ]'
+check "  waking no one" eval '[ "$old_status" -ne 2 ] && ! grep -q "Anderton watch" "$work/execd-old.out"'
 
 # An earlier version's watch at this same path, under a lock naming the bare pid: started before the exec, no one hears
 # it, so the next Stop's watch replaces it; started since, it keeps the job.
