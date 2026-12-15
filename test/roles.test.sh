@@ -584,8 +584,33 @@ rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted" "${
 group_watch 3
 rm -f "$CLAUDE_CONFIG_DIR/anderton/owners.json" "${group_claim%.json}.probe/last"
 group_watch 1
-check "a repeat of told keyed output, after the map broke, raises the routing alert without telling the item again" eval '
-  [ "$status" -eq 2 ] && contains "probe failing: routing: not routed 1: " && ! contains "Example repeated item"'
+check "a repeat of told keyed output whose item cannot be routed since the map broke tells it flagged, logs it and counts it" eval '
+  [ "$status" -eq 2 ] && contains "probe failing: routing: not routed 1: " && contains "NOT ROUTED (belongs to an owner that cannot be found" &&
+  contains "Example repeated item" && grep -qF "Example repeated item" "${group_claim%.json}.probe/not-routed.log"'
+rm -f "${group_claim%.json}.probe/last"
+group_watch 3
+check "and the next repeat, its outcome unchanged, tells it no more" eval '! contains "Example repeated item"'
+
+# An item already told plainly, whose owner turns out to be in another workgroup, is told again flagged NOT FORWARDED.
+cat > "$work/keyed-probe-moving.sh" <<FAKE
+#!/usr/bin/env bash
+echo '[key slack:C0EXAMPLE5:1700000500.000100] [slack] Example moving item'
+FAKE
+chmod +x "$work/keyed-probe-moving.sh"
+cp "$work/owners.json" "$CLAUDE_CONFIG_DIR/anderton/owners.json"
+rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-moving.sh" --probe-every 10
+rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted" "${group_claim%.json}.probe/failures"
+group_watch 3
+check "an item no map lists is told plainly" eval '[ "$status" -eq 2 ] && contains "[slack] Example moving item" && ! contains "NOT "'
+mkdir -p "$work/far/x"
+echo 'slack:C0EXAMPLE5:1700000500.000100' > "$work/far/x/PROJECT.md"
+jq --arg root "$routed" --arg files "$work/far/*/PROJECT.md" '.[$root] += [{scope: "workgroup:faraway/{dir}", files: $files}]' \
+  "$work/owners.json" > "$CLAUDE_CONFIG_DIR/anderton/owners.json"
+rm -f "${group_claim%.json}.probe/last"
+group_watch 1
+check "the same item, once a map puts it in another workgroup, is told again flagged NOT FORWARDED, logged and counted" eval '
+  [ "$status" -eq 2 ] && contains "NOT FORWARDED (belongs to " && contains "Example moving item" &&
+  contains "probe failing: routing: 1 item(s) not forwarded" && grep -qF "Example moving item" "${group_claim%.json}.probe/not-routed.log"'
 cp "$work/owners.json" "$CLAUDE_CONFIG_DIR/anderton/owners.json"
 rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-2.sh" --probe-every 10
 rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/failures"
