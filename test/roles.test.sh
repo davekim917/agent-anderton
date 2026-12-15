@@ -364,18 +364,15 @@ jq -n --arg root "$routed" --arg files "$work/projects/*/PROJECT.md" '{($root): 
   > "$CLAUDE_CONFIG_DIR/anderton/owners.json"
 # A card copy names its source thread by a link to one reply in it, HTML-escaped the way Slack returns message text.
 card='[key https://example.slack.com/archives/C0EXAMPLE1/p1700000000000200?thread_ts=1700000000.000100&amp;cid=C0EXAMPLE1] [slack] Example card copy'
-spool="$work/spool"
-route_as() { # route_as <claim> <lines...>: routes those lines as that role's probe output, with an empty spool unless
-  # KEEP_SPOOL is set; sets $out (stdout and stderr) and $status
+route_as() { # route_as <claim> <lines...>: routes those lines as that role's probe output; sets $out (stdout and stderr)
+  # and $status
   local c=$1
   shift
-  [ -n "${KEEP_SPOOL:-}" ] || rm -rf "$spool"
   set +e
-  out=$(printf '%s\n' "example probe:" "$@" | "$scripts/owner.sh" --route "$c" --spool "$spool" 2>&1)
+  out=$(printf '%s\n' "example probe:" "$@" | "$scripts/owner.sh" --route "$c" 2>&1)
   status=$?
   set -e
 }
-held_count() { find "$spool" -type f ! -name '.*' 2>/dev/null | wc -l | tr -d ' '; }
 in_mailbox() { grep -qsF -- "$2" "$1"/[0-9]*.json; }
 
 route_as "$group_claim" "$card" '[slack] Example item with no key'
@@ -422,7 +419,8 @@ check "a keyed line no map lists and no key of which names a project stays with 
   contains "[slack] Example unlisted thread" && ! contains "[key "'
 cp "$work/projects/rocket/PROJECT.md" "$work/projects/comet/PROJECT.md"
 route_as "$group_claim" "$card"
-check "a key two projects list stays with the prober and says why" eval 'contains "Example card copy" && contains "more than one project"'
+check "a key two projects list reaches the prober flagged NOT ROUTED, saying why" eval '
+  contains "NOT ROUTED (belongs to more than one project: " && contains "Example card copy" && contains "not routed 1: "'
 printf 'Nothing listed yet.\n' > "$work/projects/comet/PROJECT.md"
 
 cp "$work/projects/rocket/PROJECT.md" "$work/rocket.md"
@@ -437,14 +435,22 @@ rocket_count=$(mail_count "$rocket_mailbox")
 rocket_claim=$(lib holder_path "$routed" workgroup:example/rocket)
 cp "$rocket_claim" "$work/rocket-claim.json"
 jq 'del(.inbox)' "$work/rocket-claim.json" > "$rocket_claim"
-route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example held card' '[slack] Example unkeyed beside it'
-check "an owner whose watch reads no mailbox gets nothing; the item is held for a later run, unkeyed lines still told" eval '
-  [ "$status" -eq 0 ] && ! contains "Example held card" && contains "held 1: " && contains "Example unkeyed beside it" &&
-  [ "$(held_count)" = 1 ] && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
+route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example unroutable card' '[slack] Example unkeyed beside it'
+check "an owner whose watch reads no mailbox gets nothing; the prober gets the item flagged NOT ROUTED, and the rest as usual" eval '
+  [ "$status" -eq 0 ] && contains "NOT ROUTED (belongs to r-rocket: its claim cannot take items now" &&
+  contains "never report it to the user as your own news): [key slack:C0EXAMPLE1:1700000000.000100] [slack] Example unroutable card" &&
+  contains "Example unkeyed beside it" && contains "not routed 1: " && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
 cp "$work/rocket-claim.json" "$rocket_claim"
-KEEP_SPOOL=1 route_as "$group_claim"
-check "a held item is forwarded by the next call that can reach its owner" eval '
-  [ "$status" -eq 0 ] && [ "$(held_count)" = 0 ] && [ "$(mail_count "$rocket_mailbox")" -gt "$rocket_count" ]'
+
+# Each item goes once: its id is a hash of its line, and a mailbox marks each id it took.
+rocket_count=$(mail_count "$rocket_mailbox")
+route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example needs review'
+route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example needs review' '[key slack:C0EXAMPLE3:1700000100.000100 rocket] [slack] Example needs review'
+check "an item printed again is not sent again; a new item with the same words under another key is" eval '
+  [ "$(mail_count "$rocket_mailbox")" = $((rocket_count + 2)) ] &&
+  [ "$(grep -lF "Example needs review" "$rocket_mailbox"/[0-9]*.json | wc -l | tr -d " ")" = 2 ] &&
+  newest=$(find "$rocket_mailbox" -name "[0-9]*.json" | sort | tail -n 1) &&
+  [ "$(jq -r .text "$newest" | grep -c "Example needs review")" = 1 ] && jq -r .text "$newest" | grep -qF "[key slack:C0EXAMPLE3:1700000100.000100 rocket]"'
 
 # A run that forwards to one owner and holds for another, tried again, sends the first nothing new: each forward's id
 # comes from what it carries, and a mailbox takes an id once.
@@ -457,19 +463,19 @@ partial_card='[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example partial f
 partial_other='[key slack:C0EXAMPLE2:1700000000.000300] [slack] Example partial for other'
 route_as "$group_claim" "$partial_card" "$partial_other"
 rocket_count=$(mail_count "$rocket_mailbox")
-KEEP_SPOOL=1 route_as "$group_claim" "$partial_card" "$partial_other"
-check "a retry after a partial forward sends the delivered owner nothing again, and still holds the other" eval '
-  [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ] && [ "$(held_count)" = 1 ] && contains "held 1: "'
+route_as "$group_claim" "$partial_card" "$partial_other"
+check "a run printing again what one owner took and another could not sends the first nothing, and flags the other again" eval '
+  [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ] && contains "NOT ROUTED (belongs to r-other" && contains "Example partial for other"'
 cp "$work/other-claim.json" "$other_claim"
-KEEP_SPOOL=1 route_as "$group_claim"
-check "and the held one reaches its owner once it can" eval '[ "$(held_count)" = 0 ] && in_mailbox "$other_mailbox" "Example partial for other"'
+route_as "$group_claim" "$partial_other"
+check "and that one reaches its owner once it can" eval 'in_mailbox "$other_mailbox" "Example partial for other" && ! contains "NOT ROUTED"'
 rm -f "$work/projects/other/PROJECT.md"
 
 # A role holding a scope forwards only inside its own workgroup; what belongs elsewhere stays with it, said and logged.
 spawn; r_far=$pid; rsession "$r_far" r-far-1 r-far; rclaim "$r_far" r-far-1 --project workgroup:faraway
 route_as "$(lib holder_path "$routed" workgroup:faraway)" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example from another workgroup'
-check "another workgroup's probe keeps an item a project of this workgroup owns, and says so" eval '
-  [ "$status" -eq 0 ] && contains "Example from another workgroup (not forwarded: its owner, workgroup:example/rocket, is outside" &&
+check "another workgroup's probe keeps an item a project of this workgroup owns, flagged NOT FORWARDED, and logs it" eval '
+  [ "$status" -eq 0 ] && contains "NOT FORWARDED (belongs to workgroup:example/rocket, outside this role" && contains "Example from another workgroup" &&
   contains "not forwarded: [key slack:C0EXAMPLE1:1700000000.000100] belongs to workgroup:example/rocket, outside workgroup workgroup:faraway" &&
   ! in_mailbox "$rocket_mailbox" "Example from another workgroup"'
 end "$r_far"
@@ -482,15 +488,16 @@ for bad in missing other-repo not-a-list; do
     not-a-list) jq -n --arg root "$routed" '{($root): {}}' > "$CLAUDE_CONFIG_DIR/anderton/owners.json" ;;
   esac
   route_as "$group_claim" "$card"
-  check "a keyed line with an ownership map that is $bad is held, never local news" eval '
-    [ "$status" -eq 0 ] && ! contains "Example card copy" && contains "cannot be found" && [ "$(held_count)" = 1 ]'
+  check "a keyed line with an ownership map that is $bad reaches the prober flagged NOT ROUTED, never as plain news" eval '
+    [ "$status" -eq 0 ] && contains "NOT ROUTED (belongs to an owner that cannot be found: the ownership maps" && contains "not routed 1: "'
 done
 route_as "$group_claim" '[slack] Example item with no key'
 check "output with no keyed line needs no map" eval '[ "$status" -eq 0 ] && contains "Example item with no key"'
 cat > "$work/keyed-probe-2.sh" <<FAKE
 #!/usr/bin/env bash
-echo 2 > "\$ANDERTON_PROBE_STAGE/n"
-echo '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example held by the watch'
+b=\$(cat "\$ANDERTON_PROBE_STATE/n")
+echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"
+echo "[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example watched item \$((b + 1))"
 FAKE
 chmod +x "$work/keyed-probe-2.sh"
 rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-2.sh" --probe-every 10
@@ -520,23 +527,21 @@ group_watch() { # group_watch <ANDERTON_PROBE_FAILURES>: the group's watch, ende
   [ -z "$kids" ] || kill $kids 2>/dev/null || true
   out=$(cat "$work/group-watch.out")
 }
-rm -rf "${group_claim%.json}.probe/held"
 group_watch 1
-check "the watch holds a line it cannot route, tells no one of it, moves the bookmark, and says what it holds" eval '
-  [ "$status" -eq 2 ] && contains "probe failing: routing: held 1: " && ! contains "Example held by the watch" &&
-  [ "$(cat "${group_claim%.json}.probe/bookmarks/n")" = 2 ] && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ] &&
-  [ "$(find "${group_claim%.json}.probe/held" -type f ! -name ".*" | wc -l | tr -d " ")" = 1 ]'
+check "the watch tells its holder an item it could not route, flagged NOT ROUTED, moves the bookmark, and raises the alert" eval '
+  [ "$status" -eq 2 ] && contains "NOT ROUTED (belongs to an owner that cannot be found" && contains "Example watched item 2" &&
+  contains "probe failing: routing: not routed 1: " && [ "$(cat "${group_claim%.json}.probe/bookmarks/n")" = 2 ] &&
+  [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
 # A second such run counts as the second failure in a row, though the probe itself exits 0 each time.
 rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted"
 group_watch 2
-check "runs that still hold it add up to the probe's alert, though the probe itself exits 0 and prints nothing new" eval '
-  [ "$status" -eq 2 ] && contains "probe failing: routing: held 1: " && contains "2 runs in a row" && [ "$(cat "${group_claim%.json}.probe/failures")" = 2 ]'
+check "runs in a row that cannot route add up to the probe's alert, though the probe itself exits 0" eval '
+  [ "$status" -eq 2 ] && contains "probe failing: routing: not routed 1: " && contains "2 runs in a row" && [ "$(cat "${group_claim%.json}.probe/failures")" = 2 ]'
 cp "$work/owners.json" "$CLAUDE_CONFIG_DIR/anderton/owners.json"
 rm -f "${group_claim%.json}.probe/last"
 group_watch 3
-check "once the map is back, the next run forwards what it held, and the count clears" eval '
-  [ ! -s "${group_claim%.json}.probe/failures" ] && [ "$(mail_count "$rocket_mailbox")" -gt "$rocket_count" ] &&
-  [ -z "$(find "${group_claim%.json}.probe/held" -type f ! -name ".*")" ]'
+check "once the map is back, the next run routes its item, and the count clears" eval '
+  [ ! -s "${group_claim%.json}.probe/failures" ] && in_mailbox "$rocket_mailbox" "Example watched item 4"'
 rclaim "$r_group" r-group-1 --project workgroup:example --no-probe
 
 end "$r_rocket"
@@ -555,8 +560,8 @@ set -e
 check "with no live project or workgroup holder, the item's owner is the repository's role" eval '
   [ "$out" = "$(printf "owner\t%s" "$(lib holder_path "$routed" "")")" ]'
 route_as "$other_claim" "$card"
-check "which a project's probe, being inside one workgroup, does not forward to: it keeps the item and says so" eval '
-  contains "Example card copy (not forwarded: its owner, the repository, is outside" && ! in_mailbox "$repo_mailbox" "Example card copy"'
+check "which a project's probe, being inside one workgroup, does not forward to: it keeps the item flagged NOT FORWARDED" eval '
+  contains "NOT FORWARDED (belongs to the repository, outside this role" && ! in_mailbox "$repo_mailbox" "Example card copy"'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures roles check(s) failed"
