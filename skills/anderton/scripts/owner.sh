@@ -10,14 +10,16 @@ set -euo pipefail
 help() {
   cat <<'EOF'
 usage: owner.sh [--root <path>] <key>...
-       owner.sh --route <claim file>   (a probe's output on stdin; what stays with that role on stdout)
+       owner.sh --route <claim file> [--sent]   (a probe's output on stdin; what stays with that role on stdout)
 Prints the role that owns an item with these keys: "owner<TAB><claim file>", or "claim<TAB><claim file>" for a live
 project a key names when no map lists any of the keys. Exit 3: no role owns it. Exit 4: more than one project lists or
 matches a key.
 A key is a thread key (slack:<channel>:<ts>), a Slack message link (read as its thread's key), or a project's scope or
 the last part of one. The maps, per repository, are in anderton/owners.json in the Claude config directory:
   {"<repository root>": [{"scope": "<project scope; {dir} is each file's folder name>", "files": "<absolute glob>"}]}
-Each file the glob matches lists its project's keys anywhere in its text.
+Each file the glob matches lists its project's keys anywhere in its text; a Slack link there lists its thread.
+--sent: this output's other lines already reached their owners (a run the watch handed on but did not finish), so
+they are left out and sent again to no one.
 EOF
 }
 usage() {
@@ -33,21 +35,27 @@ owners_file="$holders/owners.json"
 map_lookup() {
   local r=$1 scopes="" f
   shift
-  for f in $(project_holders "$r"); do
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
     scopes="$scopes$(jq -r '.scope // empty' "$f" 2>/dev/null)
 "
-  done
+  done <<EOF
+$(project_holders "$r")
+EOF
   python3 -I -c '
 import glob, html, json, os, re, sys, urllib.parse
 path, root, claimed, keys = sys.argv[1], sys.argv[2], [s for s in sys.argv[3].split("\n") if s], sys.argv[4:]
 
+LINK = r"https?://[^/\s|<>]+/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?([^\s|<>]*))?"
+
+def thread_of(m):
+    thread = urllib.parse.parse_qs(html.unescape(m.group(4) or "")).get("thread_ts", [""])[0]
+    return "slack:%s:%s" % (m.group(1), thread if re.fullmatch(r"\d+\.\d+", thread) else m.group(2) + "." + m.group(3))
+
 def norm(k):
     k = html.unescape(k.strip().strip("<>")).split("|", 1)[0]
-    m = re.fullmatch(r"https?://[^/\s]+/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?(\S*))?", k)
-    if not m:
-        return k
-    thread = urllib.parse.parse_qs(m.group(4) or "").get("thread_ts", [""])[0]
-    return "slack:%s:%s" % (m.group(1), thread if re.fullmatch(r"\d+\.\d+", thread) else m.group(2) + "." + m.group(3))
+    m = re.fullmatch(LINK, k)
+    return thread_of(m) if m else k
 
 maps = []
 if os.path.exists(path):
@@ -56,7 +64,9 @@ if os.path.exists(path):
             if not os.path.isabs(e["files"]):
                 raise ValueError("files must be an absolute glob: %s" % e["files"])
             for f in sorted(glob.glob(e["files"])):
-                maps.append((e["scope"].replace("{dir}", os.path.basename(os.path.dirname(f))), open(f, errors="replace").read()))
+                text = open(f, errors="replace").read()
+                text += "\n" + "\n".join(thread_of(m) for m in re.finditer(LINK, text))
+                maps.append((e["scope"].replace("{dir}", os.path.basename(os.path.dirname(f))), text))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         sys.exit("the ownership maps in %s cannot be read: %s" % (path, error))
 keys = [norm(k) for k in keys if k]
@@ -134,9 +144,10 @@ resolve() {
 # route <claim>: sorts a probe's output on stdin for the role of that claim. A line "[key <key>...] <text>" whose owner
 # is another role goes to that role's mailbox, one message per role and kind; everything else is printed, without its
 # keys. A line that cannot be routed is printed with why, so nothing is lost. A first line ending in ":" is the output's
-# heading, left out when every line after it went elsewhere.
+# heading when it ends in " probe:", as probe headings do, and is left out when every line after it went elsewhere. With
+# --sent, lines for other roles are left out unsent: they reached their owners already.
 route() {
-  local self=$1 r line keys text out status kept=0 heading="" n=0 tmp pair kind claim stamp_out ns id body
+  local self=$1 sent=${2:-} r line keys text out status kept=0 heading="" n=0 tmp pair kind claim stamp_out ns id body troot tscope
   r=$(jq -er '.root | select(type == "string" and . != "")' "$self" 2>/dev/null) || {
     echo "the claim $self names no repository" >&2
     return 1
@@ -150,7 +161,7 @@ route() {
       '[key '*'] '*) ;;
       *)
         if [ "$n" = 1 ]; then
-          case $line in *:) heading=$line; continue ;; esac
+          case $line in *' probe:') heading=$line; continue ;; esac
         fi
         printf '%s\n' "$line" >>"$tmp/kept"
         kept=$((kept + 1))
@@ -161,8 +172,8 @@ route() {
     keys=${keys%%\] *}
     text=${line#*\] }
     status=0
-    # shellcheck disable=SC2086 # the keys are one word each
-    out=$(resolve "$r" $keys 2>"$tmp/why") || status=$?
+    # shellcheck disable=SC2086 # the keys are one word each, never a pattern
+    out=$(set -f; resolve "$r" $keys 2>"$tmp/why") || status=$?
     case $status in
       0) ;;
       3)
@@ -183,6 +194,8 @@ route() {
     elif [ "$claim" = "$self" ]; then
       printf '%s (it names your project, and no map of it lists these keys: claim it if it is yours)\n' "$line" >>"$tmp/kept"
       kept=$((kept + 1))
+    elif [ -n "$sent" ]; then
+      :
     elif [ "$kind" = owner ]; then
       printf '%s\t%s\t%s\n' "$kind" "$claim" "$text" >>"$tmp/forward"
     else
@@ -192,9 +205,12 @@ route() {
   while IFS= read -r pair; do
     [ -n "$pair" ] || continue
     kind=${pair%%$'\t'*} claim=${pair#*$'\t'}
-    body=$(awk -F '\t' -v k="$kind" -v c="$claim" '$1 == k && $2 == c { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$tmp/forward")
-    if ! stamp_out=$(message_stamp); then
-      printf '%s (not routed: no message id)\n' "$body" >>"$tmp/kept"
+    body=$(K="$kind" C="$claim" awk -F '\t' '$1 == ENVIRON["K"] && $2 == ENVIRON["C"] { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$tmp/forward")
+    # The address is read once, and must still be a claim of this version's mailbox: one released meanwhile, or held
+    # by an earlier version whose watch reads no mailbox, would never deliver it, so it stays here.
+    if ! troot=$(jq -er 'select(.inbox == "mailbox-1") | .root | select(type == "string" and . != "")' "$claim" 2>/dev/null) ||
+      ! tscope=$(jq -er '.scope // ""' "$claim" 2>/dev/null) || ! stamp_out=$(message_stamp); then
+      printf '%s (not routed: the claim of its owner, %s, cannot take it now)\n' "$body" "$claim" >>"$tmp/kept"
       kept=$((kept + 1))
       continue
     fi
@@ -203,7 +219,7 @@ route() {
       --arg root "$r" --arg body "$body" --arg kind "$kind" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
       {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body,
        sentAt: $at, probe: $kind}' >"$tmp/message" ||
-      ! mailbox_put "$(jq -r '.root' "$claim")" "$(jq -r '.scope // empty' "$claim")" "$ns" "$id" "$(cat "$tmp/message")" >/dev/null; then
+      ! mailbox_put "$troot" "$tscope" "$ns" "$id" "$(cat "$tmp/message")" >/dev/null; then
       printf '%s (not routed: the mailbox of %s could not be written)\n' "$body" "$(claim_name "$claim")" >>"$tmp/kept"
       kept=$((kept + 1))
     fi
@@ -215,11 +231,12 @@ EOF
   rm -rf "$tmp"
 }
 
-root="" self=""
+root="" self="" sent=""
 while [ "$#" -gt 0 ]; do
   case $1 in
     --root) [ -n "${2:-}" ] || usage; root=$(project_root "$2"); shift 2 ;;
-    --route) [ -n "${2:-}" ] && [ "$#" -eq 2 ] || usage; self=$2; shift 2 ;;
+    --route) [ -n "${2:-}" ] || usage; self=$2; shift 2 ;;
+    --sent) sent=1; shift ;;
     --) shift; break ;;
     -*) usage ;;
     *) break ;;
@@ -227,8 +244,10 @@ while [ "$#" -gt 0 ]; do
 done
 require_tools owner.sh
 if [ -n "$self" ]; then
-  route "$self"
+  [ "$#" -eq 0 ] || usage
+  route "$self" "$sent"
   exit
 fi
+[ -z "$sent" ] || usage
 [ "$#" -gt 0 ] || usage
 resolve "${root:-$(invoking_root)}" "$@"

@@ -421,6 +421,29 @@ route_as "$group_claim" "$card"
 check "a key two projects list stays with the prober and says why" eval 'contains "Example card copy" && contains "more than one project"'
 printf 'Nothing listed yet.\n' > "$work/projects/comet/PROJECT.md"
 
+cp "$work/projects/rocket/PROJECT.md" "$work/rocket.md"
+printf -- '- https://example.slack.com/archives/C0EXAMPLE3/p1700000100000100\n' >> "$work/projects/rocket/PROJECT.md"
+route_as "$group_claim" '[key slack:C0EXAMPLE3:1700000100.000100] [slack] Example linked thread'
+check "a thread a map lists by its Slack link is that project's" eval '! contains "Example linked thread" && in_mailbox "$rocket_mailbox" "Example linked thread"'
+cp "$work/rocket.md" "$work/projects/rocket/PROJECT.md"
+route_as "$group_claim" 'Example alert:' "$card"
+check "a first line that is not a probe heading is an item, kept when every keyed line went elsewhere" eval 'contains "Example alert:"'
+mail_count() { find "$1" -name '[0-9]*.json' | wc -l | tr -d ' '; }
+rocket_count=$(mail_count "$rocket_mailbox")
+set +e
+out=$(printf '%s\n' "$card" '[slack] Example kept item' | "$scripts/owner.sh" --route "$group_claim" --sent 2>&1)
+status=$?
+set -e
+check "with --sent, lines another role owns are left out and sent to no one again" eval '
+  [ "$status" -eq 0 ] && contains "Example kept item" && ! contains "Example card copy" && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
+rocket_claim=$(lib holder_path "$routed" workgroup:example/rocket)
+cp "$rocket_claim" "$work/rocket-claim.json"
+jq 'del(.inbox)' "$work/rocket-claim.json" > "$rocket_claim"
+route_as "$group_claim" "$card"
+check "an owner whose watch reads no mailbox does not get the item; the prober keeps it and says why" eval '
+  contains "Example card copy" && contains "not routed" && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
+cp "$work/rocket-claim.json" "$rocket_claim"
+
 end "$r_rocket"
 route_as "$(lib holder_path "$routed" "")" "$card" '[key rocket] [slack] Example rocket mention'
 check "with the project's holder gone, its items go to the workgroup's role, as news, never a claim request" eval '
