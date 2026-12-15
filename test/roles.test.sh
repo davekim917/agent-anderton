@@ -554,11 +554,44 @@ rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted"
 group_watch 2
 check "runs in a row that cannot route add up to the probe's alert, though the probe itself exits 0" eval '
   [ "$status" -eq 2 ] && contains "probe failing: routing: not routed 1: " && contains "2 runs in a row" && [ "$(cat "${group_claim%.json}.probe/failures")" = 2 ]'
+# A flagged item comes first in the wake, never cut, and is kept in not-routed.log, whatever else the run printed.
+cat > "$work/keyed-probe-big.sh" <<FAKE
+#!/usr/bin/env bash
+b=\$(cat "\$ANDERTON_PROBE_STATE/n")
+echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"
+for i in \$(seq 1 120); do echo "[slack] Example filler line \$i of an unkeyed report that runs long"; done
+echo "[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example item after a long report"
+FAKE
+chmod +x "$work/keyed-probe-big.sh"
+rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-big.sh" --probe-every 10
+rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted"
+group_watch 1
+check "a NOT ROUTED item after a long report still leads the wake, uncut, and is kept in not-routed.log" eval '
+  [ "$status" -eq 2 ] && contains "(cut at 6000 bytes" &&
+  [ "$(printf "%s\n" "$out" | grep -n "NOT ROUTED" | head -n 1 | cut -d: -f1)" -lt "$(printf "%s\n" "$out" | grep -n "Example filler line 1 " | cut -d: -f1)" ] &&
+  contains "Example item after a long report" && grep -qF "Example item after a long report" "${group_claim%.json}.probe/not-routed.log" &&
+  contains "not-routed.log"'
+
+# A run that only repeats keyed output already told still runs the router, so a map that broke since is counted.
+cat > "$work/keyed-probe-same.sh" <<FAKE
+#!/usr/bin/env bash
+echo '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example repeated item'
+FAKE
+chmod +x "$work/keyed-probe-same.sh"
 cp "$work/owners.json" "$CLAUDE_CONFIG_DIR/anderton/owners.json"
-rm -f "${group_claim%.json}.probe/last"
+rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-same.sh" --probe-every 10
+rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/alerted" "${group_claim%.json}.probe/failures"
+group_watch 3
+rm -f "$CLAUDE_CONFIG_DIR/anderton/owners.json" "${group_claim%.json}.probe/last"
+group_watch 1
+check "a repeat of told keyed output, after the map broke, raises the routing alert without telling the item again" eval '
+  [ "$status" -eq 2 ] && contains "probe failing: routing: not routed 1: " && ! contains "Example repeated item"'
+cp "$work/owners.json" "$CLAUDE_CONFIG_DIR/anderton/owners.json"
+rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-2.sh" --probe-every 10
+rm -f "${group_claim%.json}.probe/last" "${group_claim%.json}.probe/failures"
 group_watch 3
 check "once the map is back, the next run routes its item, and the count clears" eval '
-  [ ! -s "${group_claim%.json}.probe/failures" ] && in_mailbox "$rocket_mailbox" "Example watched item 4"'
+  [ ! -s "${group_claim%.json}.probe/failures" ] && in_mailbox "$rocket_mailbox" "Example watched item"'
 rclaim "$r_group" r-group-1 --project workgroup:example --no-probe
 
 end "$r_rocket"
@@ -584,6 +617,9 @@ end "$r_repo"
 route_as "$other_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example orphaned item'
 check "an item whose project and every role above it have no live holder reaches the prober flagged NOT ROUTED" eval '
   contains "NOT ROUTED (belongs to a project whose roles have no live holder" && contains "Example orphaned item" && contains "not routed 1: "'
+route_as "$other_claim" '[key rocket] [slack] Example named orphan'
+check "so does an item that names a project whose chain has no live holder" eval '
+  contains "NOT ROUTED (belongs to a project whose roles have no live holder" && contains "Example named orphan" && contains "not routed 1: "'
 
 
 if [ "$failures" -gt 0 ]; then

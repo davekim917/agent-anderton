@@ -491,7 +491,7 @@ fi
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
 probe_fail_at=${ANDERTON_PROBE_FAILURES:-3}
-probe_news="" probe_alert="" probe_why="" probe_run="" probe_commit="" probe_told="" probe_counted=""
+probe_news="" probe_alert="" probe_why="" probe_run="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
 stage_moves() { # true when this run's stage would change a bookmark
   local f
   for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
@@ -501,7 +501,7 @@ stage_moves() { # true when this run's stage would change a bookmark
 }
 run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
   local p d status=0 waited=0 fails=""
-  probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told="" probe_counted=""
+  probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
   mkdir -p "$probe_dir/bookmarks" 2>/dev/null || return 0
   # A run whose watch was killed outright: end what it started before clearing it away.
   for d in "$probe_dir"/run.*; do
@@ -575,7 +575,7 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
     probe_told=$(cksum < "$probe_run/out")
   fi
   if [ -n "$probe_news" ] && [ "$probe_told" = "$(cat "$probe_dir/told" 2>/dev/null)" ] && ! stage_moves; then
-    probe_news="" probe_told=""
+    probe_news="" probe_told="" probe_repeat=1
   fi
   if [ "$status" = 0 ]; then
     # A run with keyed lines has succeeded only once they are routed (route_probe); one repeating them unrouted, as
@@ -602,19 +602,24 @@ count_probe_failure() {
     probe_alert="probe failing: $probe_why ($fails runs in a row; at most one such alert an hour)"
   fi
 }
-# route_probe: lines of the run's whole output keyed to an item another role owns go to that role's mailbox; this holder
-# hears the rest, cut as run_probe cuts. An item that could not go to its owner reaches this holder flagged NOT ROUTED,
-# and the run counts toward "probe failing: routing"; should the router fail outright, the whole output is told as it
-# was, keys and all, under one NOT ROUTED line. Nothing is held back: the bookmarks move as for any run. What owner.sh
-# says on stderr is logged in route.log.
+# route_probe [check]: lines of the run's whole output keyed to an item another role owns go to that role's mailbox;
+# this holder hears the rest. An item that could not go to its owner (flagged NOT ROUTED or NOT FORWARDED) comes first
+# in the wake, never cut, and is appended to not-routed.log, which the routing alert names; the rest is cut as
+# run_probe cuts. Runs with one add up to "probe failing: routing". Should the router fail outright, the whole output
+# is told as it was, keys and all, under one NOT ROUTED line. With check (a run that only repeats keyed output already
+# told), the router still runs, so a map that broke since is counted, but nothing is told again. Bookmarks are never
+# held back. What owner.sh says on stderr is logged in route.log.
 route_probe() {
-  local routed why
+  local routed why flagged rest log="$probe_dir/not-routed.log"
   grep -q '^\[key ' "$probe_run/out" 2>/dev/null || return 0
   if ! routed=$("$scripts/owner.sh" --route "$record" < "$probe_run/out" 2> "$probe_run/route-err"); then
     why=$(grep . "$probe_run/route-err" 2>/dev/null | tail -n 1 | cut -c 1-300)
-    probe_news="NOT ROUTED (the router failed: ${why:-no reason given}; hand each [key ...] line to its owner with role-message.sh, and never report one to the user as your own news):
+    if [ "${1:-}" != check ]; then
+      grep '^\[key ' "$probe_run/out" | sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) router failed: /" >> "$log" 2>/dev/null
+      probe_news="NOT ROUTED (the router failed: ${why:-no reason given}; hand each [key ...] line to its owner with role-message.sh, and never report one to the user as your own news; they are also in $log):
 $probe_news"
-    probe_why="${probe_counted:+$probe_why; }routing: $why"
+    fi
+    probe_why="${probe_counted:+$probe_why; }routing: $why (see $log)"
     count_probe_failure
     return 0
   fi
@@ -622,15 +627,25 @@ $probe_news"
     sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) /" "$probe_run/route-err" >> "$probe_dir/route.log" 2>/dev/null
     tail -n 500 "$probe_dir/route.log" > "$probe_dir/route.log.tmp" 2>/dev/null && mv -f "$probe_dir/route.log.tmp" "$probe_dir/route.log"
   fi
-  probe_news=$(printf '%s' "$routed" | head -c "$probe_out_max")
-  if [ "$(printf '%s' "$routed" | wc -c)" -gt "$probe_out_max" ]; then
-    printf '%s\n' "$routed" > "$probe_dir/last-output"
-    probe_news="$probe_news
+  if [ "${1:-}" != check ]; then
+    flagged=$(printf '%s\n' "$routed" | grep -E '^NOT (ROUTED|FORWARDED) \(') || flagged=""
+    rest=$(printf '%s\n' "$routed" | grep -vE '^NOT (ROUTED|FORWARDED) \(') || rest=""
+    if [ -n "$flagged" ]; then
+      printf '%s\n' "$flagged" | sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) /" >> "$log" 2>/dev/null
+      tail -n 1000 "$log" > "$log.tmp" 2>/dev/null && mv -f "$log.tmp" "$log"
+    fi
+    probe_news=$(printf '%s' "$rest" | head -c "$probe_out_max")
+    if [ "$(printf '%s' "$rest" | wc -c)" -gt "$probe_out_max" ]; then
+      printf '%s\n' "$routed" > "$probe_dir/last-output"
+      probe_news="$probe_news
 (cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
+    fi
+    if [ -n "$flagged" ]; then probe_news="$flagged${probe_news:+
+$probe_news}"; fi
   fi
   why=$(grep '^not routed [0-9]*: ' "$probe_run/route-err" 2>/dev/null | tail -n 1 | cut -c 1-300)
   if [ -n "$why" ]; then
-    probe_why="${probe_counted:+$probe_why; }routing: $why"
+    probe_why="${probe_counted:+$probe_why; }routing: $why (each kept in $log)"
     count_probe_failure
   elif [ -z "$probe_counted" ]; then
     rm -f "$probe_dir/failures"
@@ -950,8 +965,8 @@ EOF
         rm -f "$probe_dir/failures" "$probe_dir/told"
         probe_news="" probe_alert="" probe_told=""
       fi
-      if [ -n "$probe_news" ]; then
-        route_probe
+      if [ -n "$probe_news" ] || [ -n "$probe_repeat" ]; then
+        if [ -n "$probe_news" ]; then route_probe; else route_probe check; fi
         # Routing can wait on other roles' locks: a probe replaced meanwhile tells nothing, and its bookmarks stay put.
         if [ "$source" = custom ] && [ "$(jq -r '.probe.command // empty' "$record" 2>/dev/null)" != "$probe" ]; then
           rm -rf "$probe_run"

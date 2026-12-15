@@ -141,7 +141,10 @@ resolve() {
       if rec=$(live_role "$r" "$scope"); then
         printf 'claim\t%s\n' "$rec"
       else
-        owner_chain "$r" "$(parent_scope "$scope")"
+        owner_chain "$r" "$(parent_scope "$scope")" || {
+          echo "$scope and every role above it have no live holder" >&2
+          return 6
+        }
       fi
       ;;
     ambiguous)
