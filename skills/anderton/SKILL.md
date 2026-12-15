@@ -205,7 +205,9 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      owner is the project whose map lists a key, then the scope above it (`a` above `a/b`), then the repository's
      role, skipping any whose holder is gone. The watch delivers a line only if this role owns it, and puts the rest
      in the owner's mailbox. An item that names a live project whose map lists none of its keys goes to that project
-     as a request to claim it, never to the user as news. A line with no keys stays with the prober. The maps, and
+     as a request to claim it, never to the user as news. A line with no keys stays with the prober. A run whose
+     items cannot be routed (no usable map, an owner whose mailbox cannot take them) stays pending, bookmarks unmoved,
+     and is said as `probe failing: routing`. The maps, and
      what a key matches, are listed by `scripts/owner.sh -h`.
    A session cron (`CronCreate`) that wakes you to sweep is retired: delete it with
    `CronDelete` once the probe is set.

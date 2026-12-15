@@ -57,17 +57,23 @@ def norm(k):
     return thread_of(m) if m else k
 
 maps = []
-if os.path.exists(path):
-    try:
-        for e in json.load(open(path)).get(root, []):
-            if not os.path.isabs(e["files"]):
-                raise ValueError("files must be an absolute glob: %s" % e["files"])
-            for f in sorted(glob.glob(e["files"])):
-                text = open(f, errors="replace").read()
-                text += "\n" + "\n".join(thread_of(m) for m in re.finditer(LINK, text))
-                maps.append((e["scope"].replace("{dir}", os.path.basename(os.path.dirname(f))), text))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        sys.exit("the ownership maps in %s cannot be read: %s" % (path, error))
+try:
+    config = json.load(open(path))
+    if not isinstance(config, dict) or root not in config:
+        raise ValueError("it has no entry for this repository, %s" % root)
+    if not isinstance(config[root], list):
+        raise ValueError("the entry for %s is not a list" % root)
+    for e in config[root]:
+        if not isinstance(e, dict) or not isinstance(e.get("scope"), str) or not isinstance(e.get("files"), str):
+            raise ValueError("an entry for %s is not {\"scope\": ..., \"files\": ...}" % root)
+        if not os.path.isabs(e["files"]):
+            raise ValueError("files must be an absolute glob: %s" % e["files"])
+        for f in sorted(glob.glob(e["files"])):
+            text = open(f, errors="replace").read()
+            text += "\n" + "\n".join(thread_of(m) for m in re.finditer(LINK, text))
+            maps.append((e["scope"].replace("{dir}", os.path.basename(os.path.dirname(f))), text))
+except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    sys.exit("the ownership maps in %s cannot be read: %s" % (path, error))
 keys = [norm(k) for k in keys if k]
 known = set(claimed) | {scope for scope, _ in maps}
 names = lambda k: [k] if k in known else sorted(s for s in known if s.rsplit("/", 1)[-1] == k)
@@ -142,10 +148,11 @@ resolve() {
 
 # route <claim>: sorts a probe's output on stdin for the role of that claim. A line "[key <key>...] <text>" whose owner
 # is another role goes to that role's mailbox, one message per role and kind; everything else is printed, without its
-# keys. A line that cannot be routed is printed with why, so nothing is lost. A first line ending in ":" is the output's
-# heading when it ends in " probe:", as probe headings do, and is left out when every line after it went elsewhere.
+# keys. A key two projects list is printed with why. A first line ending in " probe:" is the output's heading, left out
+# when every line after it went elsewhere. Exit 5, printing nothing, when an item's owner cannot be found (no usable
+# ownership map) or its mailbox cannot take it: the caller keeps the whole run pending and tries it again.
 route() {
-  local self=$1 r line keys text out status kept=0 heading="" n=0 tmp pair kind claim stamp_out ns id body troot tscope
+  local self=$1 r line keys text out status kept=0 failed heading="" n=0 tmp pair kind claim stamp_out ns id body troot tscope
   r=$(jq -er '.root | select(type == "string" and . != "")' "$self" 2>/dev/null) || {
     echo "the claim $self names no repository" >&2
     return 1
@@ -179,10 +186,15 @@ route() {
         kept=$((kept + 1))
         continue
         ;;
-      *)
+      4)
         printf '%s (not routed: %s)\n' "$line" "$(grep . "$tmp/why" | tail -n 1)" >>"$tmp/kept"
         kept=$((kept + 1))
         continue
+        ;;
+      *)
+        echo "the owner of [key $keys] cannot be found: $(grep . "$tmp/why" | tail -n 1)" >&2
+        rm -rf "$tmp"
+        return 5
         ;;
     esac
     kind=${out%%$'\t'*} claim=${out#*$'\t'}
@@ -198,16 +210,26 @@ route() {
       printf '%s\t%s\t%s\n' "$kind" "$claim" "$line" >>"$tmp/forward"
     fi
   done
+  failed=""
   while IFS= read -r pair; do
     [ -n "$pair" ] || continue
     kind=${pair%%$'\t'*} claim=${pair#*$'\t'}
     body=$(K="$kind" C="$claim" awk -F '\t' '$1 == ENVIRON["K"] && $2 == ENVIRON["C"] { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$tmp/forward")
+    # What the item is and what to do with it travel in the text, which every version of the watch shows.
+    if [ "$kind" = claim ]; then
+      body="Items $(claim_name "$self")'s probe found that name your project, and no map of it lists their keys. If they are your project's, claim them: add their keys to your project's map. Nothing has been answered or approved.
+
+$body"
+    else
+      body="Items $(claim_name "$self")'s probe found that are yours: their keys put them in your scope. Nothing has been answered or approved.
+
+$body"
+    fi
     # The address is read once, and must still be a claim of this version's mailbox: one released meanwhile, or held
-    # by an earlier version whose watch reads no mailbox, would never deliver it, so it stays here.
+    # by an earlier version whose watch reads no mailbox, would never deliver it.
     if ! troot=$(jq -er 'select(.inbox == "mailbox-1") | .root | select(type == "string" and . != "")' "$claim" 2>/dev/null) ||
       ! tscope=$(jq -er '.scope // ""' "$claim" 2>/dev/null) || ! stamp_out=$(message_stamp); then
-      printf '%s (not routed: the claim of its owner, %s, cannot take it now)\n' "$body" "$claim" >>"$tmp/kept"
-      kept=$((kept + 1))
+      failed="the claim of $claim cannot take its items now (released, or on a version whose watch reads no mailbox)"
       continue
     fi
     ns=${stamp_out%% *} id=${stamp_out#* }
@@ -216,12 +238,16 @@ route() {
       {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body,
        sentAt: $at, probe: $kind}' >"$tmp/message" ||
       ! mailbox_put "$troot" "$tscope" "$ns" "$id" "$(cat "$tmp/message")" >/dev/null; then
-      printf '%s (not routed: the mailbox of %s could not be written)\n' "$body" "$(claim_name "$claim")" >>"$tmp/kept"
-      kept=$((kept + 1))
+      failed="the mailbox of $(claim_name "$claim") could not be written"
     fi
   done <<EOF
 $(cut -f 1,2 "$tmp/forward" | awk '!seen[$0]++')
 EOF
+  if [ -n "$failed" ]; then
+    echo "$failed" >&2
+    rm -rf "$tmp"
+    return 5
+  fi
   if [ -n "$heading" ] && { [ "$kept" -gt 0 ] || [ ! -s "$tmp/forward" ]; }; then printf '%s\n' "$heading"; fi
   cat "$tmp/kept"
   rm -rf "$tmp"

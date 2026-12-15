@@ -412,7 +412,7 @@ rclaim "$r_group" r-group-1 --project workgroup:example --no-probe
 route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000999 rocket] [slack] Example new rocket thread'
 check "a line that names a live project no map lists it under asks that project to claim it, and is not the prober's news" eval '
   [ "$status" -eq 0 ] && ! contains "Example new rocket thread" &&
-  jq -se "map(select(.text | contains(\"Example new rocket thread\")))[0].probe == \"claim\"" "$rocket_mailbox"/[0-9]*.json >/dev/null'
+  jq -se "map(select(.text | contains(\"Example new rocket thread\")))[0].text | contains(\"claim them: add their keys to your project\")" "$rocket_mailbox"/[0-9]*.json >/dev/null'
 route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000999] [slack] Example unlisted thread'
 check "a keyed line no map lists and no key of which names a project stays with the prober, without its keys" eval '
   contains "[slack] Example unlisted thread" && ! contains "[key "'
@@ -434,9 +434,42 @@ rocket_claim=$(lib holder_path "$routed" workgroup:example/rocket)
 cp "$rocket_claim" "$work/rocket-claim.json"
 jq 'del(.inbox)' "$work/rocket-claim.json" > "$rocket_claim"
 route_as "$group_claim" "$card"
-check "an owner whose watch reads no mailbox does not get the item; the prober keeps it and says why" eval '
-  contains "Example card copy" && contains "not routed" && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
+check "an owner whose watch reads no mailbox fails the routing: nothing is printed, nothing sent, for the watch to retry" eval '
+  [ "$status" -eq 5 ] && ! contains "Example card copy" && contains "cannot take its items now" && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
 cp "$work/rocket-claim.json" "$rocket_claim"
+
+cp "$CLAUDE_CONFIG_DIR/anderton/owners.json" "$work/owners.json"
+for bad in missing other-repo not-a-list; do
+  case $bad in
+    missing) rm -f "$CLAUDE_CONFIG_DIR/anderton/owners.json" ;;
+    other-repo) echo '{"/elsewhere": []}' > "$CLAUDE_CONFIG_DIR/anderton/owners.json" ;;
+    not-a-list) jq -n --arg root "$routed" '{($root): {}}' > "$CLAUDE_CONFIG_DIR/anderton/owners.json" ;;
+  esac
+  route_as "$group_claim" "$card"
+  check "keyed output with an ownership map that is $bad is a routing error, never local news" eval '
+    [ "$status" -eq 5 ] && ! contains "Example card copy" && contains "cannot be found"'
+done
+route_as "$group_claim" '[slack] Example item with no key'
+check "output with no keyed line needs no map" eval '[ "$status" -eq 0 ] && contains "Example item with no key"'
+cat > "$work/keyed-probe-2.sh" <<FAKE
+#!/usr/bin/env bash
+echo 2 > "\$ANDERTON_PROBE_STAGE/n"
+echo '$card'
+FAKE
+chmod +x "$work/keyed-probe-2.sh"
+rclaim "$r_group" r-group-1 --project workgroup:example --probe "$work/keyed-probe-2.sh" --probe-every 10
+rm -f "${group_claim%.json}.probe/last"
+rocket_count=$(mail_count "$rocket_mailbox")
+set +e
+out=$(printf '{"session_id":"r-group-1","cwd":"%s","hook_event_name":"Stop"}' "$routed" |
+  ANDERTON_PROBE_FAILURES=1 timeout 60 "$scripts/watch.sh" 2>&1)
+status=$?
+set -e
+check "the watch keeps a run whose routing failed pending: no item told, no bookmark moved, the failure said" eval '
+  [ "$status" -eq 2 ] && contains "probe failing: routing:" && ! contains "Example card copy" &&
+  [ "$(cat "${group_claim%.json}.probe/bookmarks/n")" = 1 ] && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
+rclaim "$r_group" r-group-1 --project workgroup:example --no-probe
+cp "$work/owners.json" "$CLAUDE_CONFIG_DIR/anderton/owners.json"
 
 end "$r_rocket"
 route_as "$(lib holder_path "$routed" "")" "$card" '[key rocket] [slack] Example rocket mention'
