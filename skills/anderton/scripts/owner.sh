@@ -45,7 +45,7 @@ EOF
 import glob, html, json, os, re, sys, urllib.parse
 path, root, claimed, keys = sys.argv[1], sys.argv[2], [s for s in sys.argv[3].split("\n") if s], sys.argv[4:]
 
-LINK = r"https://[A-Za-z0-9-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?([^\s|<>()]*))?"
+LINK = r"https://[A-Za-z0-9-]+\.[Ss][Ll][Aa][Cc][Kk]\.[Cc][Oo][Mm]/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?([^\s|<>()]*))?"
 
 def thread_of(m):
     thread = urllib.parse.parse_qs(html.unescape(m.group(4) or "")).get("thread_ts", [""])[0]

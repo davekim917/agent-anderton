@@ -422,7 +422,7 @@ check "a key two projects list stays with the prober and says why" eval 'contain
 printf 'Nothing listed yet.\n' > "$work/projects/comet/PROJECT.md"
 
 cp "$work/projects/rocket/PROJECT.md" "$work/rocket.md"
-printf -- '- https://example.slack.com/archives/C0EXAMPLE3/p1700000100000100\n' >> "$work/projects/rocket/PROJECT.md"
+printf -- '- https://example.SLACK.com/archives/C0EXAMPLE3/p1700000100000100\n' >> "$work/projects/rocket/PROJECT.md"
 route_as "$group_claim" '[key slack:C0EXAMPLE3:1700000100.000100] [slack] Example linked thread'
 check "a thread a map lists by its Slack link is that project's" eval '! contains "Example linked thread" && in_mailbox "$rocket_mailbox" "Example linked thread"'
 cp "$work/rocket.md" "$work/projects/rocket/PROJECT.md"

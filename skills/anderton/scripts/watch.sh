@@ -567,7 +567,8 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
   fi
   # The same words with no bookmark to move is a probe repeating itself: the holder has heard it. Words are the whole
   # output, before any cut or routing, so a new item past the cut, or handed to another role, is new.
-  if [ -n "$probe_news" ]; then probe_told=$(cksum < "$probe_run/out"); fi
+  # Without trailing newlines, as the watch has always summed what it told.
+  if [ -n "$probe_news" ]; then probe_told=$(printf '%s' "$(cat "$probe_run/out")" | cksum); fi
   if [ -n "$probe_news" ] && [ "$probe_told" = "$(cat "$probe_dir/told" 2>/dev/null)" ] && ! stage_moves; then
     probe_news="" probe_told=""
   fi
