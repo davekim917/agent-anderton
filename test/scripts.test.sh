@@ -2906,14 +2906,28 @@ jq -nc --argjson pid "$p_ex" --argjson at "$exec_ms" --arg cwd "$execd" \
 check "  as does one an earlier Claude Code wrote with no procStart, once its pid runs something else" \
   [ "$(role_liveness "$execd_record")" = vacant ]
 
-# Claude Code reads a watch's exit and wake through the Stop hook's reply channel, and its ends of that channel are
-# close-on-exec. reply_channel <name>: a fifo whose reader stands for Claude Code's end; sets $channel_reader.
+# Claude Code reads a watch's exit and wake through a socket pair per Stop hook, and its ends are close-on-exec.
+# reply_channel <out file> <command...>: runs the command with stdout and stderr on one end of a socket pair, the other
+# held by a separate process that copies what it reads into the file and stands for Claude Code's end; sets
+# $channel_end to that process, which closing the channel means ending. The command's own parent is not that process.
 reply_channel() {
-  rm -f "$work/$1.fifo"
-  mkfifo "$work/$1.fifo"
-  cat "$work/$1.fifo" > "$work/$1.out" &
-  channel_reader=$!
-  sleepers="$sleepers $channel_reader"
+  python3 -c 'import os, socket, sys
+a, b = socket.socketpair()
+if os.fork() == 0:
+    a.close()
+    os.dup2(b.fileno(), 1)
+    os.dup2(b.fileno(), 2)
+    os.execvp(sys.argv[2], sys.argv[2:])
+b.close()
+with open(sys.argv[1], "wb") as out:
+    while True:
+        data = a.recv(4096)
+        if not data:
+            break
+        out.write(data)
+        out.flush()' "$@" &
+  channel_end=$!
+  sleepers="$sleepers $channel_end"
 }
 until_gone() { # until_gone <pid>: true once that process has ended, within 30 seconds
   for _ in $(seq 1 300); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done
@@ -2927,17 +2941,17 @@ watch_named() { # watch_named <pid>: true once the role's watch file names that 
 # The watch from before the exec, its reply channel closed, ends; the next Stop's watch takes over.
 execd_as ex-1 "$claim_ms"
 export ANDERTON_WATCH_TICK=2
-reply_channel execd-old
-watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-old.fifo" 2>&1 &
-old_watch=$!
-sleepers="$sleepers $old_watch"
-check "fixture: the watch from before the exec holds the role's watch" watch_named "$old_watch"
+rm -f "${execd_record%.json}.watch"
+watch_in ex-1 "$execd" > "$work/execd-stop.json"
+reply_channel "$work/execd-old.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+for _ in $(seq 1 100); do [ ! -s "${execd_record%.json}.watch" ] || break; sleep 0.1; done
+old_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+check "fixture: the watch from before the exec holds the role's watch" eval '[ -n "$old_watch" ] && kill -0 "$old_watch"'
 execd_as ex-1 "$exec_ms"
-kill "$channel_reader"
+kill "$channel_end"
 check "a watch whose reply channel Claude Code closed ends" until_gone "$old_watch"
 kill "$old_watch" 2>/dev/null || true
-set +e; wait "$old_watch"; old_status=$?; set -e
-check "  waking no one" eval '[ "$old_status" -ne 2 ] && ! grep -q "Anderton watch" "$work/execd-old.out"'
+check "  waking no one" eval '! grep -q "Anderton watch" "$work/execd-old.out"'
 export ANDERTON_WATCH_TICK=0.05
 registry "$p_ea" waiting "permission prompt"
 set +e
