@@ -578,8 +578,9 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
     probe_news="" probe_told=""
   fi
   if [ "$status" = 0 ]; then
-    # A run with keyed lines has succeeded only once they are routed (route_probe).
-    { [ -n "$probe_news" ] && grep -q '^\[key ' "$probe_run/out" 2>/dev/null; } || rm -f "$probe_dir/failures"
+    # A run with keyed lines has succeeded only once they are routed (route_probe); one repeating them unrouted, as
+    # already told, keeps the count where it was.
+    grep -q '^\[key ' "$probe_run/out" 2>/dev/null || rm -f "$probe_dir/failures"
     return 0
   fi
   count_probe_failure

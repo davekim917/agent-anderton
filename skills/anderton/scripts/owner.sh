@@ -130,7 +130,13 @@ resolve() {
   found=$(map_lookup "$r" "$@") || return 1
   kind=${found%%$'\t'*} scope=${found#*$'\t'}
   case $kind in
-    mapped) owner_chain "$r" "$scope" ;;
+    mapped)
+      # Listed by a project whose chain has no live holder at all: an owner exists, none can take it.
+      owner_chain "$r" "$scope" || {
+        echo "$scope and every role above it have no live holder" >&2
+        return 6
+      }
+      ;;
     named)
       if rec=$(live_role "$r" "$scope"); then
         printf 'claim\t%s\n' "$rec"
@@ -144,6 +150,11 @@ resolve() {
       ;;
     *) return 3 ;;
   esac
+}
+
+# who <claim>: its holder's name, or the claim file when that cannot be read.
+who() {
+  claim_name "$1" 2>/dev/null || printf '%s\n' "$1"
 }
 
 # The text that marks an item kept here because it could not go to its owner, for the holder who reads it.
@@ -161,15 +172,16 @@ not_routed() { # not_routed <owner> <why> <line>
 # flagged NOT ROUTED, and stderr's last line is "not routed <n>: <why>". A first line ending in " probe:" is the
 # output's heading, left out when nothing else is printed. Exit 1 when it cannot work at all.
 route() {
-  local self=$1 r reach scope line n=0 heading="" tmp keys text out status why id kind claim dest pair mailbox
-  local troot tscope fresh bid unrouted=0 last_why=""
+  local self=$1 r reach sub scope line n=0 heading="" tmp keys keylist text out status why id kind claim dest pair mailbox
+  local troot tscope fresh bid stamp unrouted=0 unmarked=0 last_why=""
   r=$(jq -er '.root | select(type == "string" and . != "")' "$self" 2>/dev/null) || {
     echo "the claim $self names no repository" >&2
     return 1
   }
   scope=$(jq -r '.scope // ""' "$self")
-  reach=${scope%%/*}
-  [ -n "$reach" ] || reach=$scope
+  # A scope whose part before the first "/" is empty is a workgroup of its own, with nothing under it.
+  reach=${scope%%/*} sub=/
+  if [ -z "$reach" ]; then reach=$scope sub=""; fi
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/anderton-route.XXXXXX")
   : >"$tmp/kept"
   : >"$tmp/forward"
@@ -189,13 +201,21 @@ route() {
     keys=${keys%%\] *}
     text=${line#*\] }
     status=0
-    # shellcheck disable=SC2086 # the keys are one word each, never a pattern
-    out=$(set -f; resolve "$r" $keys 2>"$tmp/why") || status=$?
+    # Split on spaces, never globbed: a key is not a pattern.
+    read -r -a keylist <<EOF
+$keys
+EOF
+    out=$(resolve "$r" ${keylist[@]+"${keylist[@]}"} 2>"$tmp/why") || status=$?
     why=$(grep . "$tmp/why" | tail -n 1) || why=""
     case $status in
       0) ;;
       3)
         printf '%s\n' "$text" >>"$tmp/kept"
+        continue
+        ;;
+      6)
+        not_routed "a project whose roles have no live holder" "$why" "$line" >>"$tmp/kept"
+        unrouted=$((unrouted + 1)) last_why="[key $keys]: $why"
         continue
         ;;
       4)
@@ -223,7 +243,7 @@ route() {
       unrouted=$((unrouted + 1)) last_why="the claim $claim vanished while this ran"
       continue
     fi
-    if [ -n "$reach" ] && [ "$dest" != "$reach" ] && case $dest in "$reach"/*) false ;; *) true ;; esac; then
+    if [ -n "$reach" ] && [ "$dest" != "$reach" ] && { [ -z "$sub" ] || case $dest in "$reach"/*) false ;; *) true ;; esac; }; then
       printf 'NOT FORWARDED (belongs to %s, outside this role'"'"'s workgroup, %s; only the repository'"'"'s Anderton forwards across workgroups, so hand it to that one with role-message.sh, and never report it to the user as your own news): %s\n' \
         "${dest:-the repository}" "$reach" "$line" >>"$tmp/kept"
       echo "not forwarded: [key $keys] belongs to ${dest:-the repository}, outside workgroup $reach" >&2
@@ -239,8 +259,8 @@ route() {
     if ! troot=$(jq -er 'select(.inbox == "mailbox-1") | .root | select(type == "string" and . != "")' "$claim" 2>/dev/null) ||
       ! tscope=$(jq -er '.scope // ""' "$claim" 2>/dev/null); then
       why="its claim cannot take items now (released, or on a version whose watch reads no mailbox)"
-      while IFS=$'\t' read -r _ _ _ line; do not_routed "$(claim_name "$claim")" "$why" "$line" >>"$tmp/kept"; done <"$tmp/items"
-      unrouted=$((unrouted + $(wc -l <"$tmp/items"))) last_why="$(claim_name "$claim"): $why"
+      while IFS=$'\t' read -r _ _ _ line; do not_routed "$(who "$claim")" "$why" "$line" >>"$tmp/kept"; done <"$tmp/items"
+      unrouted=$((unrouted + $(wc -l <"$tmp/items"))) last_why="$(who "$claim"): $why"
       continue
     fi
     mailbox=$(mailbox_dir "$troot" "$tscope")
@@ -252,26 +272,38 @@ route() {
     find "$mailbox/.taken" -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} + 2>/dev/null || true
     [ -s "$tmp/fresh" ] || continue
     if [ "$kind" = claim ]; then
-      printf "Items %s's probe found that name your project, and no map of it lists their keys. If they are your project's, claim them: add their keys to your project's map. Nothing has been answered or approved.\n\n" "$(claim_name "$self")" >"$tmp/body"
+      printf "Items %s's probe found that name your project, and no map of it lists their keys. If they are your project's, claim them: add their keys to your project's map. Nothing has been answered or approved.\n\n" "$(who "$self")" >"$tmp/body"
       cut -f 2- "$tmp/fresh" >>"$tmp/body"
     else
-      printf "Items %s's probe found that are yours: their keys put them in your scope. Nothing has been answered or approved.\n\n" "$(claim_name "$self")" >"$tmp/body"
+      printf "Items %s's probe found that are yours: their keys put them in your scope. Nothing has been answered or approved.\n\n" "$(who "$self")" >"$tmp/body"
       cut -f 2- "$tmp/fresh" | sed 's/^\[key [^]]*\] //' >>"$tmp/body"
     fi
     bid=$(cut -f 1 "$tmp/fresh" | git hash-object --stdin)
+    stamp=$(message_stamp) && stamp=${stamp%% *} || stamp=""
     fresh=$(wc -l <"$tmp/fresh" | tr -d ' ')
-    if ! jq -nc --arg id "$bid" --arg from "$(claim_name "$self")" --arg scope "$scope" --arg root "$r" --rawfile body "$tmp/body" \
+    if ! jq -nc --arg id "$bid" --arg from "$(who "$self")" --arg scope "$scope" --arg root "$r" --rawfile body "$tmp/body" \
       --arg kind "$kind" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
       {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: ($body | rtrimstr("\n")),
        sentAt: $at, probe: $kind}' >"$tmp/message" ||
-      ! mailbox_put "$troot" "$tscope" "$(message_stamp | cut -d' ' -f1)" "$bid" "$(cat "$tmp/message")" >/dev/null; then
+      ! case $stamp in [0-9]*) true ;; *) false ;; esac ||
+      ! mailbox_put "$troot" "$tscope" "$stamp" "$bid" "$(cat "$tmp/message")" >/dev/null; then
       why="its mailbox could not be written"
-      while IFS=$'\t' read -r _ line; do not_routed "$(claim_name "$claim")" "$why" "$line" >>"$tmp/kept"; done <"$tmp/fresh"
-      unrouted=$((unrouted + fresh)) last_why="$(claim_name "$claim"): $why"
+      while IFS=$'\t' read -r _ line; do not_routed "$(who "$claim")" "$why" "$line" >>"$tmp/kept"; done <"$tmp/fresh"
+      unrouted=$((unrouted + fresh)) last_why="$(who "$claim"): $why"
+      continue
+    fi
+    # Released while this ran, its role may never read the mailbox again: the items come here as well.
+    if [ "$(jq -r '[.root, (.scope // "")] | @tsv' "$claim" 2>/dev/null)" != "$(printf '%s\t%s' "$troot" "$tscope")" ]; then
+      why="its claim was released while this ran"
+      while IFS=$'\t' read -r _ line; do not_routed "$(who "$claim")" "$why" "$line" >>"$tmp/kept"; done <"$tmp/fresh"
+      unrouted=$((unrouted + fresh)) last_why="$(who "$claim"): $why"
       continue
     fi
     while IFS=$'\t' read -r id _; do
-      mkdir -p "$mailbox/.taken/$id" 2>/dev/null || echo "could not mark item $id taken in $mailbox: a later run may send it again" >&2
+      if ! mkdir -p "$mailbox/.taken/$id" 2>/dev/null; then
+        unmarked=$((unmarked + 1))
+        echo "could not mark item $id taken in $mailbox: a later run may send it again" >&2
+      fi
     done <"$tmp/fresh"
   done <<EOF
 $(cut -f 1,2 "$tmp/forward" | awk '!seen[$0]++')
@@ -279,7 +311,10 @@ EOF
   if [ -n "$heading" ] && [ -s "$tmp/kept" ]; then printf '%s\n' "$heading"; fi
   cat "$tmp/kept"
   rm -rf "$tmp"
-  if [ "$unrouted" -gt 0 ]; then echo "not routed $unrouted: $last_why" >&2; fi
+  if [ "$unmarked" -gt 0 ] && [ "$unrouted" = 0 ]; then
+    last_why="$unmarked item(s) sent but not marked taken; a later run may send them again"
+  fi
+  if [ "$unrouted" -gt 0 ] || [ "$unmarked" -gt 0 ]; then echo "not routed $unrouted: $last_why" >&2; fi
   return 0
 }
 

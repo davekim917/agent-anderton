@@ -471,6 +471,23 @@ route_as "$group_claim" "$partial_other"
 check "and that one reaches its owner once it can" eval 'in_mailbox "$other_mailbox" "Example partial for other" && ! contains "NOT ROUTED"'
 rm -f "$work/projects/other/PROJECT.md"
 
+# A scope with nothing before its first "/" is a workgroup of its own: it forwards to nothing under it.
+spawn; r_slash=$pid; rsession "$r_slash" r-slash-1 r-slash; rclaim "$r_slash" r-slash-1 --project /alpha
+spawn; r_slash2=$pid; rsession "$r_slash2" r-slash2-1 r-slash2; rclaim "$r_slash2" r-slash2-1 --project /alpha/child
+route_as "$(lib holder_path "$routed" /alpha)" '[key /alpha/child] [slack] Example for a slash scope'
+check "a role whose scope starts with / forwards nothing, even to a scope under it" eval '
+  contains "NOT FORWARDED (belongs to /alpha/child" && ! in_mailbox "$(lib mailbox_dir "$routed" /alpha/child)" "Example for a slash scope"'
+end "$r_slash"
+end "$r_slash2"
+
+# A mailbox that takes an item but cannot mark it taken could take it again next run: that is said, and alerts.
+mkdir -p "$rocket_mailbox/.taken"
+chmod 555 "$rocket_mailbox/.taken"
+route_as "$group_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example unmarkable item'
+chmod 755 "$rocket_mailbox/.taken"
+check "an item sent but not marked taken is said as a routing failure" eval '
+  in_mailbox "$rocket_mailbox" "Example unmarkable item" && contains "not routed 0: 1 item(s) sent but not marked taken"'
+
 # A role holding a scope forwards only inside its own workgroup; what belongs elsewhere stays with it, said and logged.
 spawn; r_far=$pid; rsession "$r_far" r-far-1 r-far; rclaim "$r_far" r-far-1 --project workgroup:faraway
 route_as "$(lib holder_path "$routed" workgroup:faraway)" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example from another workgroup'
@@ -562,6 +579,12 @@ check "with no live project or workgroup holder, the item's owner is the reposit
 route_as "$other_claim" "$card"
 check "which a project's probe, being inside one workgroup, does not forward to: it keeps the item flagged NOT FORWARDED" eval '
   contains "NOT FORWARDED (belongs to the repository, outside this role" && ! in_mailbox "$repo_mailbox" "Example card copy"'
+# Every role of the chain gone: the item has an owner no one can take it for, and says so rather than pass as news.
+end "$r_repo"
+route_as "$other_claim" '[key slack:C0EXAMPLE1:1700000000.000100] [slack] Example orphaned item'
+check "an item whose project and every role above it have no live holder reaches the prober flagged NOT ROUTED" eval '
+  contains "NOT ROUTED (belongs to a project whose roles have no live holder" && contains "Example orphaned item" && contains "not routed 1: "'
+
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures roles check(s) failed"
