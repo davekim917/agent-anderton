@@ -1086,18 +1086,32 @@ holder_path() {
 }
 
 # True when registry entry $1 is the live process that holder record $2 names. A pid alone would
-# also match a later process given the same pid, so the start times must agree; a record written by
-# an earlier version has none, and then the process must have started before the claim.
+# also match a later process given the same pid, so the session or the start times must agree; a record written by
+# an earlier version has neither start time, and then the process must have started before the claim. Claude Code's
+# in-place update execs the process, which keeps its pid and session and writes a new startedAt: the same session in
+# its registered live process is still the holder. A pid reused by another session has its own id and start time.
 is_holder() {
   if [ ! -f "$1" ] || [ ! -f "$2" ]; then return 1; fi
   jq -en --slurpfile reg "$1" --slurpfile rec "$2" '
     $reg[0] as $s | $rec[0] as $r
     | ($r.provider // "claude") == "claude" and $s.pid == $r.pid
-      and (if $s.startedAt == null then true
-           elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
-           else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
-           end)' >/dev/null 2>&1 &&
+      and ((($r.sessionId // "") != "" and $s.sessionId == $r.sessionId)
+           or (if $s.startedAt == null then true
+               elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
+               else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
+               end))' >/dev/null 2>&1 &&
     registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
+}
+
+# True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:
+# its process was exec'd or restarted in place since it claimed. claim.sh --rebind records the new one.
+claim_restarted() {
+  local p
+  [ "$(record_provider "$1")" = claude ] || return 1
+  p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
+  [ -n "$p" ] && is_holder "$sessions/$p.json" "$1" || return 1
+  jq -en --slurpfile reg "$sessions/$p.json" --slurpfile rec "$1" '
+    ($reg[0].startedAt | type) == "number" and ($reg[0].startedAt | floor) != (($rec[0].startedAt // -1) | floor)' >/dev/null 2>&1
 }
 
 # The mailbox of repository $1's role, or of its scope $2's: one file per message another Anderton sent it, named

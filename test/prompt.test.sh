@@ -393,9 +393,9 @@ jq -c '.startedAt += 7000' "$work/side.bak" > "$side_reg"
 prompt_as lead side-worker yes "$fp_sw"
 check "while its Anderton restarts in place, the repository's Anderton still may not answer its worker" \
   eval '[ "$status" -eq 3 ] && [ ! -s "$work/hook.sw.rc" ]'
-ask side-worker swr '{"command":"touch during-restart"}'
-check "  and the worker's hook hands nothing over while its Anderton can't answer" \
-  eval 'ends_soon swr && ! request_for "touch during-restart" >/dev/null 2>&1'
+relay_wait=3 ask side-worker swr '{"command":"touch during-restart"}'
+check "  while the worker's hook hands its request to that Anderton, which still holds the role" \
+  eval 'request_for "touch during-restart" >/dev/null && hook_done swr && [ -z "$(hook_says swr)" ]'
 sw_record="$CLAUDE_CONFIG_DIR/anderton/workers/side-worker.json"
 cp "$sw_record" "$work/sw.bak"
 jq -c 'del(.spawnerScope)' "$work/sw.bak" > "$sw_record"
@@ -449,6 +449,19 @@ sleep 2.5
 check "  and so is one offered before its claim rebound" eval 'receipt_is "$req_swb" 0b1b notyours && [ ! -s "$work/hook.swb.rc" ]'
 prompt_as side side-worker yes "$(sha "$req_swb")"
 check "  while an answer under the rebound claim is handed over" eval '[ "$status" -eq 0 ] && hook_done swb && allowed swb'
+cp "$work/side-claim.bak" "$side_claim"
+cp "$work/side-reg.bak" "$side_reg"
+
+# Claude Code's in-place update execs the Anderton's process: the same pid, session and procStart, a new startedAt. It
+# still answers its worker, and its first answer records the new start time in its claim.
+if [ -r "/proc/$pid_side/stat" ]; then side_proc=$(cut -d' ' -f22 "/proc/$pid_side/stat")
+else side_proc=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$pid_side" | sed 's/^ *//; s/ *$//'); fi
+jq -c --arg ps "$side_proc" '.startedAt += 172800000 | .procStart = $ps' "$work/side-reg.bak" > "$side_reg"
+ask side-worker swx '{"command":"touch after-the-exec"}'
+req_swx=$(request_for "touch after-the-exec")
+prompt_as side side-worker yes "$(sha "$req_swx")"
+check "an Anderton exec'd in place answers its worker's request" eval '[ "$status" -eq 0 ] && hook_done swx && allowed swx'
+check "  and its claim records its new start time" [ "$(jq -r .startedAt "$side_claim")" = "$(jq -r .startedAt "$side_reg")" ]
 cp "$work/side-claim.bak" "$side_claim"
 cp "$work/side-reg.bak" "$side_reg"
 

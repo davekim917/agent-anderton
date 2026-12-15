@@ -2058,7 +2058,7 @@ check "without ps, a scope's holder's repeat is allowed" [ "$status" -eq 0 ]
 # A holder record whose process has gone, and whose pid a later session now has, names no holder.
 holder_file=$(holder_path "$epsilon")
 cp "$holder_file" "$work/epsilon-holder.bak"
-jq -c '.startedAt = 1' "$holder_file" > "$holder_file.tmp" && mv "$holder_file.tmp" "$holder_file"
+jq -c '.startedAt = 1 | .sessionId = "gone-1"' "$holder_file" > "$holder_file.tmp" && mv "$holder_file.tmp" "$holder_file"
 gate eeo-1 "$epsilon" epsilon-host '"Got it."'
 check "a stale holder record holds nothing" [ "$status" -eq 0 ]
 gate eeo-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_eh.sock" '"Got it."'
@@ -2378,7 +2378,7 @@ check "the repository's Anderton no longer hears about that worker" eval '! cont
 check "but still hears about every other session" contains "=== other (worker)  $watched"
 scope_file=$(holder_path "$(project_root "$watched")" lead)
 cp "$scope_file" "$work/scope-holder.bak"
-jq -c '.startedAt = 1' "$scope_file" > "$scope_file.tmp" && mv "$scope_file.tmp" "$scope_file"
+jq -c '.startedAt = 1 | .sessionId = "gone-1"' "$scope_file" > "$scope_file.tmp" && mv "$scope_file.tmp" "$scope_file"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
 check "once the project's Anderton is gone, its worker reaches the repository's" contains "=== lead-worker (worker)"
 mv "$work/scope-holder.bak" "$scope_file"
@@ -2860,6 +2860,60 @@ registry "$p_rb" waiting "input needed"
 resume_run rs-2
 check "so a resume after /clear takes the role back too" eval '[ "$(jq -r .pid "$resumed_record")" = "$p_new2" ] && [ "$status" -eq 2 ]'
 registry "$p_rb" idle
+unset ANDERTON_WATCH_TICK
+
+# Claude Code's in-place update execs its process: the same pid, session and procStart, a new registry startedAt.
+export ANDERTON_WATCH_TICK=0.05
+now_ms="$(date +%s)000"
+execd="$work/execd"
+mkdir -p "$execd"
+git -C "$execd" init -q
+execd_record=$(holder_path "$(project_root "$execd")")
+spawn; p_ex=$pid
+execd_as() { # execd_as <session id> <startedAt ms> [procStart]: the holder's registry entry as Claude Code writes it
+  session "$p_ex" "$1" "$execd" exec-holder "$2"
+  with_proc_start "$p_ex" "${3:-$(claude_proc_start "$p_ex")}"
+}
+execd_as ex-1 "$now_ms"
+spawn; p_ea=$pid; session "$p_ea" ea-1 "$execd" exec-asker
+transcript ea-1 "$recent" asking "Before the question."
+jq -nc --arg d "$execd" '{name: "exec-asker", dir: $d, spawner: "exec-holder"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/exec-asker.json"
+(cd "$execd" && env CLAUDE_PID="$p_ex" CLAUDE_CODE_SESSION_ID=ex-1 "$scripts/claim.sh" >/dev/null)
+claim_ms=$(jq -r .startedAt "$execd_record")
+exec_ms="$(( $(date +%s) + 172800 ))000"
+execd_as ex-1 "$exec_ms"
+check "a holder exec'd in place under the same session keeps its claim live" [ "$(claim_state "$execd_record")" = live ]
+check "  and its tools still find its claim" \
+  eval '[ "$(cd "$execd" && CLAUDE_PID="$p_ex" CLAUDE_CODE_SESSION_ID=ex-1 bash -c ". \"\$1/session-lib.sh\" && caller_claim \"\$(invoking_root)\"" _ "$scripts")" = "$execd_record" ]'
+execd_as ex-other "$exec_ms"
+check "its pid registered for another session does not hold it" [ "$(claim_state "$execd_record")" = gone ]
+execd_as ex-1 "$exec_ms" "Thu Jan  1 00:00:07 1970"
+check "nor does a stale entry of its session whose pid now runs another process" [ "$(claim_state "$execd_record")" = gone ]
+
+# The watch the Stop hook started before the exec cannot be heard after it: it leaves, and the next Stop's watch takes
+# over, even while the old one is still between scans.
+execd_as ex-1 "$claim_ms"
+export ANDERTON_WATCH_TICK=2
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-old.out" 2>&1 &
+old_watch=$!
+sleepers="$sleepers $old_watch"
+for _ in $(seq 1 30); do
+  [ ! -s "${execd_record%.json}.watch" ] || break
+  sleep 0.1
+done
+export ANDERTON_WATCH_TICK=0.05
+execd_as ex-1 "$exec_ms"
+registry "$p_ea" waiting "permission prompt"
+set +e
+out=$(watch_in ex-1 "$execd" | "$scripts/watch.sh" 2>&1)
+status=$?
+set -e
+check "after the exec the next Stop's watch wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== exec-asker (worker)  $execd"'
+check "  and rebinds the claim to the new start time" [ "$(jq -r .startedAt "$execd_record")" = "$exec_ms" ]
+check "the watch from before the exec leaves" watch_gone "$old_watch"
+set +e; wait "$old_watch"; old_status=$?; set -e
+check "  waking no one" eval '[ "$old_status" -ne 2 ] && [ ! -s "$work/execd-old.out" ]'
+registry "$p_ea" idle
 unset ANDERTON_WATCH_TICK
 
 # A background session Claude Code also registers is one session, not two.

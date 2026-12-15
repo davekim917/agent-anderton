@@ -349,7 +349,7 @@ EOF
       is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   if [ -n "$record" ]; then
-    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ]; then rebind "$record" || true; fi
+    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" || true; fi
   else
     while IFS= read -r r; do
       [ -n "$r" ] || continue
@@ -364,11 +364,16 @@ EOF
     exit $?
   fi
 fi
+# The start time Claude Code registered for the process this Stop hook runs under. Its ends of the hook's pipes are
+# close-on-exec, so once an in-place update or restart execs the process and registers a new start time, nothing hears
+# this watch: it leaves, and the next Stop's watch takes the role's watch.
+held_start=""
+if [ "$runtime" = claude ]; then held_start=$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null); fi
 still_holds_role() {
   case $runtime in
     agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
     codex) caller_matches_claim "$record" ;;
-    *) is_holder "$reg" "$record" ;;
+    *) is_holder "$reg" "$record" && [ "$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null)" = "$held_start" ] ;;
   esac
 }
 # The staged notice, by its id, has reached the agy holder once a listener started with its id (agy_listen): nothing
@@ -411,7 +416,7 @@ mkdir -p "$holders" 2>/dev/null || exit 0
 # once at its start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
 watch_for=$pid
 if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity" | jq -r '.[1]')"; fi
-take_watch() { (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" > "$watcher") 2>/dev/null; }
+take_watch() { (set -C; printf '%s %s %s %s%s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" "${held_start:+ $held_start}" > "$watcher") 2>/dev/null; }
 watch_owner() { local p=""; { read -r p _ < "$watcher"; } 2>/dev/null; printf '%s' "$p"; }
 # Claude Code hears a hook's exit through the process that started it, so a watch that lost that process wakes no one.
 orphaned() { # orphaned <pid> <the parent it started under>
@@ -428,8 +433,8 @@ same_script() { # same_script <command line>: true when it runs this watch.sh, f
 until take_watch; do
   still_holds_role || exit 0
   other=""; owner=""; parent=""
-  other_start=""
-  { read -r other owner parent other_start < "$watcher"; } 2>/dev/null
+  other_start="" other_held=""
+  { read -r other owner parent other_start other_held < "$watcher"; } 2>/dev/null
   # -ww: ps cuts its output at COLUMNS even into a pipe, and a cut path makes a live watch look dead.
   command=$(ps -ww -o command= -p "${other:-0}" 2>/dev/null)
   case $command in
@@ -439,8 +444,10 @@ until take_watch; do
       # An agy watch an earlier version of this script started records no start time, so what it runs cannot read as
       # its claim: it is replaced too.
       # And an agy watch that types: one whose inbox file does not name it predates the listener.
+      # And a Claude holder's watch from before its process was exec'd, which no one hears.
       elif ! same_script "$command" || { [ "$runtime" = agy ] &&
-        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; }; then
+        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; } ||
+        { [ "$runtime" = claude ] && [ "$owner" = "$watch_for" ] && [ "$other_held" != "$held_start" ]; }; then
         # A watch from another install of the plugin, one an update or a reload left running, would keep the job
         # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
         kill -TERM "$other" 2>/dev/null
@@ -1015,10 +1022,8 @@ EOF
       fi
     else
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
-      if [ -n "$peer" ]; then
-        still_holds_role || exit 0
-        mark_peer_attempt
-      fi
+      still_holds_role || exit 0
+      if [ -n "$peer" ]; then mark_peer_attempt; fi
       message >&2
       commit_blocked
       commit_probe
