@@ -357,22 +357,22 @@ Codex session, wait until its Anderton directions have finished.
 without both, and you are the one holding the user's actual words. A model or level the
 user named wins. Otherwise judge the work, whatever words they used:
 - **Mechanical or lookup** (a rename, a version or config change, a fix you can state in
-  one sentence, gathering facts): the lighter model when the list has one, at `low`.
-- **Building** (a feature or fix with a clear definition of done): the strongest model on
-  the list, at `medium` or `high` in proportion to its size and risk.
+  one sentence, gathering facts): the last model on the list when it has more than one, at `low`.
+- **Building** (a feature or fix with a clear definition of done): the first model on
+  the list, the strongest, at `medium` or `high` in proportion to its size and risk.
 - **Design or architecture** (an ambiguous investigation, a data model or module boundary,
   a migration, many interacting parts, or any request for unusual care such as "don't
-  miss anything"): the strongest model, at `xhigh`.
-- **Review** of a plan or another worker's PR: the strongest model, at `high`, or `xhigh`
+  miss anything"): the first model, at `xhigh`.
+- **Review** of a plan or another worker's PR: the first model, at `high`, or `xhigh`
   for a risky change.
 - `max`: only when the user asks for it.
 
 The worker runs on your own runtime unless the user names another (`--provider`), and the
-model must be on that runtime's list. The built-in lists: Claude `opus` (strongest) and
-`sonnet` (lighter); Codex and agy `default`, the model their own configuration names, so
+model must be on that runtime's list, which runs from strongest to lightest. The built-in
+lists: Claude `opus`, then `sonnet`; Codex and agy `default`, the model their own configuration names, so
 out of the box a Codex or agy worker varies only by effort. The user changes the lists in
 `anderton/models.json` under the Claude config directory (`~/.claude/anderton/models.json`
-unless `CLAUDE_CONFIG_DIR` is set), for example `{"claude": ["opus", "sonnet", "haiku"]}`.
+unless `CLAUDE_CONFIG_DIR` is set), for example `{"claude": ["opus", "sonnet", "haiku"]}`, listing the strongest first.
 A runtime the file names uses its list in place of the built-in one, so to extend a list,
 repeat the built-in ids beside the new ones; a runtime it leaves out keeps the built-in
 list. An agy model id names its own effort, so with one `spawn.sh` passes agy no

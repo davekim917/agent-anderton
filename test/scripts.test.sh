@@ -3981,6 +3981,8 @@ check "recording it as an agy worker in that pane, bound to the session herdr re
   [ "$(jq -r '"\(.provider) \(.pane) \(.agyInstance)"' "$agy_record")" = "agy w9:p5 agy-session-1" ]
 check "with its model, and no effort, since the id names the one agy runs" [ "$(jq -c '[.model, .effort]' "$agy_record")" = '["gemini-example",null]' ]
 check "which the start message says" contains "on model gemini-example with the effort its id names"
+out=$(cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/waiting.sh" --workers)
+check "and waiting.sh --workers says the id names it" contains "$agy_record	agy, model gemini-example, effort named by the model id"
 check "with what agy loads hooks from, as it started" grep -qF "$work/wt-agy-worker/.agent/hooks.json	absent" "${agy_record%.json}.agy-config"
 # The same worker as a Codex record, so the sweep's own selection is what keeps the agy one out.
 jq -c '.name = "cx-control" | .provider = "codex"' "$agy_record" > "$CLAUDE_CONFIG_DIR/anderton/workers/cx-control.json"

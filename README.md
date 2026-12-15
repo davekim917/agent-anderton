@@ -714,7 +714,7 @@ startup details for the operator. Existing background sessions use `claude attac
   flag, so it runs the model its own configuration names. The built-in lists use family aliases, never
   versioned ids, so they follow each CLI's current model: Claude `opus` and `sonnet`, Codex and agy
   `default`. To change them, write `~/.claude/anderton/models.json` (under `$CLAUDE_CONFIG_DIR` when
-  set), a JSON object of lists keyed by runtime, such as `{"claude": ["opus", "sonnet", "haiku"], "codex":
+  set), a JSON object of lists keyed by runtime, each strongest first, since the skill's rubric reads the first id as the strongest and the last as the lightest, such as `{"claude": ["opus", "sonnet", "haiku"], "codex":
   ["default", "<model id>"]}`. A runtime the file names uses its list in place of the built-in one,
   so to extend a list, repeat the built-in ids; a runtime it leaves out keeps the built-in list. A file
   that is not that shape, with a key other than `claude`, `codex` or `agy` or an id that is empty,
