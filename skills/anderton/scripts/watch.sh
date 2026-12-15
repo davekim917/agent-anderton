@@ -314,10 +314,6 @@ elif [ "${1:-}" = --agy ]; then
   pid=$sid
   reg=""
 else
-  # The start time Claude Code registered for the process this Stop hook runs under, read before anything else, so it
-  # is the one that process had when it started the hook and not one an exec since then wrote.
-  hook_start=""
-  case ${CLAUDE_PID:-} in '' | *[!0-9]*) ;; *) hook_start=$(jq -r '.startedAt // empty | floor' "$sessions/$CLAUDE_PID.json" 2>/dev/null) ;; esac
   input=$(cat)
   # The Claude Code process this Stop hook runs under, before the watch sets CLAUDE_PID to the holder's.
   hook_pid=${CLAUDE_PID:-}
@@ -368,19 +364,11 @@ EOF
     exit $?
   fi
 fi
-# The registered start time of the process this Stop hook runs under. Its ends of the hook's pipes are close-on-exec,
-# so once an in-place update or restart execs the process and registers a new start time, nothing hears this watch: it
-# leaves, and the next Stop's watch takes the role's watch.
-held_start=""
-if [ "$runtime" = claude ]; then
-  if [ -n "$hook_start" ] && [ "${hook_pid:-}" = "$pid" ]; then held_start=$hook_start
-  else held_start=$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null); fi
-fi
 still_holds_role() {
   case $runtime in
     agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
     codex) caller_matches_claim "$record" ;;
-    *) is_holder "$reg" "$record" && [ "$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null)" = "$held_start" ] ;;
+    *) is_holder "$reg" "$record" ;;
   esac
 }
 # The staged notice, by its id, has reached the agy holder once a listener started with its id (agy_listen): nothing
@@ -419,15 +407,80 @@ started=$(date +%s)
 last_liveness_check=0
 mkdir -p "$holders" 2>/dev/null || exit 0
 [ -w "$holders" ] || exit 0
-# Who the watch serves, in its lock: for agy, the claim's session and the agy process holding it, from the identity read
-# once at its start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
+# Who the watch serves: for agy, the claim's session and the agy process holding it, from the identity read once at its
+# start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
 watch_for=$pid
-# For Claude, the holder's process and its registered start time, so a watch from before an exec waits for the old one
-# to leave, as an agy resume's does.
 if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity" | jq -r '.[1]')"; fi
-if [ "$runtime" = claude ] && [ -n "$held_start" ]; then watch_for="$pid@$held_start"; fi
-take_watch() { (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" > "$watcher") 2>/dev/null; }
-watch_owner() { local p=""; { read -r p _ < "$watcher"; } 2>/dev/null; printf '%s' "$p"; }
+# One watch per role: it holds an OS lock on $watcher.flock for as long as it runs, and the kernel releases the lock when
+# the process holding it ends, so there is no lock file to judge or clear. A python3 helper holds it, through a
+# descriptor no other child of this watch inherits, and ends when this watch does. $watcher names the holder for
+# readers (agy's watch checks, waiting.sh): this watch's pid, who it serves, the parent it started under, its start.
+# For a Claude holder the helper also watches the Stop hook's reply channel, the descriptors Claude Code reads this
+# watch's exit and wake through: once Claude Code has closed its end (its ends are close-on-exec, so an in-place update
+# closes them, and so does its exit), nothing can hear this watch, and the helper ends it.
+watch_lock_helper='
+import fcntl, os, select, signal, stat, sys, time
+path, watch, wait, monitor = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4] == "1"
+fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+end = time.time() + wait
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        if time.time() >= end or os.getppid() != watch:
+            sys.exit(1)
+        time.sleep(0.1)
+os.write(1, b"locked\n")
+os.close(1)
+channels = []
+if monitor:
+    for c in (3, 4):
+        try:
+            mode = os.fstat(c).st_mode
+        except OSError:
+            continue
+        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+            channels.append(c)
+poller = select.poll()
+for c in channels:
+    poller.register(c, 0)
+closed = select.POLLHUP | select.POLLERR | select.POLLNVAL
+while os.getppid() == watch:
+    if channels:
+        events = poller.poll(250)
+    else:
+        time.sleep(0.25)
+        events = []
+    if any(e & closed for _, e in events):
+        os.kill(watch, signal.SIGTERM)
+        for _ in range(10):
+            time.sleep(0.1)
+            if os.getppid() != watch:
+                break
+        else:
+            os.kill(watch, signal.SIGKILL)
+        while os.getppid() == watch:
+            time.sleep(0.05)
+        break
+'
+lock_pid=""
+# watch_lock <seconds>: takes the role's lock, waiting at most that long; sets lock_pid to the helper holding it.
+watch_lock() {
+  local dir ready="" monitor=0
+  [ "$runtime" = claude ] && [ "$parent_pid" != 0 ] && monitor=1
+  dir=$(mktemp -d "$holders/.watch-lock.XXXXXX") || return 1
+  if ! mkfifo "$dir/ready"; then rm -rf "$dir"; return 1; fi
+  python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$1" "$monitor" 3>&2 4>&1 2>/dev/null >"$dir/ready" </dev/null &
+  lock_pid=$!
+  read -r ready <"$dir/ready" || ready=""
+  rm -rf "$dir"
+  [ "$ready" = locked ] && return 0
+  wait "$lock_pid" 2>/dev/null
+  lock_pid=""
+  return 1
+}
+holds_lock() { [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; }
 # Claude Code hears a hook's exit through the process that started it, so a watch that lost that process wakes no one.
 orphaned() { # orphaned <pid> <the parent it started under>
   local now
@@ -440,90 +493,57 @@ same_script() { # same_script <command line>: true when it runs this watch.sh, f
   case " $1 " in *" $0 "*) return 0 ;; esac
   return 1
 }
-# Clearing a dead watch's lock and taking it is one step under $watcher.flock, so a contender that read a watch that has
-# since ended cannot unlink the lock its replacement just took. flock(2) locks the open file, which this shell holds on
-# fd 8 while a child takes the lock: flock(1) where there is one, else python3.
-watch_lock() {
-  exec 8>>"$watcher.flock" || return 1
-  if command -v flock >/dev/null 2>&1; then flock -w 10 8 && return 0
-  else python3 -c 'import fcntl, signal; signal.alarm(10); fcntl.flock(8, fcntl.LOCK_EX)' && return 0; fi
-  exec 8>&-
-  return 1
+stop_watch() { # stop_watch <pid> <its command line>: TERM runs its EXIT trap, which ends its probe's group
+  kill -TERM "$1" 2>/dev/null
+  for _ in $(seq 1 50); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  # Only the same process: in five seconds its pid could have gone to another.
+  if [ "$(ps -ww -o command= -p "$1" 2>/dev/null)" = "$2" ]; then kill -KILL "$1" 2>/dev/null; fi
 }
-# True when Claude watch $1 started before the registered start of the process this Stop hook runs under: an exec since
-# then closed what it would wake. A second of slack covers ps's whole-second elapsed time.
-predates_exec() {
-  local age
-  [ "$runtime" = claude ] && [ -n "$held_start" ] || return 1
-  age=$(proc_age "$1")
-  [ -n "$age" ] && [ $(( $(date +%s) - age )) -lt $(( held_start / 1000 - 1 )) ]
-}
-# watch_step: under the lock, takes the watch, or sets $step to leave, defer or replace (with $other and $command).
-watch_step() {
-  local owner parent other_start seen
-  step=taken
-  take_watch && return 0
-  other="" owner="" parent="" other_start=""
-  seen=$(cat "$watcher" 2>/dev/null)
-  read -r other owner parent other_start <<EOF
-$seen
-EOF
+# A new watch waits a moment for one its holder can no longer hear to end; a watch for this holder keeps the job, and
+# one for an earlier holder leaves within a tick of losing the role, which this one waits for.
+takeover=${ANDERTON_WATCH_TAKEOVER:-1}
+until watch_lock "$takeover"; do
+  still_holds_role || exit 0
+  other="" owner="" parent=""
+  { read -r other owner parent _ <"$watcher"; } 2>/dev/null
   # -ww: ps cuts its output at COLUMNS even into a pipe, and a cut path makes a live watch look dead.
   command=$(ps -ww -o command= -p "${other:-0}" 2>/dev/null)
   case $command in
     *watch.sh*)
-      if orphaned "$other" "${parent:-0}"; then
-        step=clear
-      # A watch from another install of the plugin, one an update or a reload left running, would keep the job forever
-      # and never run this version. An agy watch an earlier version of this script started records no start time, so
-      # what it runs cannot read as its claim; and an agy watch that types: one whose inbox file does not name it
-      # predates the listener. A Claude holder's watch from before an exec, under this version's lock or an earlier
-      # one's bare pid, is heard by no one. Each is replaced.
-      elif ! same_script "$command" || { [ "$runtime" = agy ] &&
-        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; } ||
-        { case $owner in "$pid" | "$pid"@*) predates_exec "$other" ;; *) false ;; esac; }; then
-        step=replace
-      # A watch for this holder keeps the job, an earlier version's included. An earlier holder's leaves within a tick
-      # of losing the role.
-      elif [ "$owner" = "$watch_for" ] || { [ "$runtime" = claude ] && [ "$owner" = "$pid" ]; }; then
-        step=leave
-      else
-        step=defer
-      fi
+      # A watch whose hook's process has gone wakes no one, and one from another install of the plugin, which an update
+      # or a reload left running, would keep the job forever and never run this version: either is stopped, which frees
+      # the lock.
+      if orphaned "$other" "${parent:-0}" || ! same_script "$command"; then stop_watch "$other" "$command"; continue; fi
+      # A watch for this holder keeps the job.
+      [ "$owner" != "$watch_for" ] || exit 0
       ;;
-    *) step=clear ;;
   esac
-  if [ "$step" = clear ]; then
-    step=defer
-    if [ "$(cat "$watcher" 2>/dev/null)" = "$seen" ]; then rm -f "$watcher"; take_watch && step=taken; fi
-  fi
-  return 0
-}
-while :; do
-  still_holds_role || exit 0
-  watch_lock || exit 0
-  watch_step
-  exec 8>&-
-  case $step in
-    taken) break ;;
-    leave) exit 0 ;;
-    replace)
-      # TERM runs its EXIT trap, which ends its probe's group and frees its lock.
-      kill -TERM "$other" 2>/dev/null
-      for _ in $(seq 1 50); do
-        kill -0 "$other" 2>/dev/null || break
-        sleep 0.1
-      done
-      # Only the same process: in five seconds its pid could have gone to another. Its lock is cleared on the next step.
-      if [ "$(ps -ww -o command= -p "$other" 2>/dev/null)" = "$command" ]; then kill -KILL "$other" 2>/dev/null; fi
-      ;;
-    *) sleep "$tick" ;;
-  esac
+  # Otherwise the file does not yet name the lock's holder, which names itself within a tick, or leaves.
+  sleep "$tick"
 done
-[ "$runtime" != agy ] || echo "$$" > "$watcher.agy-inbox"
 probe_pid=""
-# A probe runs in its own process group, so a watch that ends must end it too.
-trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
+# A probe runs in its own process group, so a watch that ends must end it too; ending the helper frees the lock at once.
+# Its file goes while it still holds the lock, so no later watch's can be the one removed.
+trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null
+  if [ -n "$lock_pid" ]; then
+    { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
+    kill -TERM "$lock_pid" 2>/dev/null
+  fi' EXIT
+# A watch from an earlier version of this script takes no OS lock, so one still running beside this one, named by the file
+# it kept, is stopped: the next Stop of the session it served starts this version's.
+{ read -r other _ <"$watcher"; } 2>/dev/null || other=""
+if [ -n "$other" ] && [ "$other" != "$$" ]; then
+  command=$(ps -ww -o command= -p "$other" 2>/dev/null)
+  case $command in *watch.sh*) stop_watch "$other" "$command" ;; esac
+fi
+publish_watch() {
+  printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
+  [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
+}
+publish_watch
 
 find "$holders" -maxdepth 1 -name "$key.*.reported" ! -path "$reported" -exec rm -f {} + 2>/dev/null
 : >> "$reported" || exit 0
@@ -982,17 +1002,33 @@ while still_holds_role; do
     last_liveness_check=$(date +%s)
     if [ "$(claim_state "$record")" = gone ]; then exit 0; fi
   fi
-  # Only the lock's owner watches: a watch that lost it leaves, and one whose lock vanished takes it back.
-  if [ "$(watch_owner)" != "$$" ] && ! take_watch; then exit 0; fi
+  # Only the lock's holder watches: one whose helper was ended has lost it. Its file, removed or left naming a process
+  # that is no watch, names it again. While it names an earlier version's running watch, which takes no OS lock, this one
+  # neither scans nor tells, since waiting.sh confirms a watch by that file: a Claude holder's is stopped here, an agy
+  # holder's is left for claim.sh, which ends its whole process group.
+  holds_lock || exit 0
+  { read -r named _ <"$watcher"; } 2>/dev/null || named=""
+  if [ "$named" != "$$" ]; then
+    command=$(ps -ww -o command= -p "${named:-0}" 2>/dev/null)
+    case $command in
+      *watch.sh*)
+        if [ "$runtime" = claude ]; then stop_watch "$named" "$command"; else sleep "$tick"; fi
+        continue
+        ;;
+      *) publish_watch ;;
+    esac
+  fi
   emit_statuses
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
     now=$(cd "$cwd" 2>/dev/null &&
       ANDERTON_PENDING_PROBE_STAGE="$pending/probe/stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
         ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
-    # What a watch that lost the role or its lock while waiting.sh ran found is not its to tell: waiting.sh, unable to
-    # confirm the role, says only that. The loop's top takes back a lock that vanished, or ends the watch.
+    # What a watch that lost the role, its lock or its file while waiting.sh ran found is not its to tell: waiting.sh,
+    # unable to confirm the role, says only that. The loop's top names this watch again in its file, or ends it.
     still_holds_role || exit 0
-    [ "$(watch_owner)" = "$$" ] || continue
+    holds_lock || exit 0
+    named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
+    [ "$named_now" = "$$" ] || continue
     # The receipt stays with the message already submitted. Keep later blockers for the next message,
     # even if the user answers them in their pane while this receipt is still pending.
     new=$(printf '%s\n' "$now" | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
@@ -1006,7 +1042,10 @@ while still_holds_role; do
   fi
   now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
   still_holds_role || exit 0
-  [ "$(watch_owner)" = "$$" ] || continue
+  holds_lock || exit 0
+  # A scan run while the file named another watch was not this one's to tell: waiting.sh confirms a watch by it.
+  named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
+  [ "$named_now" = "$$" ] || continue
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
@@ -1040,7 +1079,7 @@ EOF
     if [ "$(( $(date +%s) - last ))" -ge "${every:-60}" ] && { [ "$source" != codex ] || select_worker_probe; }; then
       if [ "$source" = codex ]; then run_probe "$probe"; else ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe"; fi
       # A run can take minutes: what it found is this holder's to hear only if the role and the watch are still its.
-      if ! still_holds_role || [ "$(watch_owner)" != "$$" ] || orphaned "$$" "$parent_pid"; then
+      if ! still_holds_role || ! holds_lock || orphaned "$" "$parent_pid"; then
         rm -rf "$probe_run"
         exit 0
       fi
