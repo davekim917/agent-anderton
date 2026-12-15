@@ -314,6 +314,10 @@ elif [ "${1:-}" = --agy ]; then
   pid=$sid
   reg=""
 else
+  # The start time Claude Code registered for the process this Stop hook runs under, read before anything else, so it
+  # is the one that process had when it started the hook and not one an exec since then wrote.
+  hook_start=""
+  case ${CLAUDE_PID:-} in '' | *[!0-9]*) ;; *) hook_start=$(jq -r '.startedAt // empty | floor' "$sessions/$CLAUDE_PID.json" 2>/dev/null) ;; esac
   input=$(cat)
   # The Claude Code process this Stop hook runs under, before the watch sets CLAUDE_PID to the holder's.
   hook_pid=${CLAUDE_PID:-}
@@ -364,11 +368,14 @@ EOF
     exit $?
   fi
 fi
-# The start time Claude Code registered for the process this Stop hook runs under. Its ends of the hook's pipes are
-# close-on-exec, so once an in-place update or restart execs the process and registers a new start time, nothing hears
-# this watch: it leaves, and the next Stop's watch takes the role's watch.
+# The registered start time of the process this Stop hook runs under. Its ends of the hook's pipes are close-on-exec,
+# so once an in-place update or restart execs the process and registers a new start time, nothing hears this watch: it
+# leaves, and the next Stop's watch takes the role's watch.
 held_start=""
-if [ "$runtime" = claude ]; then held_start=$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null); fi
+if [ "$runtime" = claude ]; then
+  if [ -n "$hook_start" ] && [ "${hook_pid:-}" = "$pid" ]; then held_start=$hook_start
+  else held_start=$(jq -r '.startedAt // empty | floor' "$reg" 2>/dev/null); fi
+fi
 still_holds_role() {
   case $runtime in
     agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
@@ -415,8 +422,11 @@ mkdir -p "$holders" 2>/dev/null || exit 0
 # Who the watch serves, in its lock: for agy, the claim's session and the agy process holding it, from the identity read
 # once at its start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
 watch_for=$pid
+# For Claude, the holder's process and its registered start time, so a watch from before an exec waits for the old one
+# to leave, as an agy resume's does.
 if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity" | jq -r '.[1]')"; fi
-take_watch() { (set -C; printf '%s %s %s %s%s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" "${held_start:+ $held_start}" > "$watcher") 2>/dev/null; }
+if [ "$runtime" = claude ] && [ -n "$held_start" ]; then watch_for="$pid@$held_start"; fi
+take_watch() { (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" > "$watcher") 2>/dev/null; }
 watch_owner() { local p=""; { read -r p _ < "$watcher"; } 2>/dev/null; printf '%s' "$p"; }
 # Claude Code hears a hook's exit through the process that started it, so a watch that lost that process wakes no one.
 orphaned() { # orphaned <pid> <the parent it started under>
@@ -433,8 +443,8 @@ same_script() { # same_script <command line>: true when it runs this watch.sh, f
 until take_watch; do
   still_holds_role || exit 0
   other=""; owner=""; parent=""
-  other_start="" other_held=""
-  { read -r other owner parent other_start other_held < "$watcher"; } 2>/dev/null
+  other_start=""
+  { read -r other owner parent other_start < "$watcher"; } 2>/dev/null
   # -ww: ps cuts its output at COLUMNS even into a pipe, and a cut path makes a live watch look dead.
   command=$(ps -ww -o command= -p "${other:-0}" 2>/dev/null)
   case $command in
@@ -444,10 +454,8 @@ until take_watch; do
       # An agy watch an earlier version of this script started records no start time, so what it runs cannot read as
       # its claim: it is replaced too.
       # And an agy watch that types: one whose inbox file does not name it predates the listener.
-      # And a Claude holder's watch from before its process was exec'd, which no one hears.
       elif ! same_script "$command" || { [ "$runtime" = agy ] &&
-        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; } ||
-        { [ "$runtime" = claude ] && [ "$owner" = "$watch_for" ] && [ "$other_held" != "$held_start" ]; }; then
+        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; }; then
         # A watch from another install of the plugin, one an update or a reload left running, would keep the job
         # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
         kill -TERM "$other" 2>/dev/null

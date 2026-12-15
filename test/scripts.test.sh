@@ -1954,6 +1954,13 @@ check "lets a scope's holder ask the project's holder to deploy" [ "$status" -eq
 check "silently" [ -z "$out" ]
 send eea-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_eh.sock" '"DEPLOY: ship the export fix, merged as https://example.invalid/pr/7"'
 check "but holds the same deploy sent again" [ "$status" -eq 2 ]
+# Exec'd in place by an update, before its next turn rebinds its claim, a scope's holder still writes as one.
+ea_reg="$CLAUDE_CONFIG_DIR/sessions/$p_ea.json"
+cp "$ea_reg" "$work/ea-reg.bak"
+jq -c '.startedAt += 172800000' "$work/ea-reg.bak" > "$ea_reg"
+gate eea-1 "$epsilon" epsilon-host '"The export schedule moved to Thursday."'
+check "a scope's holder exec'd in place still writes to the project's holder without a kind" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+mv "$work/ea-reg.bak" "$ea_reg"
 send eea-1 "$epsilon" epsilon-host '"ANSWER: yes, the backfill can wait."'
 check "and lets it answer the project's holder" [ "$status" -eq 0 ]
 gate eea-1 "$epsilon" epsilon-host '"RESULT: export fixed, PR https://example.invalid/pr/6"'
@@ -2870,9 +2877,11 @@ mkdir -p "$execd"
 git -C "$execd" init -q
 execd_record=$(holder_path "$(project_root "$execd")")
 spawn; p_ex=$pid
-execd_as() { # execd_as <session id> <startedAt ms> [procStart]: the holder's registry entry as Claude Code writes it
-  session "$p_ex" "$1" "$execd" exec-holder "$2"
-  with_proc_start "$p_ex" "${3:-$(claude_proc_start "$p_ex")}"
+execd_as() { # execd_as <session id> <startedAt ms> [procStart]: the holder's registry entry, replaced whole as Claude Code does
+  local f="$CLAUDE_CONFIG_DIR/sessions/$p_ex.json"
+  jq -nc --argjson pid "$p_ex" --argjson at "$2" --arg sid "$1" --arg cwd "$execd" --arg ps "${3:-$(claude_proc_start "$p_ex")}" \
+    '{pid: $pid, startedAt: $at, sessionId: $sid, cwd: $cwd, name: "exec-holder", kind: "interactive", procStart: $ps}' > "$f.tmp"
+  mv "$f.tmp" "$f"
 }
 execd_as ex-1 "$now_ms"
 spawn; p_ea=$pid; session "$p_ea" ea-1 "$execd" exec-asker
@@ -2889,6 +2898,7 @@ execd_as ex-other "$exec_ms"
 check "its pid registered for another session does not hold it" [ "$(claim_state "$execd_record")" = gone ]
 execd_as ex-1 "$exec_ms" "Thu Jan  1 00:00:07 1970"
 check "nor does a stale entry of its session whose pid now runs another process" [ "$(claim_state "$execd_record")" = gone ]
+check "  which leaves its role vacant" [ "$(role_liveness "$execd_record")" = vacant ]
 
 # The watch the Stop hook started before the exec cannot be heard after it: it leaves, and the next Stop's watch takes
 # over, even while the old one is still between scans.
@@ -2901,13 +2911,17 @@ for _ in $(seq 1 30); do
   [ ! -s "${execd_record%.json}.watch" ] || break
   sleep 0.1
 done
+check "fixture: the watch from before the exec holds the role's watch" \
+  eval '[ "$(cut -d" " -f1 "${execd_record%.json}.watch")" = "$old_watch" ]'
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 registry "$p_ea" waiting "permission prompt"
-set +e
-out=$(watch_in ex-1 "$execd" | "$scripts/watch.sh" 2>&1)
-status=$?
-set -e
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-new.out" 2>&1 &
+new_watch=$!
+sleepers="$sleepers $new_watch"
+watch_gone "$new_watch" || { sleep 5; watch_gone "$new_watch"; } || kill "$new_watch" 2>/dev/null || true
+set +e; wait "$new_watch"; status=$?; set -e
+out=$(cat "$work/execd-new.out")
 check "after the exec the next Stop's watch wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== exec-asker (worker)  $execd"'
 check "  and rebinds the claim to the new start time" [ "$(jq -r .startedAt "$execd_record")" = "$exec_ms" ]
 check "the watch from before the exec leaves" watch_gone "$old_watch"

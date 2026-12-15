@@ -1547,7 +1547,8 @@ role_liveness() {
         # Registered for another session, or, with no entry, running something that is not Claude Code, it is not
         # the holder either.
         if reg_sid=$(jq -er '.sessionId // empty' "$sessions/$p.json" 2>/dev/null) && [ -n "$reg_sid" ]; then
-          if [ "$reg_sid" = "$sid" ] &&
+          # An entry that names its process's start (procStart) and still failed is_holder names another process.
+          if [ "$reg_sid" = "$sid" ] && [ -z "$(jq -r '.procStart // empty' "$sessions/$p.json" 2>/dev/null)" ] &&
             [ "$(jq -r '.startedAt // empty | floor' "$sessions/$p.json" 2>/dev/null)" != "$(jq -r '.startedAt // empty | floor' "$1" 2>/dev/null)" ]; then
             echo live
           elif [ -n "$doubt" ]; then
