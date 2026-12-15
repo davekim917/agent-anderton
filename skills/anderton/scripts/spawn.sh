@@ -2,7 +2,7 @@
 # Start a full worker in its own worktree of the caller's repository, in a herdr tab or tmux window.
 # $ANDERTON_START_WAIT (seconds, default 30) bounds the wait for a tmux worker to register; $ANDERTON_AGY_READY_WAIT
 # (half-seconds, default 60) the wait for an agy worker's prompt before its brief is sent.
-# --model must be on the allowlist for the worker's runtime: $CLAUDE_CONFIG_DIR/anderton/models.json (default
+# --model (for this release, a warning and the earlier default when omitted) must be on the allowlist for the worker's runtime: $CLAUDE_CONFIG_DIR/anderton/models.json (default
 # ~/.claude/anderton/models.json), or, for a runtime the file does not name, the built-in list (worker_models). The id
 # "default" runs the runtime's own configured model and passes it no model flag.
 # agy workers start only inside herdr, run the agy on PATH, and only while agy-hooks.sh check passes.
@@ -54,7 +54,6 @@ case $effort in
   low | medium | high | xhigh | max) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
-[ -n "$model" ] || { echo "$usage" >&2; exit 2; }
 root=$(invoking_root)
 caller_provider=$(invoking_provider)
 role=$(caller_claim "$root")
@@ -123,12 +122,25 @@ allowed_models() { # allowed_models <runtime>: a JSON array of the model ids a w
   # Slurped, so a file holding a second JSON value after the first is refused rather than read as two lists.
   jq -cs --arg r "$1" --argjson d "$defaults" '
     if length == 1 and (.[0] | type == "object" and (keys - ["claude", "codex", "agy"] | length) == 0
-      and all(.[]; type == "array" and all(.[]; type == "string" and test("^[^-\\s\\p{Cc}][^\\s\\p{Cc}]*$"))))
+      and all(.[]; type == "array" and all(.[]; type == "string" and test("\\A[^-\\s\\p{Cc}][^\\s\\p{Cc}]*\\z"))))
     then .[0] | if has($r) then .[$r] else $d end else error("bad shape") end' "$models_file" 2>/dev/null
 }
 if ! allowed=$(allowed_models "$provider"); then
   echo "spawn.sh: $models_file is not one JSON object of claude, codex and agy lists of model ids, so no worker was started. Fix or remove it." >&2
   exit 2
+fi
+# A spawn with no --model, as every caller wrote one before it was required, starts on the model spawn.sh then
+# chose, for this release only, and only while the allowlist still has it.
+if [ -z "$model" ]; then
+  legacy=default
+  [ "$provider" != claude ] || legacy=opus
+  if ! printf '%s' "$allowed" | jq -e --arg m "$legacy" 'any(.[]; . == $m)' >/dev/null; then
+    echo "spawn.sh: no --model given, and '$legacy', the model spawn.sh chose before --model was required, is not on the allowlist for $provider workers, so no worker was started. Pass --model.
+$usage" >&2
+    exit 2
+  fi
+  model=$legacy
+  echo "spawn.sh: warning: no --model given, so this $provider worker starts on '$legacy', as before --model was required. Pass --model: the next release refuses a spawn without it." >&2
 fi
 if ! printf '%s' "$allowed" | jq -e --arg m "$model" 'any(.[]; . == $m)' >/dev/null; then
   listed=$(printf '%s' "$allowed" | jq -r 'join(", ")')

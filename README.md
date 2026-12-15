@@ -710,7 +710,9 @@ startup details for the operator. Existing background sessions use `claude attac
   default just because nobody chose. The Anderton picks it from your request and says so; a level you
   name wins.
 - `--model` is required too, and must be on the allowlist for the worker's runtime, so no worker
-  starts on a model by accident or on a mistyped id. The model `default` passes the runtime no model
+  starts on a model by accident or on a mistyped id. For this release only, a spawn without it warns and
+  starts on the model spawn.sh chose before (`opus` for Claude, `default` for Codex and agy) while the
+  allowlist still has it, and is refused otherwise; the next release refuses it outright. The model `default` passes the runtime no model
   flag, so it runs the model its own configuration names. The built-in lists use family aliases, never
   versioned ids, so they follow each CLI's current model: Claude `opus` and `sonnet`, Codex and agy
   `default`. To change them, write `~/.claude/anderton/models.json` (under `$CLAUDE_CONFIG_DIR` when

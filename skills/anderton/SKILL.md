@@ -375,8 +375,8 @@ out of the box a Codex or agy worker varies only by effort. The user changes the
 unless `CLAUDE_CONFIG_DIR` is set), for example `{"claude": ["opus", "sonnet", "haiku"]}`, listing the strongest first.
 A runtime the file names uses its list in place of the built-in one, so to extend a list,
 repeat the built-in ids beside the new ones; a runtime it leaves out keeps the built-in
-list. An agy model id names its own effort, so with one `spawn.sh` passes agy no
-`--effort`. Say your pick of model and effort in one line so the user can overrule it.
+list. For agy, a named model id fixes its own effort and `spawn.sh` drops `--effort`: pick an
+allowed id that encodes the effort you chose, or `default` with that effort. Say your pick of model and effort in one line so the user can overrule it.
 
 After starting a worker:
 - It messages you only with a `RESULT:`, `QUESTION:`, `BLOCKED:` or `ANSWER:`, one per

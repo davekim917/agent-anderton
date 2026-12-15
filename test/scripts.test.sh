@@ -797,10 +797,21 @@ model_refused() { # model_refused <description> <text>: the last spawn of no-mod
   check "$1" eval "[ \"\$status\" -eq 2 ] && contains \"$2\" && [ ! -e \"\$FAKE_LOG.window\" ] && [ ! -e \"\$work/wt-no-model\" ] &&
     [ ! -e \"\$CLAUDE_CONFIG_DIR/anderton/workers/no-model.json\" ]"
 }
+run env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@2 "$scripts/spawn.sh" --effort high legacy-model <<'BRIEF'
+Task.
+BRIEF
+check "for this release, a worker with no model starts on the model spawn.sh chose before" eval '[ "$status" -eq 0 ] &&
+  [ "$(grep -A1 -x -- --model "$FAKE_LOG.window" | tail -n 1)" = opus ] &&
+  [ "$(jq -r .model "$CLAUDE_CONFIG_DIR/anderton/workers/legacy-model.json")" = opus ]'
+check "and warns that the next release refuses it" contains "warning: no --model given, so this claude worker starts on 'opus'"
+run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" legacy-model
+rm -f "$FAKE_LOG.window"
+printf '{"claude": ["sonnet"]}' > "$models"
 run env "${tmux_env[@]}" "$scripts/spawn.sh" --effort high no-model <<'BRIEF'
 Task.
 BRIEF
-model_refused "spawn.sh refuses a worker with no model" "--model M --effort"
+model_refused "but is refused when the allowlist no longer has that model" "no --model given, and 'opus'"
+rm -f "$models"
 run env "${tmux_env[@]}" "$scripts/spawn.sh" --model haiku --effort high no-model <<'BRIEF'
 Task.
 BRIEF
@@ -829,7 +840,8 @@ check "default passes Claude no --model, so its configured model runs" eval '[ "
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" default-model
 rm -f "$FAKE_LOG.window"
 for bad in '{"claude": "opus"}' '{"claud": ["opus"]}' '{"claude": ["--dangerously-skip-permissions"]}' '["opus"]' 'not json' \
-  '{"claude": ["sonnet"]} {}' '{"claude": ["op\u0000us"]}'; do
+  '{"claude": ["sonnet"]} {}' '{"claude": ["op\u0000us"]}' \
+  '{"claude": ["opus"], "codex": ["codex-fixture-model\n"]}'; do
   printf '%s' "$bad" > "$models"
   run env "${tmux_env[@]}" "$scripts/spawn.sh" --model opus --effort high no-model <<'BRIEF'
 Task.
