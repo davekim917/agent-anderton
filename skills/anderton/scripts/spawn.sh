@@ -21,7 +21,11 @@ while [ $# -gt 0 ]; do
     --model | --effort | --mode | --speed | --base | --provider)
       [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
       case $1 in
-        --model) model=$2 ;;
+        --model)
+          # Only an omitted --model gets this release's fallback; an empty one is a caller's mistake.
+          [ -n "$2" ] || { echo "$usage" >&2; exit 2; }
+          model=$2
+          ;;
         --effort) effort=$2 ;;
         --mode) mode=$2 ;;
         --speed)

@@ -806,6 +806,10 @@ check "for this release, a worker with no model starts on the model spawn.sh cho
 check "and warns that the next release refuses it" contains "warning: no --model given, so this claude worker starts on 'opus'"
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" legacy-model
 rm -f "$FAKE_LOG.window"
+run env "${tmux_env[@]}" "$scripts/spawn.sh" --model "" --effort high no-model <<'BRIEF'
+Task.
+BRIEF
+model_refused "an empty --model is refused, not given the fallback an omitted one gets" "usage: spawn.sh --model M"
 printf '{"claude": ["sonnet"]}' > "$models"
 run env "${tmux_env[@]}" "$scripts/spawn.sh" --effort high no-model <<'BRIEF'
 Task.
