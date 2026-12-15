@@ -2899,6 +2899,10 @@ check "its pid registered for another session does not hold it" [ "$(claim_state
 execd_as ex-1 "$exec_ms" "Thu Jan  1 00:00:07 1970"
 check "nor does a stale entry of its session whose pid now runs another process" [ "$(claim_state "$execd_record")" = gone ]
 check "  which leaves its role vacant" [ "$(role_liveness "$execd_record")" = vacant ]
+jq -nc --argjson pid "$p_ex" --argjson at "$exec_ms" --arg cwd "$execd" \
+  '{pid: $pid, startedAt: $at, sessionId: "ex-1", cwd: $cwd, name: "exec-holder"}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ex.json"
+check "  as does one an earlier Claude Code wrote with no procStart, once its pid runs something else" \
+  [ "$(role_liveness "$execd_record")" = vacant ]
 
 # The watch the Stop hook started before the exec cannot be heard after it: it leaves, and the next Stop's watch takes
 # over, even while the old one is still between scans.
@@ -2927,6 +2931,54 @@ check "  and rebinds the claim to the new start time" [ "$(jq -r .startedAt "$ex
 check "the watch from before the exec leaves" watch_gone "$old_watch"
 set +e; wait "$old_watch"; old_status=$?; set -e
 check "  waking no one" eval '[ "$old_status" -ne 2 ] && [ ! -s "$work/execd-old.out" ]'
+
+# An earlier version's watch at this same path, under a lock naming the bare pid: started before the exec, no one hears
+# it, so the next Stop's watch replaces it; started since, it keeps the job.
+fake_old_watch() { # fake_old_watch: a process ps shows running this watch.sh, holding the role's watch the earlier way
+  (exec -a "bash $scripts/watch.sh" sleep 3600) >/dev/null 2>&1 &
+  fake_watch=$!
+  sleepers="$sleepers $fake_watch"
+  sleep 1.2
+  printf '%s %s %s %s\n' "$fake_watch" "$p_ex" "$$" "$(claude_proc_start "$fake_watch")" > "${execd_record%.json}.watch"
+}
+fake_old_watch
+exec_ms="$(( $(date +%s) + 172800 ))000"
+execd_as ex-1 "$exec_ms"
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "permission prompt"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-new.out" 2>&1 &
+new_watch=$!
+sleepers="$sleepers $new_watch"
+watch_gone "$new_watch" || { sleep 8; watch_gone "$new_watch"; } || kill "$new_watch" 2>/dev/null || true
+set +e; wait "$new_watch"; status=$?; set -e
+out=$(cat "$work/execd-new.out")
+check "an earlier version's watch from before the exec is replaced" eval '! kill -0 "$fake_watch" 2>/dev/null'
+check "  and the next Stop's watch wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== exec-asker (worker)  $execd"'
+registry "$p_ea" idle
+execd_as ex-1 "$(( $(date +%s) - 120 ))000"
+fake_old_watch
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-new.out" 2>&1 &
+new_watch=$!
+sleepers="$sleepers $new_watch"
+watch_gone "$new_watch" || { sleep 8; watch_gone "$new_watch"; } || kill "$new_watch" 2>/dev/null || true
+set +e; wait "$new_watch"; status=$?; set -e
+out=$(cat "$work/execd-new.out")
+check "one started since the exec keeps the job, and the new watch leaves" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && kill -0 "$fake_watch"'
+kill "$fake_watch" 2>/dev/null || true
+rm -f "${execd_record%.json}.watch"
+
+# Two Stop hooks racing for a dead watch's lock: one watch runs, and the holder is woken once.
+printf '%s %s %s %s\n' 1 "$p_ex@1" 1 x > "${execd_record%.json}.watch"
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/race-a.out" 2>&1 &
+race_a=$!
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/race-b.out" 2>&1 &
+race_b=$!
+sleepers="$sleepers $race_a $race_b"
+for w in "$race_a" "$race_b"; do watch_gone "$w" || { sleep 8; watch_gone "$w"; } || kill "$w" 2>/dev/null || true; done
+check "two Stop hooks racing for a dead watch's lock wake the holder once" \
+  eval '[ "$(cat "$work/race-a.out" "$work/race-b.out" | grep -c "^=== exec-asker ")" -eq 1 ]'
 registry "$p_ea" idle
 unset ANDERTON_WATCH_TICK
 

@@ -1547,10 +1547,15 @@ role_liveness() {
         # Registered for another session, or, with no entry, running something that is not Claude Code, it is not
         # the holder either.
         if reg_sid=$(jq -er '.sessionId // empty' "$sessions/$p.json" 2>/dev/null) && [ -n "$reg_sid" ]; then
-          # An entry that names its process's start (procStart) and still failed is_holder names another process.
+          # Its own session, in an entry that failed is_holder: one naming its process's start (procStart) names another
+          # process. One without procStart, which an earlier Claude Code wrote, cannot tell a restart in place from a
+          # reused pid: unknown while that pid runs Claude Code, which never releases the role, and vacant otherwise.
           if [ "$reg_sid" = "$sid" ] && [ -z "$(jq -r '.procStart // empty' "$sessions/$p.json" 2>/dev/null)" ] &&
             [ "$(jq -r '.startedAt // empty | floor' "$sessions/$p.json" 2>/dev/null)" != "$(jq -r '.startedAt // empty | floor' "$1" 2>/dev/null)" ]; then
-            echo live
+            case $(ps -o comm= -p "$p" 2>/dev/null) in
+              *claude*) echo "unknown: the claim's process $p runs Claude Code under this session, but its registry entry ($sessions/$p.json) records no procStart, so a restart in place cannot be told from a reused pid" ;;
+              *) echo vacant ;;
+            esac
           elif [ -n "$doubt" ]; then
             echo "unknown: $doubt"
           else

@@ -908,7 +908,8 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.json" "$CLAUDE_CONFIG_D
 # end rebinds the claim, while its process runs on under the same session: release.sh does not retire it.
 mixed_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2"' path "$scripts" "$mixed")
 jq '.startedAt = 1000000' "$mixed_record" > "$tmp/claim.tmp" && mv "$tmp/claim.tmp" "$mixed_record"
-jq '.startedAt = 2000000' "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json" > "$tmp/reg.tmp" && mv "$tmp/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json"
+mixed_proc=$(if [ -r "/proc/$mixed_claude/stat" ]; then cut -d' ' -f22 "/proc/$mixed_claude/stat"; else LC_ALL=C TZ=UTC ps -o lstart= -p "$mixed_claude" | sed 's/^ *//; s/ *$//'; fi)
+jq --arg ps "$mixed_proc" '.startedAt = 2000000 | .procStart = $ps' "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json" > "$tmp/reg.tmp" && mv "$tmp/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json"
 as HOME="$HOME" -- "$scripts/release.sh" --root "$mixed" --repository 'Example: its session ended.'
 check "release.sh refuses a Claude holder restarted in place" eval '[ "$status" -eq 3 ] && contains "has a holder" && [ -f "$mixed_record" ]'
 # A watch reads only the mailbox of the role its claim is: a project's claim that has lost its scope, at a path its root
