@@ -430,12 +430,6 @@ route_as "$group_claim" 'Example alert:' "$card"
 check "a first line that is not a probe heading is an item, kept when every keyed line went elsewhere" eval 'contains "Example alert:"'
 mail_count() { find "$1" -name '[0-9]*.json' | wc -l | tr -d ' '; }
 rocket_count=$(mail_count "$rocket_mailbox")
-set +e
-out=$(printf '%s\n' "$card" '[slack] Example kept item' | "$scripts/owner.sh" --route "$group_claim" --sent 2>&1)
-status=$?
-set -e
-check "with --sent, lines another role owns are left out and sent to no one again" eval '
-  [ "$status" -eq 0 ] && contains "Example kept item" && ! contains "Example card copy" && [ "$(mail_count "$rocket_mailbox")" = "$rocket_count" ]'
 rocket_claim=$(lib holder_path "$routed" workgroup:example/rocket)
 cp "$rocket_claim" "$work/rocket-claim.json"
 jq 'del(.inbox)' "$work/rocket-claim.json" > "$rocket_claim"

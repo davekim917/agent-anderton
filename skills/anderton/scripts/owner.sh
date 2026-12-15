@@ -10,7 +10,7 @@ set -euo pipefail
 help() {
   cat <<'EOF'
 usage: owner.sh [--root <path>] <key>...
-       owner.sh --route <claim file> [--sent]   (a probe's output on stdin; what stays with that role on stdout)
+       owner.sh --route <claim file>   (a probe's output on stdin; what stays with that role on stdout)
 Prints the role that owns an item with these keys: "owner<TAB><claim file>", or "claim<TAB><claim file>" for a live
 project a key names when no map lists any of the keys. Exit 3: no role owns it. Exit 4: more than one project lists or
 matches a key.
@@ -18,8 +18,7 @@ A key is a thread key (slack:<channel>:<ts>), a Slack message link (read as its 
 the last part of one. The maps, per repository, are in anderton/owners.json in the Claude config directory:
   {"<repository root>": [{"scope": "<project scope; {dir} is each file's folder name>", "files": "<absolute glob>"}]}
 Each file the glob matches lists its project's keys anywhere in its text; a Slack link there lists its thread.
---sent: this output's other lines already reached their owners (a run the watch handed on but did not finish), so
-they are left out and sent again to no one.
+--route: a line "[key <key>...] <text>" goes to its owner; a first line ending in " probe:" is the output's heading.
 EOF
 }
 usage() {
@@ -46,7 +45,7 @@ EOF
 import glob, html, json, os, re, sys, urllib.parse
 path, root, claimed, keys = sys.argv[1], sys.argv[2], [s for s in sys.argv[3].split("\n") if s], sys.argv[4:]
 
-LINK = r"https?://[^/\s|<>]+/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?([^\s|<>]*))?"
+LINK = r"https://[A-Za-z0-9-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?([^\s|<>()]*))?"
 
 def thread_of(m):
     thread = urllib.parse.parse_qs(html.unescape(m.group(4) or "")).get("thread_ts", [""])[0]
@@ -144,10 +143,9 @@ resolve() {
 # route <claim>: sorts a probe's output on stdin for the role of that claim. A line "[key <key>...] <text>" whose owner
 # is another role goes to that role's mailbox, one message per role and kind; everything else is printed, without its
 # keys. A line that cannot be routed is printed with why, so nothing is lost. A first line ending in ":" is the output's
-# heading when it ends in " probe:", as probe headings do, and is left out when every line after it went elsewhere. With
-# --sent, lines for other roles are left out unsent: they reached their owners already.
+# heading when it ends in " probe:", as probe headings do, and is left out when every line after it went elsewhere.
 route() {
-  local self=$1 sent=${2:-} r line keys text out status kept=0 heading="" n=0 tmp pair kind claim stamp_out ns id body troot tscope
+  local self=$1 r line keys text out status kept=0 heading="" n=0 tmp pair kind claim stamp_out ns id body troot tscope
   r=$(jq -er '.root | select(type == "string" and . != "")' "$self" 2>/dev/null) || {
     echo "the claim $self names no repository" >&2
     return 1
@@ -194,8 +192,6 @@ route() {
     elif [ "$claim" = "$self" ]; then
       printf '%s (it names your project, and no map of it lists these keys: claim it if it is yours)\n' "$line" >>"$tmp/kept"
       kept=$((kept + 1))
-    elif [ -n "$sent" ]; then
-      :
     elif [ "$kind" = owner ]; then
       printf '%s\t%s\t%s\n' "$kind" "$claim" "$text" >>"$tmp/forward"
     else
@@ -231,12 +227,11 @@ EOF
   rm -rf "$tmp"
 }
 
-root="" self="" sent=""
+root="" self=""
 while [ "$#" -gt 0 ]; do
   case $1 in
     --root) [ -n "${2:-}" ] || usage; root=$(project_root "$2"); shift 2 ;;
     --route) [ -n "${2:-}" ] || usage; self=$2; shift 2 ;;
-    --sent) sent=1; shift ;;
     --) shift; break ;;
     -*) usage ;;
     *) break ;;
@@ -245,9 +240,8 @@ done
 require_tools owner.sh
 if [ -n "$self" ]; then
   [ "$#" -eq 0 ] || usage
-  route "$self" "$sent"
+  route "$self"
   exit
 fi
-[ -z "$sent" ] || usage
 [ "$#" -gt 0 ] || usage
 resolve "${root:-$(invoking_root)}" "$@"

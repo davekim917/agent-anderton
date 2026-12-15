@@ -565,13 +565,12 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
 (cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
     fi
   fi
-  # The same words with no bookmark to move is a probe repeating itself: the holder has heard it.
-  if [ -n "$probe_news" ] && [ "$(printf '%s' "$probe_news" | cksum)" = "$(cat "$probe_dir/told" 2>/dev/null)" ] &&
-    ! stage_moves; then
-    probe_news=""
+  # The same words with no bookmark to move is a probe repeating itself: the holder has heard it. Words are the whole
+  # output, before any cut or routing, so a new item past the cut, or handed to another role, is new.
+  if [ -n "$probe_news" ]; then probe_told=$(cksum < "$probe_run/out"); fi
+  if [ -n "$probe_news" ] && [ "$probe_told" = "$(cat "$probe_dir/told" 2>/dev/null)" ] && ! stage_moves; then
+    probe_news="" probe_told=""
   fi
-  # What it printed, before routing sends some of it to other roles: those are told by their mailboxes.
-  if [ -n "$probe_news" ]; then probe_told=$(printf '%s' "$probe_news" | cksum); fi
   if [ "$status" = 0 ]; then
     rm -f "$probe_dir/failures"
     return 0
@@ -587,14 +586,12 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
   fi
 }
 # route_probe: lines of the run's whole output keyed to an item another role owns go to that role's mailbox; this holder
-# hears the rest, cut as run_probe cuts. "forwarded" names a run whose lines were handed on but whose bookmarks were
-# never committed (the watch ended between the two): the same output again is not sent a second time. A routing that
-# fails leaves the output as it was, keys and all, so nothing is lost.
+# hears the rest, cut as run_probe cuts. A routing that fails leaves the output as it was, keys and all, so nothing is
+# lost. A watch that ends after handing items on but before committing the run hands them on again next run: an owner
+# can hear an item twice, never not at all.
 route_probe() {
-  local routed sent=""
-  [ "$(cat "$probe_dir/forwarded" 2>/dev/null)" != "$probe_told" ] || sent=--sent
-  routed=$("$scripts/owner.sh" --route "$record" $sent < "$probe_run/out" 2>/dev/null) || return 0
-  printf '%s\n' "$probe_told" > "$probe_dir/forwarded"
+  local routed
+  routed=$("$scripts/owner.sh" --route "$record" < "$probe_run/out" 2>/dev/null) || return 0
   probe_news=$(printf '%s' "$routed" | head -c "$probe_out_max")
   if [ "$(printf '%s' "$routed" | wc -c)" -gt "$probe_out_max" ]; then
     printf '%s\n' "$routed" > "$probe_dir/last-output"
@@ -605,7 +602,6 @@ route_probe() {
 commit_probe() {
   local f
   [ -n "$probe_run" ] || return 0
-  rm -f "$probe_dir/forwarded"
   if [ -n "$probe_told" ]; then printf '%s\n' "$probe_told" > "$probe_dir/told"; fi
   if [ -n "$probe_alert" ]; then printf '%s\n' "$probe_why" > "$probe_dir/alerted"; fi
   if [ -n "$probe_commit" ]; then
@@ -931,7 +927,7 @@ EOF
         # Routing can wait on other roles' locks: a probe replaced meanwhile tells nothing, and its bookmarks stay put.
         if [ "$source" = custom ] && [ "$(jq -r '.probe.command // empty' "$record" 2>/dev/null)" != "$probe" ]; then
           rm -rf "$probe_run"
-          rm -f "$probe_dir/failures" "$probe_dir/told" "$probe_dir/forwarded"
+          rm -f "$probe_dir/failures" "$probe_dir/told"
           probe_news="" probe_alert="" probe_told=""
         fi
       fi
