@@ -578,20 +578,23 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
     probe_news="" probe_told=""
   fi
   if [ "$status" = 0 ]; then
-    rm -f "$probe_dir/failures"
+    # A run with keyed lines has succeeded only once they are routed (route_probe).
+    grep -q '^\[key ' "$probe_run/out" 2>/dev/null || rm -f "$probe_dir/failures"
     return 0
   fi
   count_probe_failure
 }
-# count_probe_failure: one more failed run in a row, for $probe_why; the alert once there are enough. A run counts once.
+# count_probe_failure: one more failed run in a row, for $probe_why; the alert once there are enough. A run counts
+# once; a second cause in the same run only changes what the alert says.
 count_probe_failure() {
   local fails=""
-  [ -z "$probe_counted" ] || return 0
-  probe_counted=1
   { read -r fails < "$probe_dir/failures"; } 2>/dev/null
   case $fails in '' | *[!0-9]*) fails=0 ;; esac
-  fails=$((fails + 1))
-  echo "$fails" > "$probe_dir/failures"
+  if [ -z "$probe_counted" ]; then
+    probe_counted=1
+    fails=$((fails + 1))
+    echo "$fails" > "$probe_dir/failures"
+  fi
   [ "$fails" -ge "$probe_fail_at" ] || return 0
   # At most one alert an hour, kept across successes, so a probe that fails and recovers by turns cannot loop.
   if [ ! -e "$probe_dir/alerted" ] || [ -n "$(find "$probe_dir/alerted" -mmin +60 2>/dev/null)" ]; then
@@ -608,10 +611,11 @@ route_probe() {
   grep -q '^\[key ' "$probe_run/out" 2>/dev/null || return 0
   if ! routed=$("$scripts/owner.sh" --route "$record" < "$probe_run/out" 2> "$probe_run/route-err"); then
     probe_news="" probe_told="" probe_commit=""
-    probe_why="routing: $(grep . "$probe_run/route-err" 2>/dev/null | tail -n 1 | cut -c 1-300)"
+    probe_why="${probe_counted:+$probe_why; }routing: $(grep . "$probe_run/route-err" 2>/dev/null | tail -n 1 | cut -c 1-300)"
     count_probe_failure
     return 0
   fi
+  [ -n "$probe_counted" ] || rm -f "$probe_dir/failures"
   probe_news=$(printf '%s' "$routed" | head -c "$probe_out_max")
   if [ "$(printf '%s' "$routed" | wc -c)" -gt "$probe_out_max" ]; then
     printf '%s\n' "$routed" > "$probe_dir/last-output"
