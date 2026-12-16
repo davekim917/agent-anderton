@@ -2973,7 +2973,11 @@ for _ in $(seq 1 300); do
   sleep 0.1
 done
 if kill -0 "$race_a" 2>/dev/null; then survivor=$race_a loser=$race_b; else survivor=$race_b loser=$race_a; fi
-set +e; wait "$loser"; loser_status=$?; set -e
+set +e
+wait "$loser"
+# shellcheck disable=SC2034 # read by the check's eval
+loser_status=$?
+set -e
 check "two Stop hooks at once leave one watch running" eval 'kill -0 "$survivor" && [ "$loser_status" -eq 0 ] && watch_named "$survivor"'
 now_ms=$((now_ms + 1000))
 registry "$p_ea" waiting "input needed"
