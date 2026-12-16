@@ -189,10 +189,16 @@ for _ in $(seq 1 700); do cat "$work/line"; done >> "$subagents/agent-abig.jsonl
 
 probe_dir="$CLAUDE_CONFIG_DIR/anderton/$(printf '%s' "$repo" | git hash-object --stdin).subagent-probe"
 watch_once() { # watch_once [env...]: the holder's Stop hook, with the check due, for at most 10 seconds; sets $out and $status
-  local w
+  local w log gone i rc
   rm -f "$probe_dir/last"
+  log=$(mktemp "$work/watch.out.XXXXXX")
+  # Its own process group, and SIGPIPE at its default as Claude Code starts a hook (GitHub's runner ignores it): a watch
+  # ended below must leave no child that writes after it, into its output or the probe's files.
   jq -nc --arg cwd "$repo" --arg t "$transcript" '{session_id: "lead-1", cwd: $cwd, transcript_path: $t, hook_event_name: "Stop"}' |
-    env CLAUDE_PID="$p_lead" ANDERTON_WATCH_TICK=0.2 "$@" "$scripts/watch.sh" > "$work/watch.out" 2>&1 &
+    env CLAUDE_PID="$p_lead" ANDERTON_WATCH_TICK=0.2 "$@" python3 -c 'import os, signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+os.setpgid(0, 0)
+os.execvp(sys.argv[1], sys.argv[1:])' "$scripts/watch.sh" > "$log" 2>&1 &
   w=$!
   sleepers="$sleepers $w"
   for _ in $(seq 1 100); do
@@ -206,7 +212,16 @@ watch_once() { # watch_once [env...]: the holder's Stop hook, with the check due
   else
     set +e; wait "$w"; status=$?; set -e
   fi
-  out=$(cat "$work/watch.out")
+  gone=""
+  for i in $(seq 1 50); do
+    set +e; pgrep -g "$w" >/dev/null 2>&1; rc=$?; set -e
+    if [ "$rc" -eq 1 ]; then gone=1; break; fi
+    if [ "$rc" -ne 0 ]; then echo "watch_once: pgrep -g failed with status $rc" >&2; exit 1; fi
+    if [ "$i" -eq 30 ]; then kill -KILL -- "-$w" 2>/dev/null || true; fi
+    sleep 0.1
+  done
+  if [ -z "$gone" ]; then echo "watch_once: watch $w left processes running in its group" >&2; exit 1; fi
+  out=$(cat "$log")
 }
 mkdir -p "$work/limit"
 jq -nc --arg at "$(date -u -r $(($(date +%s) - 650)) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$(($(date +%s) - 650))" +%Y-%m-%dT%H:%M:%SZ)" \
