@@ -423,6 +423,7 @@ watch_lock_helper='
 import fcntl, os, select, signal, stat, sys, time
 path, watch, wait, monitor, wrapper = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4] == "1", int(sys.argv[5])
 poll, grace, reap = (float(a) / 10 for a in sys.argv[6:9])
+named = sys.argv[9]
 fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
 end = time.time() + wait
 while True:
@@ -483,6 +484,13 @@ while os.getppid() == watch:
         if not gone_by(time.time() + grace):
             os.kill(watch, signal.SIGKILL)
             gone_by(time.time() + reap)
+        # A shell ended by a signal may not have run its EXIT trap (bash 3.2): its file goes while the lock is still held.
+        try:
+            with open(named) as f:
+                if f.read().split()[:1] == [str(watch)]:
+                    os.unlink(named)
+        except (OSError, IndexError):
+            pass
         break
 '
 lock_pid=""
@@ -493,7 +501,7 @@ watch_lock() {
   dir=$(mktemp -d "$holders/.watch-lock.XXXXXX") || return 1
   if ! mkfifo "$dir/ready"; then rm -rf "$dir"; return 1; fi
   python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$(($1 / 10)).$(($1 % 10))" "$monitor" "$parent_pid" \
-    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" 3>&2 2>/dev/null >"$dir/ready" </dev/null &
+    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" "$watcher" 3>&2 2>/dev/null >"$dir/ready" </dev/null &
   lock_pid=$!
   read -r ready <"$dir/ready" || ready=""
   rm -rf "$dir"
