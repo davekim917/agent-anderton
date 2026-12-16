@@ -2985,6 +2985,57 @@ kill "$old_watch" 2>/dev/null || true
 check "the watch whose reply channel Claude Code closed woke no one" eval '! grep -q "Anderton watch" "$work/execd-old.out"'
 registry "$p_ea" idle
 
+# After an exec, two Stops of the new process wait behind the watch from before it. The newer names itself, then ends
+# without taking its token away; the older, finding a token whose process has gone, names itself again and is the one
+# watch once the watch from before the exec ends.
+execd_as ex-1 "$claim_ms"
+export ANDERTON_WATCH_TICK=30
+rm -f "${execd_record%.json}.watch" "${execd_record%.json}.watch.next"
+reply_channel "$work/seq-old.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+for _ in $(seq 1 100); do [ ! -s "${execd_record%.json}.watch" ] || break; sleep 0.1; done
+old_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+for _ in $(seq 1 100); do
+  if pgrep -P "${old_watch:-0}" -x sleep >/dev/null; then break; fi
+  sleep 0.1
+done
+old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the watch from before the exec holds the role's watch" eval '[ -n "$old_helper" ]'
+kill -STOP "$old_helper"
+export ANDERTON_WATCH_TICK=0.05
+execd_as ex-1 "$exec_ms"
+kill "$channel_end"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-older.out" 2>&1 &
+older=$!
+sleepers="$sleepers $older"
+sleep 1.5
+older_helper=$(pgrep -P "$older" -f fcntl | head -n 1 || true)
+check "fixture: the older Stop's watch waits" eval '[ -n "$older_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
+kill -STOP "$older_helper"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-newer.out" 2>&1 &
+newer=$!
+sleepers="$sleepers $newer"
+sleep 1.5
+newer_helper=$(pgrep -P "$newer" -f fcntl | head -n 1 || true)
+check "fixture: the newer Stop's watch names itself" eval '[ -n "$newer_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -KILL "$newer_helper" "$newer" 2>/dev/null || true
+wait "$newer" 2>/dev/null || true
+check "fixture: the newer one has ended, its token left behind" \
+  eval '! kill -0 "$newer" 2>/dev/null && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -CONT "$older_helper"
+sleep 1
+check "the older waiter, finding a token whose process has gone, keeps waiting and names itself again" \
+  eval 'kill -0 "$older" && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "permission prompt"
+kill -CONT "$old_helper"
+until_gone "$older" || kill "$older" 2>/dev/null || true
+set +e; wait "$older"; status=$?; set -e
+check "  and once the watch from before the exec ends, is the one watch, and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && grep -qF "=== exec-asker (worker)  $execd" "$work/seq-older.out" && ! kill -0 "$old_watch" 2>/dev/null'
+check "  taking its token away as it stopped waiting" [ ! -e "${execd_record%.json}.watch.next" ]
+kill "$old_watch" 2>/dev/null || true
+registry "$p_ea" idle
+
 # Each turn's Stop hook keeps running beside the earlier ones, so every turn the holder's watch did not end adds a
 # Stop's watch beside it: only the newest waits.
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/incumbent.out" 2>&1 &

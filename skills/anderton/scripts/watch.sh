@@ -420,7 +420,7 @@ if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity
 # does its exit), or the hook's wrapper process Claude Code waits on has gone. It polls every watch_poll_ds, gives TERM
 # watch_grace_ds and then KILLs, and lets go of the lock once this watch has gone or watch_reap_ds has passed.
 watch_lock_helper='
-import calendar, fcntl, os, select, signal, stat, sys, time
+import calendar, fcntl, os, select, signal, stat, subprocess, sys, time
 path, watch, wait, monitor, wrapper = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4] == "1", int(sys.argv[5])
 poll, grace, reap = (float(a) / 10 for a in sys.argv[6:9])
 named, token = sys.argv[9], sys.argv[10]
@@ -463,8 +463,10 @@ def unheard():
             pass
     return closed()
 # Each waiting watch names itself in the .next file, and the one that started last is the newest: a watch that started
-# earlier but wrote later names itself only until the newest writes its token back. Only a whole line, a pid and a
-# start time, counts, so a file half there never sends the newest waiter away.
+# earlier but wrote later names itself only until the newest writes its token back. A token counts only while its
+# process runs with the start it names, so one a watch left as it ended never sends a waiter away; the waiter that
+# finds it names itself again. Only a whole line, a pid and a start time, counts, so a file half there never sends the
+# newest waiter away.
 def started(stamp):
     if stamp.isdigit():
         return int(stamp)
@@ -472,6 +474,24 @@ def started(stamp):
         return calendar.timegm(time.strptime(stamp, "%a %b %d %H:%M:%S %Y"))
     except ValueError:
         return None
+def proc_start(pid):
+    try:
+        with open("/proc/" + pid + "/stat") as f:
+            stat_line = f.read()
+        return stat_line[stat_line.rindex(") ") + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        if os.path.isdir("/proc/self"):
+            return None
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", pid], env=dict(os.environ, LC_ALL="C", TZ="UTC"),
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+    except OSError:
+        return None
+    return out or None
+def name_self():
+    with open(named + ".next." + str(watch), "w") as f:
+        f.write(token + "\n")
+    os.replace(named + ".next." + str(watch), named + ".next")
 def superseded():
     try:
         with open(named + ".next") as f:
@@ -482,14 +502,23 @@ def superseded():
     pid, _, start = line.partition(" ")
     if not (pid.isdigit() and start) or line == token:
         return False
+    if proc_start(pid) != start:
+        name_self()
+        return False
     theirs, mine = started(start), started(token.partition(" ")[2])
     if theirs is None or mine is None or theirs > mine:
         return True
     if theirs < mine:
-        with open(named + ".next." + str(watch), "w") as f:
-            f.write(token + "\n")
-        os.replace(named + ".next." + str(watch), named + ".next")
+        name_self()
     return False
+# A waiter that stops waiting takes its token with it, when the file still holds it.
+def drop_token():
+    try:
+        with open(named + ".next") as f:
+            if f.read() == token + "\n":
+                os.unlink(named + ".next")
+    except OSError:
+        pass
 # Its pid first, then "locked", or why it stopped waiting: 4 once a newer watch waits, 3 once nothing can hear this one,
 # 1 once it has gone, 5 at the end of a limited wait.
 def stop(reason):
@@ -509,11 +538,14 @@ while True:
     except OSError:
         pass
     if os.getppid() != watch:
+        drop_token()
         stop("1")
     if unheard():
+        drop_token()
         stop("3")
     if end is not None and time.time() >= end:
         stop("5")
+drop_token()
 os.write(1, b"locked\n")
 os.close(1)
 def gone_by(deadline):
