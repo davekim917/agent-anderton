@@ -598,6 +598,11 @@ sleep 2
 agy_waiter=$(agy_watches | grep -vx "$first_agy_watch" | head -n 1)
 check "an agy re-claim behind its live watch starts another, which waits" eval '[ "$status" -eq 0 ] && [ -n "$agy_waiter" ] &&
   kill -0 "$agy_waiter" && kill -0 "$first_agy_watch" && [ "$(cut -d" " -f1 "${record%.json}.watch")" = "$first_agy_watch" ]'
+# The role moves as a take-over moves it, its claim id another, with no new watch started to replace the waiter.
+cp "$record" "$tmp/record.before-move"
+jq -c '.claimId = "00000000-0000-4000-8000-0000000000aa"' "$tmp/record.before-move" > "$record.tmp" && mv "$record.tmp" "$record"
+check "and that waiting watch ends once the role has moved" eventually eval '! kill -0 "$agy_waiter" 2>/dev/null'
+cp "$tmp/record.before-move" "$record"
 # A take-over of a live agy holder is logged and tells the taker how the role is handed back.
 session_agy w9:p82
 taker_agy=$agy_pid taker_jobs=$agy_jobs
@@ -605,7 +610,8 @@ taker_agy=$agy_pid taker_jobs=$agy_jobs
 in_agy "$taker_jobs" ANTIGRAVITY_CONVERSATION_ID=conv-taker ANDERTON_AGY_NAME=agy-taker "${herdr_env[@]}" HERDR_PANE_ID=w9:p82 -- "$scripts/claim.sh" --take-over
 check "an agy take-over of a live holder says how to hand it back" eval '[ "$status" -eq 0 ] && contains "Took it over from agy session agy-$other_agy-" &&
   contains "claim.sh --take-over"'
-check "and the waiting watch of the earlier holder's re-claim ends once the role has moved" eventually eval '! kill -0 "$agy_waiter" 2>/dev/null'
+check "and the taker's watch takes the role's watch" eventually eval 'w=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && kill -0 "$w" && [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$w" ]'
 hand_back=$(printf '%s\n' "$out" | sed -n 's/.*To hand it back, that session runs \(.*\) once the user says so\.$/\1/p')
 in_agy "$other_jobs" "${other[@]}" -- bash -c "$hand_back"
 check "and it takes the role back by running the command it was given" eval '[ -n "$hand_back" ] && [ "$status" -eq 0 ] &&

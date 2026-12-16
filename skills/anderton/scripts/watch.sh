@@ -420,7 +420,7 @@ if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity
 # does its exit), or the hook's wrapper process Claude Code waits on has gone. It polls every watch_poll_ds, gives TERM
 # watch_grace_ds and then KILLs, and lets go of the lock once this watch has gone or watch_reap_ds has passed.
 watch_lock_helper='
-import fcntl, os, select, signal, stat, sys, time
+import calendar, fcntl, os, select, signal, stat, sys, time
 path, watch, wait, monitor, wrapper = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4] == "1", int(sys.argv[5])
 poll, grace, reap = (float(a) / 10 for a in sys.argv[6:9])
 named, token = sys.argv[9], sys.argv[10]
@@ -462,8 +462,16 @@ def unheard():
         except OSError:
             pass
     return closed()
-# A newer watch has named itself in the .next file: only a whole line, a pid and a start time, other than the token
-# of this watch counts, so a file half there never sends the newest waiter away.
+# Each waiting watch names itself in the .next file, and the one that started last is the newest: a watch that started
+# earlier but wrote later names itself only until the newest writes its token back. Only a whole line, a pid and a
+# start time, counts, so a file half there never sends the newest waiter away.
+def started(stamp):
+    if stamp.isdigit():
+        return int(stamp)
+    try:
+        return calendar.timegm(time.strptime(stamp, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return None
 def superseded():
     try:
         with open(named + ".next") as f:
@@ -472,24 +480,40 @@ def superseded():
         return False
     line = text[:-1] if text.endswith("\n") else ""
     pid, _, start = line.partition(" ")
-    return pid.isdigit() and start != "" and line != token
-# Waiting: exit 4 once a newer watch waits, 3 once nothing can hear this one, 1 once it has gone, 5 at the end of a
-# limited wait; else it takes the lock.
+    if not (pid.isdigit() and start) or line == token:
+        return False
+    theirs, mine = started(start), started(token.partition(" ")[2])
+    if theirs is None or mine is None or theirs > mine:
+        return True
+    if theirs < mine:
+        with open(named + ".next." + str(watch), "w") as f:
+            f.write(token + "\n")
+        os.replace(named + ".next." + str(watch), named + ".next")
+    return False
+# Its pid first, then "locked", or why it stopped waiting: 4 once a newer watch waits, 3 once nothing can hear this one,
+# 1 once it has gone, 5 at the end of a limited wait.
+def stop(reason):
+    try:
+        os.write(1, (reason + "\n").encode())
+    except OSError:
+        pass
+    sys.exit(0)
+os.write(1, (str(os.getpid()) + "\n").encode())
 end = time.time() + wait if wait > 0 else None
 while True:
     if superseded():
-        sys.exit(4)
+        stop("4")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         break
     except OSError:
         pass
     if os.getppid() != watch:
-        sys.exit(1)
+        stop("1")
     if unheard():
-        sys.exit(3)
+        stop("3")
     if end is not None and time.time() >= end:
-        sys.exit(5)
+        stop("5")
 os.write(1, b"locked\n")
 os.close(1)
 def gone_by(deadline):
@@ -515,21 +539,17 @@ while os.getppid() == watch:
 '
 lock_pid="" lock_status=""
 # watch_lock <seconds, 0 for no limit>: takes the role's lock, and sets lock_pid to the helper holding it; else sets
-# lock_status to the helper's exit status.
+# lock_status to why the helper stopped waiting. A pipe, not a named one, so a watch killed while it waits leaves nothing.
 watch_lock() {
-  local dir ready="" monitor=0
+  local monitor=0 line=""
   [ "$runtime" = claude ] && [ "$parent_pid" != 0 ] && monitor=1
-  dir=$(mktemp -d "$holders/.watch-lock.XXXXXX") || return 1
-  if ! mkfifo "$dir/ready"; then rm -rf "$dir"; return 1; fi
-  python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$1" "$monitor" "$parent_pid" \
-    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" "$watcher" "$watch_token" 3>&2 2>/dev/null >"$dir/ready" </dev/null &
-  lock_pid=$!
-  read -r ready <"$dir/ready" || ready=""
-  rm -rf "$dir"
-  [ "$ready" = locked ] && return 0
-  wait "$lock_pid" 2>/dev/null
-  lock_status=$?
-  lock_pid=""
+  exec 7< <(exec python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$1" "$monitor" "$parent_pid" \
+    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" "$watcher" "$watch_token" 3>&2 2>/dev/null </dev/null)
+  read -r lock_pid <&7 || lock_pid=""
+  read -r line <&7 || line=""
+  exec 7<&-
+  [ "$line" = locked ] && [ -n "$lock_pid" ] && return 0
+  lock_status=$line lock_pid=""
   return 1
 }
 holds_lock() { [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; }

@@ -3004,6 +3004,13 @@ waiting=0
 for w in $turn_watches; do if kill -0 "$w" 2>/dev/null; then waiting=$((waiting + 1)); fi; done
 check "five turns' Stop hooks behind a live watch leave one waiting, the newest" \
   eval '[ "$waiting" -eq 1 ] && kill -0 "$newest" && kill -0 "$incumbent"'
+# A watch that started before the newest but names itself after it, as a Stop held up across an exec could, does not
+# send the newest away: the newest names itself again.
+printf '%s %s\n' "$p_ex" "$(claude_proc_start "$p_ex")" > "${execd_record%.json}.watch.next.tmp"
+mv -f "${execd_record%.json}.watch.next.tmp" "${execd_record%.json}.watch.next"
+sleep 1
+check "  and one that started earlier but named itself later does not send it away" \
+  eval 'kill -0 "$newest" && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newest" ]'
 now_ms=$((now_ms + 1000))
 registry "$p_ea" waiting "input needed"
 set +e; wait "$incumbent"; status=$?; set -e
@@ -3017,9 +3024,11 @@ watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/incumbent.out" 2>&1 &
 incumbent=$!
 sleepers="$sleepers $incumbent"
 check "fixture: a watch holds the role's watch" watch_named "$incumbent"
-reply_channel "$work/waiter.out" bash -c 'exec "$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+# Its hook wrapper stays: only the channel closes.
+reply_channel "$work/waiter.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
 sleep 2
-waiter=$(pgrep -P "$channel_end" | head -n 1 || true)
+waiter_wrapper=$(pgrep -P "$channel_end" | head -n 1 || true)
+waiter=$(pgrep -P "${waiter_wrapper:-0}" -f watch.sh | head -n 1 || true)
 check "the newest waiter waits while its reply channel is open" eval '[ -n "$waiter" ] && kill -0 "$waiter"'
 kill "$channel_end" 2>/dev/null || true
 check "  and leaves once it closes" until_gone "$waiter"
