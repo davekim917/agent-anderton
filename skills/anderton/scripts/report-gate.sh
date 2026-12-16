@@ -343,10 +343,12 @@ sender_pid() {
 }
 
 # True when holder record $1 names the sender's registry entry. The sender is the live process running this hook, so
-# only its pid and start time are compared; a record or entry without a start time counts as a match.
+# only its pid and its session or start time are compared (an exec keeps the session and writes a new start time); a
+# record or entry without a start time counts as a match.
 names_sender() {
   [ -f "$1" ] && jq -en --slurpfile s "$reg" --slurpfile r "$1" '$s[0] as $s | $r[0] as $r | $s.pid == $r.pid
-    and ($s.startedAt == null or $r.startedAt == null or ($s.startedAt | floor) == ($r.startedAt | floor))' >/dev/null 2>&1
+    and (($r.sessionId // "") != "" and $s.sessionId == $r.sessionId
+      or $s.startedAt == null or $r.startedAt == null or ($s.startedAt | floor) == ($r.startedAt | floor))' >/dev/null 2>&1
 }
 
 # True when $to addresses the session with pid $1 or, when no pid is given, the one named $2: by name, by name with

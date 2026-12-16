@@ -69,6 +69,11 @@ require_tools() {
   }
 }
 
+# How watch.sh's lock helper ends a watch nothing can hear, in tenths of a second: it looks every watch_poll_ds, gives
+# TERM watch_grace_ds, then KILLs and waits up to watch_reap_ds.
+# shellcheck disable=SC2034 # read by watch.sh
+watch_poll_ds=2 watch_grace_ds=${ANDERTON_WATCH_GRACE_DS:-5} watch_reap_ds=3
+
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 sessions="$home/sessions"
 holders="$home/anderton"
@@ -1086,18 +1091,32 @@ holder_path() {
 }
 
 # True when registry entry $1 is the live process that holder record $2 names. A pid alone would
-# also match a later process given the same pid, so the start times must agree; a record written by
-# an earlier version has none, and then the process must have started before the claim.
+# also match a later process given the same pid, so the session or the start times must agree; a record written by
+# an earlier version has neither start time, and then the process must have started before the claim. Claude Code's
+# in-place update execs the process, which keeps its pid and session and writes a new startedAt: the same session in
+# its registered live process is still the holder. A pid reused by another session has its own id and start time.
 is_holder() {
   if [ ! -f "$1" ] || [ ! -f "$2" ]; then return 1; fi
   jq -en --slurpfile reg "$1" --slurpfile rec "$2" '
     $reg[0] as $s | $rec[0] as $r
     | ($r.provider // "claude") == "claude" and $s.pid == $r.pid
-      and (if $s.startedAt == null then true
-           elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
-           else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
-           end)' >/dev/null 2>&1 &&
+      and ((($r.sessionId // "") != "" and $s.sessionId == $r.sessionId)
+           or (if $s.startedAt == null then true
+               elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
+               else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
+               end))' >/dev/null 2>&1 &&
     registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
+}
+
+# True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:
+# its process was exec'd or restarted in place since it claimed. claim.sh --rebind records the new one.
+claim_restarted() {
+  local p
+  [ "$(record_provider "$1")" = claude ] || return 1
+  p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
+  [ -n "$p" ] && is_holder "$sessions/$p.json" "$1" || return 1
+  jq -en --slurpfile reg "$sessions/$p.json" --slurpfile rec "$1" '
+    ($reg[0].startedAt | type) == "number" and ($reg[0].startedAt | floor) != (($rec[0].startedAt // -1) | floor)' >/dev/null 2>&1
 }
 
 # The mailbox of repository $1's role, or of its scope $2's: one file per message another Anderton sent it, named
@@ -1533,9 +1552,15 @@ role_liveness() {
         # Registered for another session, or, with no entry, running something that is not Claude Code, it is not
         # the holder either.
         if reg_sid=$(jq -er '.sessionId // empty' "$sessions/$p.json" 2>/dev/null) && [ -n "$reg_sid" ]; then
-          if [ "$reg_sid" = "$sid" ] &&
+          # Its own session, in an entry that failed is_holder: one naming its process's start (procStart) names another
+          # process. One without procStart, which an earlier Claude Code wrote, cannot tell a restart in place from a
+          # reused pid: unknown while that pid runs Claude Code, which never releases the role, and vacant otherwise.
+          if [ "$reg_sid" = "$sid" ] && [ -z "$(jq -r '.procStart // empty' "$sessions/$p.json" 2>/dev/null)" ] &&
             [ "$(jq -r '.startedAt // empty | floor' "$sessions/$p.json" 2>/dev/null)" != "$(jq -r '.startedAt // empty | floor' "$1" 2>/dev/null)" ]; then
-            echo live
+            case $(ps -o comm= -p "$p" 2>/dev/null) in
+              *claude*) echo "unknown: the claim's process $p runs Claude Code under this session, but its registry entry ($sessions/$p.json) records no procStart, so a restart in place cannot be told from a reused pid" ;;
+              *) echo vacant ;;
+            esac
           elif [ -n "$doubt" ]; then
             echo "unknown: $doubt"
           else

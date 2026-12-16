@@ -1954,6 +1954,13 @@ check "lets a scope's holder ask the project's holder to deploy" [ "$status" -eq
 check "silently" [ -z "$out" ]
 send eea-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_eh.sock" '"DEPLOY: ship the export fix, merged as https://example.invalid/pr/7"'
 check "but holds the same deploy sent again" [ "$status" -eq 2 ]
+# Exec'd in place by an update, before its next turn rebinds its claim, a scope's holder still writes as one.
+ea_reg="$CLAUDE_CONFIG_DIR/sessions/$p_ea.json"
+cp "$ea_reg" "$work/ea-reg.bak"
+jq -c '.startedAt += 172800000' "$work/ea-reg.bak" > "$ea_reg"
+gate eea-1 "$epsilon" epsilon-host '"The export schedule moved to Thursday."'
+check "a scope's holder exec'd in place still writes to the project's holder without a kind" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+mv "$work/ea-reg.bak" "$ea_reg"
 send eea-1 "$epsilon" epsilon-host '"ANSWER: yes, the backfill can wait."'
 check "and lets it answer the project's holder" [ "$status" -eq 0 ]
 gate eea-1 "$epsilon" epsilon-host '"RESULT: export fixed, PR https://example.invalid/pr/6"'
@@ -2058,7 +2065,7 @@ check "without ps, a scope's holder's repeat is allowed" [ "$status" -eq 0 ]
 # A holder record whose process has gone, and whose pid a later session now has, names no holder.
 holder_file=$(holder_path "$epsilon")
 cp "$holder_file" "$work/epsilon-holder.bak"
-jq -c '.startedAt = 1' "$holder_file" > "$holder_file.tmp" && mv "$holder_file.tmp" "$holder_file"
+jq -c '.startedAt = 1 | .sessionId = "gone-1"' "$holder_file" > "$holder_file.tmp" && mv "$holder_file.tmp" "$holder_file"
 gate eeo-1 "$epsilon" epsilon-host '"Got it."'
 check "a stale holder record holds nothing" [ "$status" -eq 0 ]
 gate eeo-1 "$epsilon" "uds:/run/user/1000/cc-socks/$p_eh.sock" '"Got it."'
@@ -2225,16 +2232,25 @@ out=$(cd "$watched" && env CLAUDE_PID="$p_wb" "$scripts/waiting.sh" --blocked)
 check "  and not the Anderton that adopted it" eval '! contains "=== hand-tab"'
 registry "$p_wt" idle
 
-# A block already reported wakes no one: the watch keeps running, and a second copy leaves at once.
+# A block already reported wakes no one: the watch keeps running, and a second copy, the newest Stop's, waits for it.
 watch_start wh-1
 sleep 1
 check "a block already reported does not end the watch" [ -s "$watcher_file" ]
-watch_run wh-1
-check "a second watch for the same holder leaves at once" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -s "$watcher_file" ]'
+watch_in wh-1 "$watched" | "$scripts/watch.sh" > "$work/second.out" 2>&1 &
+second=$!
+sleepers="$sleepers $second"
+sleep 1.5
+check "a second watch for the same holder waits, saying nothing, while the first keeps the lock" \
+  eval 'kill -0 "$second" && [ ! -s "$work/second.out" ] && [ "$(cut -d" " -f1 "$watcher_file")" = "$watcher_pid" ]'
 now_ms=$((now_ms + 1000))
 registry "$p_wa" waiting "input needed"
 set +e; wait "$watcher_pid"; status=$?; set -e
 check "the same session blocking again wakes the holder" eval '[ "$status" -eq 2 ] && grep -qF "(waiting: input needed" "$work/watch.out"'
+for _ in $(seq 1 50); do [ "$(cut -d" " -f1 "$watcher_file" 2>/dev/null)" != "$second" ] || break; sleep 0.1; done
+check "  and the waiting watch then takes the job, telling nothing already told" \
+  eval '[ "$(cut -d" " -f1 "$watcher_file")" = "$second" ] && kill -0 "$second" && [ ! -s "$work/second.out" ]'
+kill "$second" 2>/dev/null || true
+wait "$second" 2>/dev/null || true
 
 watch_gone() { # watch_gone <pid>: true once the watch has left, within three seconds
   for _ in $(seq 1 30); do
@@ -2270,27 +2286,37 @@ first=$watcher_pid
 watch_in wh-1 "$watched" | COLUMNS=20 "$scripts/watch.sh" > "$work/watch2.out" 2>&1 &
 second=$!
 sleepers="$sleepers $second"
-check "a second watch leaves however narrow the terminal" watch_gone "$second"
+sleep 1.5
+check "a second watch waits however narrow the terminal" kill -0 "$second"
 watch_owner
 check "and the first keeps the lock" [ "$owner" = "$first" ]
 
-# Only the lock's owner watches.
+# Only the newest Stop's watch waits: the one before it leaves, saying nothing.
+watch_in wh-1 "$watched" | "$scripts/watch.sh" > "$work/watch3.out" 2>&1 &
+third=$!
+sleepers="$sleepers $third"
+check "a newer Stop's watch sends the one waiting before it away" watch_gone "$second"
+set +e; wait "$second"; status=$?; set -e
+check "  which leaves quietly" eval '[ "$status" -eq 0 ] && [ ! -s "$work/watch2.out" ]'
+check "  while the newest waits" kill -0 "$third"
+
+# The lock is the kernel's, held while its watch runs: what its file says, or its removal, neither takes it away.
 printf '%s %s\n' "$p_wb" "$p_wh" > "$watcher_file"
-check "a watch that lost its lock leaves" watch_gone "$first"
-watch_owner
-check "and leaves the new owner's lock" [ "$owner" = "$p_wb" ]
-rm -f "$watcher_file"
-watch_start wh-1
+sleep 1
+check "a watch whose file was overwritten keeps its lock and keeps watching" kill -0 "$first"
 rm -f "$watcher_file"
 for _ in $(seq 1 30); do
   [ ! -s "$watcher_file" ] || break
   sleep 0.1
 done
 watch_owner
-check "a watch whose lock vanished takes it back" [ "$owner" = "$watcher_pid" ]
+check "  and names itself again in a file removed" [ "$owner" = "$first" ]
 now_ms=$((now_ms + 1000))
 registry "$p_wa" waiting "permission prompt"
-set +e; wait "$watcher_pid"; set -e
+set +e; wait "$first"; status=$?; set -e
+check "  and it wakes the holder" [ "$status" -eq 2 ]
+kill "$third" 2>/dev/null || true
+wait "$third" 2>/dev/null || true
 
 # Claude Code starts a hook under `sh -c`. Killing that wrapper leaves the script running with no one to hear its exit.
 watch_wrapped() { # sets $wrapper_pid, and $watcher_pid to the script under it
@@ -2313,6 +2339,8 @@ kill_wrapper() {
 watch_wrapped
 kill_wrapper
 check "a watch that lost its hook leaves" watch_gone "$watcher_pid"
+# Its lock helper, which ended it, removes its file once it has gone, when bash did not on the way out.
+for _ in $(seq 1 30); do [ -e "$watcher_file" ] || break; sleep 0.1; done
 check "and frees its lock" [ ! -e "$watcher_file" ]
 
 # Between scans the orphan cannot notice for itself, so only the next Stop can.
@@ -2378,7 +2406,7 @@ check "the repository's Anderton no longer hears about that worker" eval '! cont
 check "but still hears about every other session" contains "=== other (worker)  $watched"
 scope_file=$(holder_path "$(project_root "$watched")" lead)
 cp "$scope_file" "$work/scope-holder.bak"
-jq -c '.startedAt = 1' "$scope_file" > "$scope_file.tmp" && mv "$scope_file.tmp" "$scope_file"
+jq -c '.startedAt = 1 | .sessionId = "gone-1"' "$scope_file" > "$scope_file.tmp" && mv "$scope_file.tmp" "$scope_file"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked)
 check "once the project's Anderton is gone, its worker reaches the repository's" contains "=== lead-worker (worker)"
 mv "$work/scope-holder.bak" "$scope_file"
@@ -2759,7 +2787,9 @@ wait "$watcher_pid" 2>/dev/null || true
 sleep 0.5
 check "a watch that is stopped stops its probe too" eval '[ -s "$work/probe.child" ] && ! kill -0 "$(cat "$work/probe.child")" 2>/dev/null'
 
-# A watch from another install of the plugin, left running by an update and a reload, hands the job to the new one.
+# A watch from another install of the plugin, left running by an update and a reload, holds the role's lock like any
+# watch of this version: a new Stop's watch never signals it. It keeps the job until it ends; an earlier version's,
+# which holds no lock, is replaced (below, at the exec).
 other_install="$work/cache/agent-anderton/0123abcd"
 mkdir -p "$other_install/skills/anderton" "$other_install/hooks"
 cp -R "$scripts" "$other_install/skills/anderton/scripts"
@@ -2779,23 +2809,12 @@ echo quiet > "$work/probe.mode"
 watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
 watcher_pid=$!
 sleepers="$sleepers $watcher_pid"
-for _ in $(seq 1 100); do
-  [ "$(lock_owner)" != "$watcher_pid" ] || break
-  sleep 0.1
-done
-check "a watch from another install of the plugin is replaced by the new one, which takes the job" \
-  eval '[ -s "$work/probe.child" ] && ! kill -0 "$old_pid" 2>/dev/null && kill -0 "$watcher_pid" 2>/dev/null && [ "$(lock_owner)" = "$watcher_pid" ]'
-check "and the probe it was running is stopped with it" eval '! kill -0 "$(cat "$work/probe.child")" 2>/dev/null'
-if kill -0 "$old_pid" 2>/dev/null; then
-  kill "$old_pid" 2>/dev/null || true
-  wait "$old_pid" 2>/dev/null || true
-  old_status=running
-else
-  set +e; wait "$old_pid"; old_status=$?; set -e
-fi
-woke=yes
-if [ "$old_status" != running ] && [ "$old_status" -ne 2 ] && ! grep -q "Anderton watch" "$work/old.out"; then woke=no; fi
-check "the replaced watch ends by its signal, not exit 2, so it wakes no one" [ "$woke" = no ]
+sleep 1.5
+check "a watch from another install of the plugin that holds the lock keeps the job, unsignalled, and the new one waits" \
+  eval '[ -s "$work/probe.child" ] && kill -0 "$watcher_pid" && kill -0 "$old_pid" 2>/dev/null && [ "$(lock_owner)" = "$old_pid" ]'
+check "  its probe running on" eval 'kill -0 "$(cat "$work/probe.child")" 2>/dev/null'
+kill "$old_pid" 2>/dev/null || true
+wait "$old_pid" 2>/dev/null || true
 kill "$watcher_pid" 2>/dev/null || true
 wait "$watcher_pid" 2>/dev/null || true
 unset ANDERTON_PROBE_TIMEOUT ANDERTON_PROBE_FAILURES ANDERTON_WATCH_TICK
@@ -2860,6 +2879,370 @@ registry "$p_rb" waiting "input needed"
 resume_run rs-2
 check "so a resume after /clear takes the role back too" eval '[ "$(jq -r .pid "$resumed_record")" = "$p_new2" ] && [ "$status" -eq 2 ]'
 registry "$p_rb" idle
+unset ANDERTON_WATCH_TICK
+
+# Claude Code's in-place update execs its process: the same pid, session and procStart, a new registry startedAt.
+export ANDERTON_WATCH_TICK=0.05
+now_ms="$(date +%s)000"
+execd="$work/execd"
+mkdir -p "$execd"
+git -C "$execd" init -q
+execd_record=$(holder_path "$(project_root "$execd")")
+spawn; p_ex=$pid
+execd_as() { # execd_as <session id> <startedAt ms> [procStart]: the holder's registry entry, replaced whole as Claude Code does
+  local f="$CLAUDE_CONFIG_DIR/sessions/$p_ex.json"
+  jq -nc --argjson pid "$p_ex" --argjson at "$2" --arg sid "$1" --arg cwd "$execd" --arg ps "${3:-$(claude_proc_start "$p_ex")}" \
+    '{pid: $pid, startedAt: $at, sessionId: $sid, cwd: $cwd, name: "exec-holder", kind: "interactive", procStart: $ps}' > "$f.tmp"
+  mv "$f.tmp" "$f"
+}
+execd_as ex-1 "$now_ms"
+spawn; p_ea=$pid; session "$p_ea" ea-1 "$execd" exec-asker
+transcript ea-1 "$recent" asking "Before the question."
+jq -nc --arg d "$execd" '{name: "exec-asker", dir: $d, spawner: "exec-holder"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/exec-asker.json"
+(cd "$execd" && env CLAUDE_PID="$p_ex" CLAUDE_CODE_SESSION_ID=ex-1 "$scripts/claim.sh" >/dev/null)
+claim_ms=$(jq -r .startedAt "$execd_record")
+exec_ms="$(( $(date +%s) + 172800 ))000"
+execd_as ex-1 "$exec_ms"
+check "a holder exec'd in place under the same session keeps its claim live" [ "$(claim_state "$execd_record")" = live ]
+check "  and its tools still find its claim" \
+  eval '[ "$(cd "$execd" && CLAUDE_PID="$p_ex" CLAUDE_CODE_SESSION_ID=ex-1 bash -c ". \"\$1/session-lib.sh\" && caller_claim \"\$(invoking_root)\"" _ "$scripts")" = "$execd_record" ]'
+execd_as ex-other "$exec_ms"
+check "its pid registered for another session does not hold it" [ "$(claim_state "$execd_record")" = gone ]
+execd_as ex-1 "$exec_ms" "Thu Jan  1 00:00:07 1970"
+check "nor does a stale entry of its session whose pid now runs another process" [ "$(claim_state "$execd_record")" = gone ]
+check "  which leaves its role vacant" [ "$(role_liveness "$execd_record")" = vacant ]
+jq -nc --argjson pid "$p_ex" --argjson at "$exec_ms" --arg cwd "$execd" \
+  '{pid: $pid, startedAt: $at, sessionId: "ex-1", cwd: $cwd, name: "exec-holder"}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ex.json"
+check "  as does one an earlier Claude Code wrote with no procStart, once its pid runs something else" \
+  [ "$(role_liveness "$execd_record")" = vacant ]
+
+# Claude Code reads a watch's exit and wake through a socket pair per Stop hook, and its ends are close-on-exec.
+# reply_channel <out file> <command...>: runs the command with stdout and stderr on one end of a socket pair, the other
+# held by a separate process that copies what it reads into the file and stands for Claude Code's end; sets
+# $channel_end to that process, which closing the channel means ending. The command's own parent is not that process.
+reply_channel() {
+  python3 -c 'import os, socket, sys
+a, b = socket.socketpair()
+if os.fork() == 0:
+    a.close()
+    os.dup2(b.fileno(), 1)
+    os.dup2(b.fileno(), 2)
+    os.execvp(sys.argv[2], sys.argv[2:])
+b.close()
+with open(sys.argv[1], "wb") as out:
+    while True:
+        data = a.recv(4096)
+        if not data:
+            break
+        out.write(data)
+        out.flush()' "$@" &
+  channel_end=$!
+  sleepers="$sleepers $channel_end"
+}
+until_gone() { # until_gone <pid>: true once that process has ended, within 30 seconds
+  for _ in $(seq 1 300); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done
+  return 1
+}
+watch_named() { # watch_named <pid>: true once the role's watch file names that process, within 10 seconds
+  for _ in $(seq 1 100); do [ "$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)" != "$1" ] || return 0; sleep 0.1; done
+  return 1
+}
+
+# The watch from before the exec, its reply channel closed, ends; the next Stop's watch, started at once, waits for it
+# however long that takes: here the old watch's lock helper is held stopped for several seconds before it notices.
+execd_as ex-1 "$claim_ms"
+export ANDERTON_WATCH_TICK=30
+rm -f "${execd_record%.json}.watch"
+watch_in ex-1 "$execd" > "$work/execd-stop.json"
+reply_channel "$work/execd-old.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+for _ in $(seq 1 100); do [ ! -s "${execd_record%.json}.watch" ] || break; sleep 0.1; done
+old_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+for _ in $(seq 1 100); do
+  if pgrep -P "${old_watch:-0}" -x sleep >/dev/null; then break; fi
+  sleep 0.1
+done
+old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the watch from before the exec holds the role's watch, asleep between scans" \
+  eval '[ -n "$old_watch" ] && [ -n "$old_helper" ] && pgrep -P "$old_watch" -x sleep >/dev/null'
+kill -STOP "$old_helper"
+export ANDERTON_WATCH_TICK=0.05
+execd_as ex-1 "$exec_ms"
+registry "$p_ea" waiting "permission prompt"
+kill "$channel_end"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-new.out" 2>&1 &
+new_watch=$!
+sleepers="$sleepers $new_watch"
+sleep 6
+check "the next Stop's watch waits while the old one's helper is held up" eval 'kill -0 "$new_watch" && [ ! -s "$work/execd-new.out" ]'
+kill -CONT "$old_helper"
+until_gone "$new_watch" || kill "$new_watch" 2>/dev/null || true
+set +e; wait "$new_watch"; status=$?; set -e
+out=$(cat "$work/execd-new.out")
+check "  and once it has gone, is the one watch, and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && contains "=== exec-asker (worker)  $execd" && ! kill -0 "$old_watch" 2>/dev/null'
+check "  and rebinds the claim to the new start time" [ "$(jq -r .startedAt "$execd_record")" = "$exec_ms" ]
+kill "$old_watch" 2>/dev/null || true
+check "the watch whose reply channel Claude Code closed woke no one" eval '! grep -q "Anderton watch" "$work/execd-old.out"'
+registry "$p_ea" idle
+
+# After an exec, two Stops of the new process wait behind the watch from before it. The newer names itself, then ends
+# without taking its token away; the older, finding a token whose process has gone, names itself again and is the one
+# watch once the watch from before the exec ends.
+execd_as ex-1 "$claim_ms"
+export ANDERTON_WATCH_TICK=30
+rm -f "${execd_record%.json}.watch" "${execd_record%.json}.watch.next"
+reply_channel "$work/seq-old.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+for _ in $(seq 1 100); do [ ! -s "${execd_record%.json}.watch" ] || break; sleep 0.1; done
+old_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+for _ in $(seq 1 100); do
+  if pgrep -P "${old_watch:-0}" -x sleep >/dev/null; then break; fi
+  sleep 0.1
+done
+old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the watch from before the exec holds the role's watch" eval '[ -n "$old_helper" ]'
+kill -STOP "$old_helper"
+export ANDERTON_WATCH_TICK=0.05
+execd_as ex-1 "$exec_ms"
+kill "$channel_end"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-older.out" 2>&1 &
+older=$!
+sleepers="$sleepers $older"
+sleep 1.5
+older_helper=$(pgrep -P "$older" -f fcntl | head -n 1 || true)
+check "fixture: the older Stop's watch waits" eval '[ -n "$older_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
+kill -STOP "$older_helper"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-newer.out" 2>&1 &
+newer=$!
+sleepers="$sleepers $newer"
+sleep 1.5
+newer_helper=$(pgrep -P "$newer" -f fcntl | head -n 1 || true)
+check "fixture: the newer Stop's watch names itself" eval '[ -n "$newer_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -KILL "$newer_helper" "$newer" 2>/dev/null || true
+wait "$newer" 2>/dev/null || true
+check "fixture: the newer one has ended, its token left behind" \
+  eval '! kill -0 "$newer" 2>/dev/null && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -CONT "$older_helper"
+sleep 1
+check "the older waiter, finding a token whose process has gone, keeps waiting and names itself again" \
+  eval 'kill -0 "$older" && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "permission prompt"
+kill -CONT "$old_helper"
+until_gone "$older" || kill "$older" 2>/dev/null || true
+set +e; wait "$older"; status=$?; set -e
+check "  and once the watch from before the exec ends, is the one watch, and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && grep -qF "=== exec-asker (worker)  $execd" "$work/seq-older.out" && ! kill -0 "$old_watch" 2>/dev/null'
+check "  taking its token away as it stopped waiting" [ ! -e "${execd_record%.json}.watch.next" ]
+kill "$old_watch" 2>/dev/null || true
+registry "$p_ea" idle
+
+# The same, with the newer one killed but not reaped (its parent never waits for it): a process that has ended shows its
+# start time until it is reaped, and still counts as gone.
+execd_as ex-1 "$claim_ms"
+export ANDERTON_WATCH_TICK=30
+rm -f "${execd_record%.json}.watch" "${execd_record%.json}.watch.next"
+reply_channel "$work/zseq-old.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+for _ in $(seq 1 100); do [ ! -s "${execd_record%.json}.watch" ] || break; sleep 0.1; done
+old_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+for _ in $(seq 1 100); do
+  if pgrep -P "${old_watch:-0}" -x sleep >/dev/null; then break; fi
+  sleep 0.1
+done
+old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the watch from before the exec holds the role's watch, again" eval '[ -n "$old_helper" ]'
+kill -STOP "$old_helper"
+export ANDERTON_WATCH_TICK=0.05
+execd_as ex-1 "$exec_ms"
+kill "$channel_end"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/zseq-older.out" 2>&1 &
+older=$!
+sleepers="$sleepers $older"
+sleep 1.5
+older_helper=$(pgrep -P "$older" -f fcntl | head -n 1 || true)
+check "fixture: the older Stop's watch waits, again" eval '[ -n "$older_helper" ]'
+kill -STOP "$older_helper"
+python3 -c 'import subprocess, sys, time
+p = subprocess.Popen(sys.argv[3:], stdin=open(sys.argv[1]), stdout=open(sys.argv[2], "w"), stderr=subprocess.STDOUT)
+print(p.pid, flush=True)
+time.sleep(3600)' "$work/execd-stop.json" "$work/zseq-newer.out" "$scripts/watch.sh" > "$work/zseq-newer.pid" &
+unreaping=$!
+sleepers="$sleepers $unreaping"
+sleep 1.5
+newer=$(cat "$work/zseq-newer.pid")
+newer_helper=$(pgrep -P "${newer:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the newer Stop's watch names itself, again" eval '[ -n "$newer_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -KILL "$newer_helper" "$newer" 2>/dev/null || true
+sleep 0.5
+check "fixture: the newer one has ended, unreaped, its token left behind" \
+  eval '[ "$(ps -o stat= -p "$newer" | cut -c1)" = Z ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -CONT "$older_helper"
+sleep 1
+check "the older waiter, finding a token whose process has ended unreaped, keeps waiting and names itself again" \
+  eval 'kill -0 "$older" && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+kill -CONT "$old_helper"
+until_gone "$older" || kill "$older" 2>/dev/null || true
+set +e; wait "$older"; status=$?; set -e
+check "  and once the watch from before the exec ends, is the one watch, and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && grep -qF "=== exec-asker (worker)  $execd" "$work/zseq-older.out" && ! kill -0 "$old_watch" 2>/dev/null'
+kill "$unreaping" "$old_watch" 2>/dev/null || true
+registry "$p_ea" idle
+
+# Each turn's Stop hook keeps running beside the earlier ones, so every turn the holder's watch did not end adds a
+# Stop's watch beside it: only the newest waits.
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/incumbent.out" 2>&1 &
+incumbent=$!
+sleepers="$sleepers $incumbent"
+check "fixture: a watch holds the role's watch" watch_named "$incumbent"
+turn_watches=""
+for n in 1 2 3 4 5; do
+  watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/turn$n.out" 2>&1 &
+  newest=$!
+  turn_watches="$turn_watches $newest"
+  sleepers="$sleepers $newest"
+  sleep 1
+done
+sleep 1.5
+waiting=0
+for w in $turn_watches; do if kill -0 "$w" 2>/dev/null; then waiting=$((waiting + 1)); fi; done
+check "five turns' Stop hooks behind a live watch leave one waiting, the newest" \
+  eval '[ "$waiting" -eq 1 ] && kill -0 "$newest" && kill -0 "$incumbent"'
+# A watch that started before the newest but names itself after it, as a Stop held up across an exec could, does not
+# send the newest away: the newest names itself again.
+printf '%s %s\n' "$p_ex" "$(claude_proc_start "$p_ex")" > "${execd_record%.json}.watch.next.tmp"
+mv -f "${execd_record%.json}.watch.next.tmp" "${execd_record%.json}.watch.next"
+sleep 1
+check "  and one that started earlier but named itself later does not send it away" \
+  eval 'kill -0 "$newest" && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newest" ]'
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+set +e; wait "$incumbent"; status=$?; set -e
+check "  which takes the job once the watch before it has woken the holder" eval '[ "$status" -eq 2 ] && watch_named "$newest"'
+kill "$newest" 2>/dev/null || true
+wait "$newest" 2>/dev/null || true
+registry "$p_ea" idle
+
+# The newest waiter whose own reply channel closes leaves, and the watch it waited for keeps working.
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/incumbent.out" 2>&1 &
+incumbent=$!
+sleepers="$sleepers $incumbent"
+check "fixture: a watch holds the role's watch" watch_named "$incumbent"
+# Its hook wrapper stays: only the channel closes.
+reply_channel "$work/waiter.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+sleep 2
+waiter_wrapper=$(pgrep -P "$channel_end" | head -n 1 || true)
+waiter=$(pgrep -P "${waiter_wrapper:-0}" -f watch.sh | head -n 1 || true)
+check "the newest waiter waits while its reply channel is open" eval '[ -n "$waiter" ] && kill -0 "$waiter"'
+kill "$channel_end" 2>/dev/null || true
+check "  and leaves once it closes" until_gone "$waiter"
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "permission prompt"
+set +e; wait "$incumbent"; status=$?; set -e
+check "  while the watch it waited for keeps working, and wakes the holder" eval '[ "$status" -eq 2 ] && ! grep -q "Anderton watch" "$work/waiter.out"'
+registry "$p_ea" idle
+
+# A watch that holds the role's lock is never signalled by a new Stop's watch, whatever the file says of it: here the
+# file names another holder's watch, from another install, as after the role moved between the new watch's check and
+# its read. The new watch waits for the lock.
+(exec -a "bash $work/other-install/watch.sh" sleep 3600) >/dev/null 2>&1 &
+other_watch=$!
+sleepers="$sleepers $other_watch"
+python3 -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(3600)' "${execd_record%.json}.watch.flock" "$work/other-locked" &
+other_lock=$!
+sleepers="$sleepers $other_lock"
+for _ in $(seq 1 50); do [ ! -e "$work/other-locked" ] || break; sleep 0.1; done
+printf '%s %s %s %s\n' "$other_watch" another-holder "$$" "$(claude_proc_start "$other_watch")" > "${execd_record%.json}.watch"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/execd-wait.out" 2>&1 &
+waiting_watch=$!
+sleepers="$sleepers $waiting_watch"
+sleep 4
+check "a new watch never signals the watch holding the lock" eval 'kill -0 "$other_watch" && kill -0 "$waiting_watch"'
+kill "$waiting_watch" "$other_lock" "$other_watch" 2>/dev/null || true
+rm -f "${execd_record%.json}.watch"
+
+# Two Stop hooks at once: one holds the role's watch, and it alone wakes the holder.
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/race-a.out" 2>&1 &
+race_a=$!
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/race-b.out" 2>&1 &
+race_b=$!
+sleepers="$sleepers $race_a $race_b"
+sleep 2
+holder_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+check "two Stop hooks at once leave one holding the role's watch" \
+  eval '{ [ "$holder_watch" = "$race_a" ] || [ "$holder_watch" = "$race_b" ]; } && kill -0 "$holder_watch"'
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+set +e; wait "$holder_watch"; status=$?; set -e
+sleep 1
+check "  which alone wakes the holder" \
+  eval '[ "$status" -eq 2 ] && [ "$(cat "$work/race-a.out" "$work/race-b.out" | grep -c "^=== exec-asker ")" -eq 1 ]'
+kill "$race_a" "$race_b" 2>/dev/null || true
+wait "$race_a" "$race_b" 2>/dev/null || true
+registry "$p_ea" idle
+
+# Watches an earlier version of this script starts, run from the commit before these changes (the checkout needs its
+# history: CI fetches it whole). They take no OS lock, only the file naming them.
+legacy_commit=78be6840c7d63c0726933928657c56b7b037f3df
+legacy="$work/legacy"
+mkdir -p "$legacy"
+git -C "$scripts/../../.." archive "$legacy_commit" skills/anderton/scripts | tar -x -C "$legacy"
+legacy_start() { # legacy_start: the earlier version's Stop-hook watch for the exec'd holder; sets $legacy_watch
+  watch_in ex-1 "$execd" | ANDERTON_WATCH_TICK=0.2 "$legacy/skills/anderton/scripts/watch.sh" > "$work/legacy.out" 2>&1 &
+  legacy_watch=$!
+  sleepers="$sleepers $legacy_watch"
+  watch_named "$legacy_watch"
+}
+# One leaves at its next ownership check once the file names another watch, as this version's does when it renames its
+# own file over the one an earlier watch made (watch.sh at that commit, line 926: each tick it exits when the file names
+# another and cannot be made anew).
+check "fixture: an earlier version's watch holds the role's watch" legacy_start
+printf '%s %s %s %s\n' "$p_ea" another-watch 0 x > "${execd_record%.json}.watch.tmp"
+mv -f "${execd_record%.json}.watch.tmp" "${execd_record%.json}.watch"
+check "an earlier version's watch leaves once the file names another watch" until_gone "$legacy_watch"
+kill "$legacy_watch" 2>/dev/null || true
+set +e
+wait "$legacy_watch"
+# shellcheck disable=SC2034 # read by the check's eval
+legacy_status=$?
+set -e
+check "  waking no one" eval '[ "$legacy_status" -eq 0 ] && [ ! -s "$work/legacy.out" ]'
+rm -f "${execd_record%.json}.watch"
+# And the next Stop's watch, which holds the lock it takes none of, stops one still running and takes over.
+check "fixture: an earlier version's watch holds the role's watch again" legacy_start
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "permission prompt"
+set +e
+out=$(watch_in ex-1 "$execd" | "$scripts/watch.sh" 2>&1)
+status=$?
+set -e
+check "an earlier version's watch is replaced" eval 'until_gone "$legacy_watch"'
+check "  by the next Stop's watch, which wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== exec-asker (worker)  $execd"'
+registry "$p_ea" idle
+
+# An earlier agy watch the file names is another runtime's, which claim.sh ends with its whole process group: a Claude
+# watch never signals it, and waits until it has gone.
+(exec -a "bash $scripts/watch.sh --agy $execd_record" sleep 3600) >/dev/null 2>&1 &
+legacy_agy=$!
+sleepers="$sleepers $legacy_agy"
+printf '%s %s %s %s\n' "$legacy_agy" "agy-example@1" 0 "$(claude_proc_start "$legacy_agy")" > "${execd_record%.json}.watch"
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/agy-wait.out" 2>&1 &
+agy_waiter=$!
+sleepers="$sleepers $agy_waiter"
+sleep 3
+check "a Claude watch never signals an earlier agy watch the file names" eval 'kill -0 "$legacy_agy" && kill -0 "$agy_waiter" && [ ! -s "$work/agy-wait.out" ]'
+kill "$legacy_agy"
+watch_gone "$agy_waiter" || { sleep 5; watch_gone "$agy_waiter"; } || kill "$agy_waiter" 2>/dev/null || true
+set +e; wait "$agy_waiter"; status=$?; set -e
+check "  and once it has gone, takes the role's watch and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && grep -qF "=== exec-asker (worker)  $execd" "$work/agy-wait.out"'
+registry "$p_ea" idle
 unset ANDERTON_WATCH_TICK
 
 # A background session Claude Code also registers is one session, not two.

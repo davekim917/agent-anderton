@@ -97,6 +97,13 @@ if [ "$CLAUDE_PID" = "$spid" ] || has_ancestor "$$" "$spid"; then
 fi
 owner=""
 mine=$(caller_claim "$root")
+# An answer is checked against the claim's recorded start time, so a holder exec'd since it claimed records its new one
+# first, as its next turn's end would.
+if [ -n "$mine" ] && claim_restarted "$mine"; then
+  rebind_scope=$(jq -r '.scope // empty' "$mine")
+  "$anderton_scripts/claim.sh" --rebind ${rebind_scope:+--project "$rebind_scope"} >/dev/null 2>&1 || true
+  mine=$(caller_claim "$root")
+fi
 mine_binding=$(claim_binding "$mine") || mine_binding=""
 if [ -n "$mine" ] && [ "$(request_owner "$reg")" = "$mine" ]; then owner=1; fi
 # An Anderton may read any session in its project; answering needs one it answers for.

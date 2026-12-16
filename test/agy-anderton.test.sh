@@ -589,6 +589,20 @@ other_agy=$agy_pid other_jobs=$agy_jobs
 other=(ANTIGRAVITY_CONVERSATION_ID=conv-other ANDERTON_AGY_NAME=agy-other "${herdr_env[@]}" HERDR_PANE_ID=w9:p79)
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
 check "another agy session claims a role whose holder's pane is gone" eval '[ "$status" -eq 0 ] && contains "claimed by agy session agy-$other_agy-"'
+# A re-claim behind the holder's live watch starts another watch, which waits for it, and ends once the role moves.
+agy_watches() { pgrep -f "watch.sh --agy $record\$" | sort; }
+check "fixture: its watch runs" eventually eval '[ -n "$(agy_watches)" ] && [ -s "${record%.json}.watch" ]'
+first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
+in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
+sleep 2
+agy_waiter=$(agy_watches | grep -vx "$first_agy_watch" | head -n 1 || true)
+check "an agy re-claim behind its live watch starts another, which waits" eval '[ "$status" -eq 0 ] && [ -n "$agy_waiter" ] &&
+  kill -0 "$agy_waiter" && kill -0 "$first_agy_watch" && [ "$(cut -d" " -f1 "${record%.json}.watch")" = "$first_agy_watch" ]'
+# The role moves as a take-over moves it, its claim id another, with no new watch started to replace the waiter.
+cp "$record" "$tmp/record.before-move"
+jq -c '.claimId = "00000000-0000-4000-8000-0000000000aa"' "$tmp/record.before-move" > "$record.tmp" && mv "$record.tmp" "$record"
+check "and that waiting watch ends once the role has moved" eventually eval '! kill -0 "$agy_waiter" 2>/dev/null'
+cp "$tmp/record.before-move" "$record"
 # A take-over of a live agy holder is logged and tells the taker how the role is handed back.
 session_agy w9:p82
 taker_agy=$agy_pid taker_jobs=$agy_jobs
@@ -596,6 +610,8 @@ taker_agy=$agy_pid taker_jobs=$agy_jobs
 in_agy "$taker_jobs" ANTIGRAVITY_CONVERSATION_ID=conv-taker ANDERTON_AGY_NAME=agy-taker "${herdr_env[@]}" HERDR_PANE_ID=w9:p82 -- "$scripts/claim.sh" --take-over
 check "an agy take-over of a live holder says how to hand it back" eval '[ "$status" -eq 0 ] && contains "Took it over from agy session agy-$other_agy-" &&
   contains "claim.sh --take-over"'
+check "and the taker's watch takes the role's watch" eventually eval 'w=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && kill -0 "$w" && [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$w" ]'
 hand_back=$(printf '%s\n' "$out" | sed -n 's/.*To hand it back, that session runs \(.*\) once the user says so\.$/\1/p')
 in_agy "$other_jobs" "${other[@]}" -- bash -c "$hand_back"
 check "and it takes the role back by running the command it was given" eval '[ -n "$hand_back" ] && [ "$status" -eq 0 ] &&
@@ -908,7 +924,8 @@ rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/mixed-default.json" "$CLAUDE_CONFIG_D
 # end rebinds the claim, while its process runs on under the same session: release.sh does not retire it.
 mixed_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2"' path "$scripts" "$mixed")
 jq '.startedAt = 1000000' "$mixed_record" > "$tmp/claim.tmp" && mv "$tmp/claim.tmp" "$mixed_record"
-jq '.startedAt = 2000000' "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json" > "$tmp/reg.tmp" && mv "$tmp/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json"
+mixed_proc=$(if [ -r "/proc/$mixed_claude/stat" ]; then cut -d' ' -f22 "/proc/$mixed_claude/stat"; else LC_ALL=C TZ=UTC ps -o lstart= -p "$mixed_claude" | sed 's/^ *//; s/ *$//'; fi)
+jq --arg ps "$mixed_proc" '.startedAt = 2000000 | .procStart = $ps' "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json" > "$tmp/reg.tmp" && mv "$tmp/reg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$mixed_claude.json"
 as HOME="$HOME" -- "$scripts/release.sh" --root "$mixed" --repository 'Example: its session ended.'
 check "release.sh refuses a Claude holder restarted in place" eval '[ "$status" -eq 3 ] && contains "has a holder" && [ -f "$mixed_record" ]'
 # A watch reads only the mailbox of the role its claim is: a project's claim that has lost its scope, at a path its root

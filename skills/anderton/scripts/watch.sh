@@ -349,7 +349,7 @@ EOF
       is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   if [ -n "$record" ]; then
-    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ]; then rebind "$record" || true; fi
+    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" || true; fi
   else
     while IFS= read -r r; do
       [ -n "$r" ] || continue
@@ -407,12 +407,187 @@ started=$(date +%s)
 last_liveness_check=0
 mkdir -p "$holders" 2>/dev/null || exit 0
 [ -w "$holders" ] || exit 0
-# Who the watch serves, in its lock: for agy, the claim's session and the agy process holding it, from the identity read
-# once at its start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
+# Who the watch serves: for agy, the claim's session and the agy process holding it, from the identity read once at its
+# start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
 watch_for=$pid
 if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity" | jq -r '.[1]')"; fi
-take_watch() { (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" > "$watcher") 2>/dev/null; }
-watch_owner() { local p=""; { read -r p _ < "$watcher"; } 2>/dev/null; printf '%s' "$p"; }
+# One watch per role: it holds an OS lock on $watcher.flock for as long as it runs, and the kernel releases the lock when
+# the process holding it ends, so there is no lock file to judge or clear. A python3 helper holds it, through a
+# descriptor no other child of this watch inherits, and ends when this watch does. $watcher names the holder for
+# readers (agy's watch checks, waiting.sh): this watch's pid, who it serves, the parent it started under, its start.
+# For a Claude holder the helper also ends this watch once nothing can hear it: Claude Code has closed its end of the
+# stderr channel this watch wakes it through (its ends are close-on-exec, so an in-place update closes them, and so
+# does its exit), or the hook's wrapper process Claude Code waits on has gone. It polls every watch_poll_ds, gives TERM
+# watch_grace_ds and then KILLs, and lets go of the lock once this watch has gone or watch_reap_ds has passed.
+watch_lock_helper='
+import calendar, fcntl, os, select, signal, stat, subprocess, sys, time
+path, watch, wait, monitor, wrapper = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4] == "1", int(sys.argv[5])
+poll, grace, reap = (float(a) / 10 for a in sys.argv[6:9])
+named, token = sys.argv[9], sys.argv[10]
+fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+channels = []
+if monitor:
+    try:
+        if stat.S_ISSOCK(os.fstat(3).st_mode) or stat.S_ISFIFO(os.fstat(3).st_mode):
+            channels.append(3)
+    except OSError:
+        pass
+# Closed only once nothing can read what this watch writes: Claude Code has closed its end, not merely stopped writing
+# to it. Linux reports that as POLLHUP (a socket) or POLLERR (a pipe); kqueue, as EOF on the write filter. Each check
+# waits up to poll.
+if hasattr(select, "kqueue"):
+    kq = select.kqueue()
+    changes = [select.kevent(c, select.KQ_FILTER_WRITE) for c in channels]
+    def closed():
+        if changes and any(e.flags & select.KQ_EV_EOF for e in kq.control(changes, len(changes), 0)):
+            return True
+        time.sleep(poll)
+        return False
+else:
+    poller = select.poll()
+    for c in channels:
+        poller.register(c, 0)
+    def closed():
+        if not channels:
+            time.sleep(poll)
+            return False
+        gone = select.POLLHUP | select.POLLERR | select.POLLNVAL
+        return any(e & gone for _, e in poller.poll(int(poll * 1000)))
+def unheard():
+    if monitor and wrapper:
+        try:
+            os.kill(wrapper, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+    return closed()
+# Each waiting watch names itself in the .next file, and the one that started last is the newest: a watch that started
+# earlier but wrote later names itself only until the newest writes its token back. A token counts only while its
+# process runs with the start it names, so one a watch left as it ended never sends a waiter away; the waiter that
+# finds it names itself again. Only a whole line, a pid and a start time, counts, so a file half there never sends the
+# newest waiter away.
+def started(stamp):
+    if stamp.isdigit():
+        return int(stamp)
+    try:
+        return calendar.timegm(time.strptime(stamp, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return None
+def proc_start(pid):
+    # A process that has ended but is not yet reaped (Z) or is going (X) still shows its start time: it counts as gone.
+    try:
+        with open("/proc/" + pid + "/stat") as f:
+            stat_line = f.read()
+        fields = stat_line[stat_line.rindex(") ") + 2:].split()
+        return None if fields[0] in ("Z", "X") else fields[19]
+    except (OSError, ValueError, IndexError):
+        if os.path.isdir("/proc/self"):
+            return None
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", pid], env=dict(os.environ, LC_ALL="C", TZ="UTC"),
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+    except OSError:
+        return None
+    state, _, stamp = out.partition(" ")
+    return None if not stamp or state.startswith("Z") else stamp.strip()
+def name_self():
+    with open(named + ".next." + str(watch), "w") as f:
+        f.write(token + "\n")
+    os.replace(named + ".next." + str(watch), named + ".next")
+def superseded():
+    try:
+        with open(named + ".next") as f:
+            text = f.read()
+    except OSError:
+        return False
+    line = text[:-1] if text.endswith("\n") else ""
+    pid, _, start = line.partition(" ")
+    if not (pid.isdigit() and start) or line == token:
+        return False
+    if proc_start(pid) != start:
+        name_self()
+        return False
+    theirs, mine = started(start), started(token.partition(" ")[2])
+    if theirs is None or mine is None or theirs > mine:
+        return True
+    if theirs < mine:
+        name_self()
+    return False
+# A waiter that stops waiting takes its token with it, when the file still holds it.
+def drop_token():
+    try:
+        with open(named + ".next") as f:
+            if f.read() == token + "\n":
+                os.unlink(named + ".next")
+    except OSError:
+        pass
+# Its pid first, then "locked", or why it stopped waiting: 4 once a newer watch waits, 3 once nothing can hear this one,
+# 1 once it has gone, 5 at the end of a limited wait.
+def stop(reason):
+    try:
+        os.write(1, (reason + "\n").encode())
+    except OSError:
+        pass
+    sys.exit(0)
+os.write(1, (str(os.getpid()) + "\n").encode())
+end = time.time() + wait if wait > 0 else None
+while True:
+    if superseded():
+        stop("4")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        pass
+    if os.getppid() != watch:
+        drop_token()
+        stop("1")
+    if unheard():
+        drop_token()
+        stop("3")
+    if end is not None and time.time() >= end:
+        stop("5")
+drop_token()
+os.write(1, b"locked\n")
+os.close(1)
+def gone_by(deadline):
+    while time.time() < deadline:
+        if os.getppid() != watch:
+            return True
+        time.sleep(0.05)
+    return os.getppid() != watch
+while os.getppid() == watch:
+    if unheard():
+        os.kill(watch, signal.SIGTERM)
+        if not gone_by(time.time() + grace):
+            os.kill(watch, signal.SIGKILL)
+            gone_by(time.time() + reap)
+        # A shell ended by a signal may not have run its EXIT trap (bash 3.2): its file goes while the lock is still held.
+        try:
+            with open(named) as f:
+                if f.read().split()[:1] == [str(watch)]:
+                    os.unlink(named)
+        except (OSError, IndexError):
+            pass
+        break
+'
+lock_pid="" lock_status=""
+# watch_lock <seconds, 0 for no limit>: takes the role's lock, and sets lock_pid to the helper holding it; else sets
+# lock_status to why the helper stopped waiting. A pipe, not a named one, so a watch killed while it waits leaves nothing.
+watch_lock() {
+  local monitor=0 line=""
+  [ "$runtime" = claude ] && [ "$parent_pid" != 0 ] && monitor=1
+  exec 7< <(exec python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$1" "$monitor" "$parent_pid" \
+    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" "$watcher" "$watch_token" 3>&2 2>/dev/null </dev/null)
+  read -r lock_pid <&7 || lock_pid=""
+  read -r line <&7 || line=""
+  exec 7<&-
+  [ "$line" = locked ] && [ -n "$lock_pid" ] && return 0
+  lock_status=$line lock_pid=""
+  return 1
+}
+holds_lock() { [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; }
 # Claude Code hears a hook's exit through the process that started it, so a watch that lost that process wakes no one.
 orphaned() { # orphaned <pid> <the parent it started under>
   local now
@@ -420,50 +595,75 @@ orphaned() { # orphaned <pid> <the parent it started under>
   now=$(ps -o ppid= -p "$1" 2>/dev/null)
   [ -n "$now" ] && [ "$now" -ne "$2" ]
 }
-same_script() { # same_script <command line>: true when it runs this watch.sh, from this install of the plugin
-  case $0 in /*) ;; *) return 0 ;; esac
-  case " $1 " in *" $0 "*) return 0 ;; esac
+# recorded_runtime <pid>: the runtime of the watch that process runs, by the arguments it was started with (claim.sh
+# starts an agy watch with --agy, the Codex plugin a Codex one with --codex; a Stop hook passes none), or nothing.
+recorded_runtime() {
+  case $(ps -ww -o command= -p "$1" 2>/dev/null) in
+    *watch.sh*--agy*) echo agy ;;
+    *watch.sh*--codex*) echo codex ;;
+    *watch.sh*) echo claude ;;
+  esac
+}
+# legacy_live <pid> <start>: true while that process, another than this one, runs watch.sh and started when the file
+# naming it says.
+legacy_live() {
+  [ -n "$1" ] && [ "$1" != "$$" ] && process_start_matches "$1" "$2" || return 1
+  case $(ps -ww -o command= -p "$1" 2>/dev/null) in *watch.sh*) return 0 ;; esac
   return 1
 }
-until take_watch; do
+# stop_legacy <pid> <start>: ends a Claude watch an earlier version of this script started, which takes no OS lock, only
+# while that pid still runs it and started when the file naming it says. TERM runs its EXIT trap, which ends its probe's
+# group. Another runtime's is left for claim.sh, which ends its whole process group.
+stop_legacy() {
+  [ "$(recorded_runtime "$1")" = claude ] || return 0
+  process_start_matches "$1" "$2" || return 0
+  kill -TERM "$1" 2>/dev/null
+  for _ in $(seq 1 50); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  if process_start_matches "$1" "$2"; then kill -KILL "$1" 2>/dev/null; fi
+}
+# A new watch waits for the lock with no limit, since an unheard watch may take any time to end. Each Stop of a session
+# starts one while the earlier ones still run, so only the newest waits: each names itself in $watcher.next, and a
+# waiter leaves once another has. It leaves too once nothing can hear it (Claude), or once its role is not held (agy,
+# Codex, which have no reply channel). The watch holding the lock is never signalled from here.
+watch_token="$$ $(proc_start $$)"
+printf '%s\n' "$watch_token" >"$watcher.next.$$" && mv -f "$watcher.next.$$" "$watcher.next" || exit 0
+wait_slice=0
+[ "$runtime" = claude ] || wait_slice=$tick
+until watch_lock "$wait_slice"; do
+  [ "$lock_status" = 5 ] || exit 0
   still_holds_role || exit 0
-  other=""; owner=""; parent=""
-  other_start=""
-  { read -r other owner parent other_start < "$watcher"; } 2>/dev/null
-  # -ww: ps cuts its output at COLUMNS even into a pipe, and a cut path makes a live watch look dead.
-  command=$(ps -ww -o command= -p "${other:-0}" 2>/dev/null)
-  case $command in
-    *watch.sh*)
-      if orphaned "$other" "${parent:-0}"; then
-        rm -f "$watcher"
-      # An agy watch an earlier version of this script started records no start time, so what it runs cannot read as
-      # its claim: it is replaced too.
-      # And an agy watch that types: one whose inbox file does not name it predates the listener.
-      elif ! same_script "$command" || { [ "$runtime" = agy ] &&
-        { [ -z "$other_start" ] || [ "$(cat "$watcher.agy-inbox" 2>/dev/null)" != "$other" ]; }; }; then
-        # A watch from another install of the plugin, one an update or a reload left running, would keep the job
-        # forever and never run this version. It is replaced: TERM runs its EXIT trap, which ends its probe's group.
-        kill -TERM "$other" 2>/dev/null
-        for _ in $(seq 1 50); do
-          kill -0 "$other" 2>/dev/null || break
-          sleep 0.1
-        done
-        # Only the same process: in five seconds its pid could have gone to another.
-        if [ "$(ps -ww -o command= -p "$other" 2>/dev/null)" = "$command" ]; then kill -KILL "$other" 2>/dev/null; fi
-        if [ "$(watch_owner)" = "$other" ]; then rm -f "$watcher"; fi
-      else
-        # A watch for this holder keeps the job. An earlier holder's leaves within a tick of losing the role.
-        [ "$owner" != "$watch_for" ] || exit 0
-        sleep "$tick"
-      fi
-      ;;
-    *) rm -f "$watcher" ;;
-  esac
 done
-[ "$runtime" != agy ] || echo "$$" > "$watcher.agy-inbox"
 probe_pid=""
-# A probe runs in its own process group, so a watch that ends must end it too.
-trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null; [ "$(watch_owner)" != "$$" ] || rm -f "$watcher"' EXIT
+# A probe runs in its own process group, so a watch that ends must end it too; ending the helper frees the lock at once.
+# Its file goes while it still holds the lock, so no later watch's can be the one removed.
+trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null
+  if [ -n "$lock_pid" ]; then
+    { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
+    kill -TERM "$lock_pid" 2>/dev/null
+  fi' EXIT
+publish_watch() {
+  printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
+  [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
+}
+# A Claude watch from an earlier version of this script, which takes no OS lock, named by the file it keeps, is stopped:
+# the next Stop of the session it served starts this version's. One that made the file after this watch found none is
+# caught too, since this watch then makes it only if it is still absent. Another runtime's is left for claim.sh.
+for _ in 1 2 3; do
+  named="" named_start=""
+  if { read -r named _ _ named_start <"$watcher"; } 2>/dev/null; then
+    if [ "$named" != "$$" ]; then stop_legacy "$named" "$named_start"; fi
+    # Another runtime's, still running, stays named: the loop below waits until it has gone.
+    legacy_live "$named" "$named_start" || publish_watch
+    break
+  fi
+  if (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher") 2>/dev/null; then
+    [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
+    break
+  fi
+done
 
 find "$holders" -maxdepth 1 -name "$key.*.reported" ! -path "$reported" -exec rm -f {} + 2>/dev/null
 : >> "$reported" || exit 0
@@ -922,17 +1122,31 @@ while still_holds_role; do
     last_liveness_check=$(date +%s)
     if [ "$(claim_state "$record")" = gone ]; then exit 0; fi
   fi
-  # Only the lock's owner watches: a watch that lost it leaves, and one whose lock vanished takes it back.
-  if [ "$(watch_owner)" != "$$" ] && ! take_watch; then exit 0; fi
+  # Only the lock's holder watches: one whose helper was ended has lost it. Its file, removed or left naming a process
+  # that is no watch, names it again. While it names an earlier version's running watch, which takes no OS lock, this one
+  # neither scans nor tells, since waiting.sh confirms a watch by that file: a Claude watch is stopped here, another
+  # runtime's is left for claim.sh, which ends its whole process group.
+  holds_lock || exit 0
+  named="" named_start=""
+  { read -r named _ _ named_start <"$watcher"; } 2>/dev/null
+  if [ "$named" != "$$" ]; then
+    if legacy_live "$named" "$named_start"; then
+      if [ "$(recorded_runtime "$named")" = claude ]; then stop_legacy "$named" "$named_start"; else sleep "$tick"; fi
+      continue
+    fi
+    publish_watch
+  fi
   emit_statuses
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
     now=$(cd "$cwd" 2>/dev/null &&
       ANDERTON_PENDING_PROBE_STAGE="$pending/probe/stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
         ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
-    # What a watch that lost the role or its lock while waiting.sh ran found is not its to tell: waiting.sh, unable to
-    # confirm the role, says only that. The loop's top takes back a lock that vanished, or ends the watch.
+    # What a watch that lost the role, its lock or its file while waiting.sh ran found is not its to tell: waiting.sh,
+    # unable to confirm the role, says only that. The loop's top names this watch again in its file, or ends it.
     still_holds_role || exit 0
-    [ "$(watch_owner)" = "$$" ] || continue
+    holds_lock || exit 0
+    named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
+    [ "$named_now" = "$$" ] || continue
     # The receipt stays with the message already submitted. Keep later blockers for the next message,
     # even if the user answers them in their pane while this receipt is still pending.
     new=$(printf '%s\n' "$now" | grep -vxF -f "$reported" -f "$pending/blocked" | grep .)
@@ -946,7 +1160,10 @@ while still_holds_role; do
   fi
   now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
   still_holds_role || exit 0
-  [ "$(watch_owner)" = "$$" ] || continue
+  holds_lock || exit 0
+  # A scan run while the file named another watch was not this one's to tell: waiting.sh confirms a watch by it.
+  named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
+  [ "$named_now" = "$$" ] || continue
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peer
   if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
@@ -980,7 +1197,7 @@ EOF
     if [ "$(( $(date +%s) - last ))" -ge "${every:-60}" ] && { [ "$source" != codex ] || select_worker_probe; }; then
       if [ "$source" = codex ]; then run_probe "$probe"; else ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe"; fi
       # A run can take minutes: what it found is this holder's to hear only if the role and the watch are still its.
-      if ! still_holds_role || [ "$(watch_owner)" != "$$" ] || orphaned "$$" "$parent_pid"; then
+      if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then
         rm -rf "$probe_run"
         exit 0
       fi
@@ -1015,10 +1232,8 @@ EOF
       fi
     else
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
-      if [ -n "$peer" ]; then
-        still_holds_role || exit 0
-        mark_peer_attempt
-      fi
+      still_holds_role || exit 0
+      if [ -n "$peer" ]; then mark_peer_attempt; fi
       message >&2
       commit_blocked
       commit_probe
