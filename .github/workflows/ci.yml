@@ -16,31 +16,44 @@ jobs:
         # macos-latest runs the scripts under the system /bin/bash 3.2 and BSD userland they must support.
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # Each step's limit is at least twice its slowest run, so a hang fails that step in minutes.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           # test/scripts.test.sh runs the watch from an earlier commit beside this one.
           fetch-depth: 0
       - name: Structure
+        timeout-minutes: 5
         run: /bin/bash test/structure.test.sh
       - name: Anderton roles
+        timeout-minutes: 8
         run: /bin/bash test/roles.test.sh
       - name: Scripts
+        timeout-minutes: 35
         run: /bin/bash test/scripts.test.sh
       - name: Answering permission requests
+        timeout-minutes: 15
         run: /bin/bash test/prompt.test.sh
       - name: Mixed-provider coordination
+        timeout-minutes: 10
         run: /bin/bash test/coordinator.test.sh
       - name: Claude worker custody
+        timeout-minutes: 5
         run: /bin/bash test/custody.test.sh
       - name: Anderton sub-agents
+        timeout-minutes: 5
         run: /bin/bash test/subagents.test.sh
       - name: Codex worker reports
+        timeout-minutes: 5
         run: python3 -B test/codex.test.py
       - name: agy guard registration
+        timeout-minutes: 5
         run: /bin/bash test/agy-hooks.test.sh
       - name: agy Anderton
+        timeout-minutes: 15
         run: /bin/bash test/agy-anderton.test.sh
       - name: shellcheck
+        timeout-minutes: 5
         if: runner.os == 'Linux'
         run: shellcheck skills/anderton/scripts/*.sh test/*.sh
