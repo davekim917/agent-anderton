@@ -2322,6 +2322,8 @@ kill_wrapper() {
 watch_wrapped
 kill_wrapper
 check "a watch that lost its hook leaves" watch_gone "$watcher_pid"
+# Its lock helper, which ended it, removes its file once it has gone, when bash did not on the way out.
+for _ in $(seq 1 30); do [ -e "$watcher_file" ] || break; sleep 0.1; done
 check "and frees its lock" [ ! -e "$watcher_file" ]
 
 # Between scans the orphan cannot notice for itself, so only the next Stop can.
