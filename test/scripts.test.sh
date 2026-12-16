@@ -3010,12 +3010,35 @@ check "  which alone wakes the holder" \
   eval '[ "$status" -eq 2 ] && [ "$(cat "$work/race-a.out" "$work/race-b.out" | grep -c "^=== exec-asker ")" -eq 1 ]'
 registry "$p_ea" idle
 
-# A watch from an earlier version of this script holds no OS lock, only the file naming it: the next Stop's watch stops it
-# and takes over.
-(exec -a "bash $scripts/watch.sh" sleep 3600) >/dev/null 2>&1 &
-legacy_watch=$!
-sleepers="$sleepers $legacy_watch"
-printf '%s %s %s %s\n' "$legacy_watch" "$p_ex" "$$" "$(claude_proc_start "$legacy_watch")" > "${execd_record%.json}.watch"
+# Watches an earlier version of this script starts, run from the commit before these changes (the checkout needs its
+# history: CI fetches it whole). They take no OS lock, only the file naming them.
+legacy_commit=78be6840c7d63c0726933928657c56b7b037f3df
+legacy="$work/legacy"
+mkdir -p "$legacy"
+git -C "$scripts/../../.." archive "$legacy_commit" skills/anderton/scripts | tar -x -C "$legacy"
+legacy_start() { # legacy_start: the earlier version's Stop-hook watch for the exec'd holder; sets $legacy_watch
+  watch_in ex-1 "$execd" | ANDERTON_WATCH_TICK=0.2 "$legacy/skills/anderton/scripts/watch.sh" > "$work/legacy.out" 2>&1 &
+  legacy_watch=$!
+  sleepers="$sleepers $legacy_watch"
+  watch_named "$legacy_watch"
+}
+# One leaves at its next ownership check once the file names another watch, as this version's does when it renames its
+# own file over the one an earlier watch made (watch.sh at that commit, line 926: each tick it exits when the file names
+# another and cannot be made anew).
+check "fixture: an earlier version's watch holds the role's watch" legacy_start
+printf '%s %s %s %s\n' "$p_ea" another-watch 0 x > "${execd_record%.json}.watch.tmp"
+mv -f "${execd_record%.json}.watch.tmp" "${execd_record%.json}.watch"
+check "an earlier version's watch leaves once the file names another watch" until_gone "$legacy_watch"
+kill "$legacy_watch" 2>/dev/null || true
+set +e
+wait "$legacy_watch"
+# shellcheck disable=SC2034 # read by the check's eval
+legacy_status=$?
+set -e
+check "  waking no one" eval '[ "$legacy_status" -eq 0 ] && [ ! -s "$work/legacy.out" ]'
+rm -f "${execd_record%.json}.watch"
+# And the next Stop's watch, which holds the lock it takes none of, stops one still running and takes over.
+check "fixture: an earlier version's watch holds the role's watch again" legacy_start
 now_ms=$((now_ms + 1000))
 registry "$p_ea" waiting "permission prompt"
 set +e
@@ -3024,6 +3047,26 @@ status=$?
 set -e
 check "an earlier version's watch is replaced" eval 'until_gone "$legacy_watch"'
 check "  by the next Stop's watch, which wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== exec-asker (worker)  $execd"'
+registry "$p_ea" idle
+
+# An earlier agy watch the file names is another runtime's, which claim.sh ends with its whole process group: a Claude
+# watch never signals it, and waits until it has gone.
+(exec -a "bash $scripts/watch.sh --agy $execd_record" sleep 3600) >/dev/null 2>&1 &
+legacy_agy=$!
+sleepers="$sleepers $legacy_agy"
+printf '%s %s %s %s\n' "$legacy_agy" "agy-example@1" 0 "$(claude_proc_start "$legacy_agy")" > "${execd_record%.json}.watch"
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/agy-wait.out" 2>&1 &
+agy_waiter=$!
+sleepers="$sleepers $agy_waiter"
+sleep 3
+check "a Claude watch never signals an earlier agy watch the file names" eval 'kill -0 "$legacy_agy" && kill -0 "$agy_waiter" && [ ! -s "$work/agy-wait.out" ]'
+kill "$legacy_agy"
+watch_gone "$agy_waiter" || { sleep 5; watch_gone "$agy_waiter"; } || kill "$agy_waiter" 2>/dev/null || true
+set +e; wait "$agy_waiter"; status=$?; set -e
+check "  and once it has gone, takes the role's watch and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && grep -qF "=== exec-asker (worker)  $execd" "$work/agy-wait.out"'
 registry "$p_ea" idle
 unset ANDERTON_WATCH_TICK
 

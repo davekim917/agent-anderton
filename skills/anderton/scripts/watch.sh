@@ -518,13 +518,27 @@ orphaned() { # orphaned <pid> <the parent it started under>
   now=$(ps -o ppid= -p "$1" 2>/dev/null)
   [ -n "$now" ] && [ "$now" -ne "$2" ]
 }
-# stop_legacy <pid> <start>: ends a watch an earlier version of this script started, which takes no OS lock, only while
-# that pid still runs watch.sh and started when the file naming it says. TERM runs its EXIT trap, which ends its probe's
-# group.
+# recorded_runtime <pid>: the runtime of the watch that process runs, by the arguments it was started with (claim.sh
+# starts an agy watch with --agy, the Codex plugin a Codex one with --codex; a Stop hook passes none), or nothing.
+recorded_runtime() {
+  case $(ps -ww -o command= -p "$1" 2>/dev/null) in
+    *watch.sh*--agy*) echo agy ;;
+    *watch.sh*--codex*) echo codex ;;
+    *watch.sh*) echo claude ;;
+  esac
+}
+# legacy_live <pid> <start>: true while that process, another than this one, runs watch.sh and started when the file
+# naming it says.
+legacy_live() {
+  [ -n "$1" ] && [ "$1" != "$$" ] && process_start_matches "$1" "$2" || return 1
+  case $(ps -ww -o command= -p "$1" 2>/dev/null) in *watch.sh*) return 0 ;; esac
+  return 1
+}
+# stop_legacy <pid> <start>: ends a Claude watch an earlier version of this script started, which takes no OS lock, only
+# while that pid still runs it and started when the file naming it says. TERM runs its EXIT trap, which ends its probe's
+# group. Another runtime's is left for claim.sh, which ends its whole process group.
 stop_legacy() {
-  local command
-  command=$(ps -ww -o command= -p "$1" 2>/dev/null)
-  case $command in *watch.sh*) ;; *) return 0 ;; esac
+  [ "$(recorded_runtime "$1")" = claude ] || return 0
   process_start_matches "$1" "$2" || return 0
   kill -TERM "$1" 2>/dev/null
   for _ in $(seq 1 50); do
@@ -555,15 +569,15 @@ publish_watch() {
   printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
   [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
 }
-# A Claude holder's watch from an earlier version of this script, which takes no OS lock, named by the file it keeps, is
-# stopped: the next Stop of the session it served starts this version's. One that made the file after this watch found
-# none is caught too, since this watch then makes it only if it is still absent. An agy holder's is left for claim.sh,
-# which ends its whole process group.
+# A Claude watch from an earlier version of this script, which takes no OS lock, named by the file it keeps, is stopped:
+# the next Stop of the session it served starts this version's. One that made the file after this watch found none is
+# caught too, since this watch then makes it only if it is still absent. Another runtime's is left for claim.sh.
 for _ in 1 2 3; do
   named="" named_start=""
   if { read -r named _ _ named_start <"$watcher"; } 2>/dev/null; then
-    if [ "$runtime" = claude ] && [ "$named" != "$$" ]; then stop_legacy "$named" "$named_start"; fi
-    publish_watch
+    if [ "$named" != "$$" ]; then stop_legacy "$named" "$named_start"; fi
+    # Another runtime's, still running, stays named: the loop below waits until it has gone.
+    legacy_live "$named" "$named_start" || publish_watch
     break
   fi
   if (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher") 2>/dev/null; then
@@ -1031,15 +1045,14 @@ while still_holds_role; do
   fi
   # Only the lock's holder watches: one whose helper was ended has lost it. Its file, removed or left naming a process
   # that is no watch, names it again. While it names an earlier version's running watch, which takes no OS lock, this one
-  # neither scans nor tells, since waiting.sh confirms a watch by that file: a Claude holder's is stopped here, an agy
-  # holder's is left for claim.sh, which ends its whole process group.
+  # neither scans nor tells, since waiting.sh confirms a watch by that file: a Claude watch is stopped here, another
+  # runtime's is left for claim.sh, which ends its whole process group.
   holds_lock || exit 0
   named="" named_start=""
   { read -r named _ _ named_start <"$watcher"; } 2>/dev/null
   if [ "$named" != "$$" ]; then
-    if [ -n "$named" ] && process_start_matches "$named" "$named_start" &&
-      case $(ps -ww -o command= -p "$named" 2>/dev/null) in *watch.sh*) true ;; *) false ;; esac; then
-      if [ "$runtime" = claude ]; then stop_legacy "$named" "$named_start"; else sleep "$tick"; fi
+    if legacy_live "$named" "$named_start"; then
+      if [ "$(recorded_runtime "$named")" = claude ]; then stop_legacy "$named" "$named_start"; else sleep "$tick"; fi
       continue
     fi
     publish_watch
