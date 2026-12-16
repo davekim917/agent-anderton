@@ -423,19 +423,8 @@ watch_lock_helper='
 import fcntl, os, select, signal, stat, sys, time
 path, watch, wait, monitor, wrapper = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4] == "1", int(sys.argv[5])
 poll, grace, reap = (float(a) / 10 for a in sys.argv[6:9])
-named = sys.argv[9]
+named, token = sys.argv[9], sys.argv[10]
 fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-end = time.time() + wait
-while True:
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        break
-    except OSError:
-        if time.time() >= end or os.getppid() != watch:
-            sys.exit(1)
-        time.sleep(0.1)
-os.write(1, b"locked\n")
-os.close(1)
 channels = []
 if monitor:
     try:
@@ -444,7 +433,8 @@ if monitor:
     except OSError:
         pass
 # Closed only once nothing can read what this watch writes: Claude Code has closed its end, not merely stopped writing
-# to it. Linux reports that as POLLHUP (a socket) or POLLERR (a pipe); kqueue, as EOF on the write filter.
+# to it. Linux reports that as POLLHUP (a socket) or POLLERR (a pipe); kqueue, as EOF on the write filter. Each check
+# waits up to poll.
 if hasattr(select, "kqueue"):
     kq = select.kqueue()
     changes = [select.kevent(c, select.KQ_FILTER_WRITE) for c in channels]
@@ -472,6 +462,36 @@ def unheard():
         except OSError:
             pass
     return closed()
+# A newer watch has named itself in the .next file: only a whole line, a pid and a start time, other than the token
+# of this watch counts, so a file half there never sends the newest waiter away.
+def superseded():
+    try:
+        with open(named + ".next") as f:
+            text = f.read()
+    except OSError:
+        return False
+    line = text[:-1] if text.endswith("\n") else ""
+    pid, _, start = line.partition(" ")
+    return pid.isdigit() and start != "" and line != token
+# Waiting: exit 4 once a newer watch waits, 3 once nothing can hear this one, 1 once it has gone, 5 at the end of a
+# limited wait; else it takes the lock.
+end = time.time() + wait if wait > 0 else None
+while True:
+    if superseded():
+        sys.exit(4)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        pass
+    if os.getppid() != watch:
+        sys.exit(1)
+    if unheard():
+        sys.exit(3)
+    if end is not None and time.time() >= end:
+        sys.exit(5)
+os.write(1, b"locked\n")
+os.close(1)
 def gone_by(deadline):
     while time.time() < deadline:
         if os.getppid() != watch:
@@ -493,20 +513,22 @@ while os.getppid() == watch:
             pass
         break
 '
-lock_pid=""
-# watch_lock <tenths of a second>: takes the role's lock, waiting at most that long; sets lock_pid to the helper holding it.
+lock_pid="" lock_status=""
+# watch_lock <seconds, 0 for no limit>: takes the role's lock, and sets lock_pid to the helper holding it; else sets
+# lock_status to the helper's exit status.
 watch_lock() {
   local dir ready="" monitor=0
   [ "$runtime" = claude ] && [ "$parent_pid" != 0 ] && monitor=1
   dir=$(mktemp -d "$holders/.watch-lock.XXXXXX") || return 1
   if ! mkfifo "$dir/ready"; then rm -rf "$dir"; return 1; fi
-  python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$(($1 / 10)).$(($1 % 10))" "$monitor" "$parent_pid" \
-    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" "$watcher" 3>&2 2>/dev/null >"$dir/ready" </dev/null &
+  python3 -c "$watch_lock_helper" "$watcher.flock" "$$" "$1" "$monitor" "$parent_pid" \
+    "$watch_poll_ds" "$watch_grace_ds" "$watch_reap_ds" "$watcher" "$watch_token" 3>&2 2>/dev/null >"$dir/ready" </dev/null &
   lock_pid=$!
   read -r ready <"$dir/ready" || ready=""
   rm -rf "$dir"
   [ "$ready" = locked ] && return 0
   wait "$lock_pid" 2>/dev/null
+  lock_status=$?
   lock_pid=""
   return 1
 }
@@ -547,15 +569,17 @@ stop_legacy() {
   done
   if process_start_matches "$1" "$2"; then kill -KILL "$1" 2>/dev/null; fi
 }
-# A new watch waits for the lock longer than a watch nothing can hear takes to end (watch_takeover_ds), so a wait that
-# times out means a live watch holds it. One for this holder keeps the job; one for an earlier holder leaves within a
-# tick of losing the role, which this one waits for. A watch that holds the lock is never signalled from here.
-until watch_lock "$watch_takeover_ds"; do
+# A new watch waits for the lock with no limit, since an unheard watch may take any time to end. Each Stop of a session
+# starts one while the earlier ones still run, so only the newest waits: each names itself in $watcher.next, and a
+# waiter leaves once another has. It leaves too once nothing can hear it (Claude), or once its role is not held (agy,
+# Codex, which have no reply channel). The watch holding the lock is never signalled from here.
+watch_token="$$ $(proc_start $$)"
+printf '%s\n' "$watch_token" >"$watcher.next.$$" && mv -f "$watcher.next.$$" "$watcher.next" || exit 0
+wait_slice=0
+[ "$runtime" = claude ] || wait_slice=$tick
+until watch_lock "$wait_slice"; do
+  [ "$lock_status" = 5 ] || exit 0
   still_holds_role || exit 0
-  owner=""
-  { read -r _ owner _ <"$watcher"; } 2>/dev/null
-  [ "$owner" != "$watch_for" ] || exit 0
-  sleep "$tick"
 done
 probe_pid=""
 # A probe runs in its own process group, so a watch that ends must end it too; ending the helper frees the lock at once.

@@ -589,6 +589,15 @@ other_agy=$agy_pid other_jobs=$agy_jobs
 other=(ANTIGRAVITY_CONVERSATION_ID=conv-other ANDERTON_AGY_NAME=agy-other "${herdr_env[@]}" HERDR_PANE_ID=w9:p79)
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
 check "another agy session claims a role whose holder's pane is gone" eval '[ "$status" -eq 0 ] && contains "claimed by agy session agy-$other_agy-"'
+# A re-claim behind the holder's live watch starts another watch, which waits for it, and ends once the role moves.
+agy_watches() { pgrep -f "watch.sh --agy $record\$" | sort; }
+check "fixture: its watch runs" eventually eval '[ -n "$(agy_watches)" ] && [ -s "${record%.json}.watch" ]'
+first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
+in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
+sleep 2
+agy_waiter=$(agy_watches | grep -vx "$first_agy_watch" | head -n 1)
+check "an agy re-claim behind its live watch starts another, which waits" eval '[ "$status" -eq 0 ] && [ -n "$agy_waiter" ] &&
+  kill -0 "$agy_waiter" && kill -0 "$first_agy_watch" && [ "$(cut -d" " -f1 "${record%.json}.watch")" = "$first_agy_watch" ]'
 # A take-over of a live agy holder is logged and tells the taker how the role is handed back.
 session_agy w9:p82
 taker_agy=$agy_pid taker_jobs=$agy_jobs
@@ -596,6 +605,7 @@ taker_agy=$agy_pid taker_jobs=$agy_jobs
 in_agy "$taker_jobs" ANTIGRAVITY_CONVERSATION_ID=conv-taker ANDERTON_AGY_NAME=agy-taker "${herdr_env[@]}" HERDR_PANE_ID=w9:p82 -- "$scripts/claim.sh" --take-over
 check "an agy take-over of a live holder says how to hand it back" eval '[ "$status" -eq 0 ] && contains "Took it over from agy session agy-$other_agy-" &&
   contains "claim.sh --take-over"'
+check "and the waiting watch of the earlier holder's re-claim ends once the role has moved" eventually eval '! kill -0 "$agy_waiter" 2>/dev/null'
 hand_back=$(printf '%s\n' "$out" | sed -n 's/.*To hand it back, that session runs \(.*\) once the user says so\.$/\1/p')
 in_agy "$other_jobs" "${other[@]}" -- bash -c "$hand_back"
 check "and it takes the role back by running the command it was given" eval '[ -n "$hand_back" ] && [ "$status" -eq 0 ] &&

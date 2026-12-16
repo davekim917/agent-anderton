@@ -69,12 +69,10 @@ require_tools() {
   }
 }
 
-# How long a watch takes to end once nothing can hear it, in tenths of a second (watch.sh's lock helper): it looks every
-# watch_poll_ds, gives TERM watch_grace_ds, then KILLs and waits up to watch_reap_ds. A new watch waits longer than all
-# of that for the role's lock, so a wait that times out means a live watch holds it.
-watch_poll_ds=2 watch_grace_ds=${ANDERTON_WATCH_GRACE_DS:-5} watch_reap_ds=3
+# How watch.sh's lock helper ends a watch nothing can hear, in tenths of a second: it looks every watch_poll_ds, gives
+# TERM watch_grace_ds, then KILLs and waits up to watch_reap_ds.
 # shellcheck disable=SC2034 # read by watch.sh
-watch_takeover_ds=$((watch_poll_ds + watch_grace_ds + watch_reap_ds + 5))
+watch_poll_ds=2 watch_grace_ds=${ANDERTON_WATCH_GRACE_DS:-5} watch_reap_ds=3
 
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 sessions="$home/sessions"
