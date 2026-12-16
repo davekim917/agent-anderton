@@ -207,6 +207,11 @@ watch_once() { # watch_once [env...]: the holder's Stop hook, with the check due
     set +e; wait "$w"; status=$?; set -e
   fi
   out=$(cat "$work/watch.out")
+  {
+    echo "DIAG status=$status out=[$out] probe=[$(ls -la "$probe_dir" 2>/dev/null | tail -n +2 | tr '\n' ';')] last=[$(cat "$probe_dir/last" 2>/dev/null)] now=$(date +%s)"
+    for f in "$CLAUDE_CONFIG_DIR"/anderton/*.watch "$CLAUDE_CONFIG_DIR"/anderton/*.watch.next; do [ -e "$f" ] && echo "DIAG $f: $(cat "$f")"; done
+    echo "DIAG procs:"; ps -eo pid,ppid,stat,etimes,args | grep -E "watch.sh|fcntl|claude-worker|subagent" | grep -v grep | cut -c1-200
+  } >&2
 }
 mkdir -p "$work/limit"
 jq -nc --arg at "$(date -u -r $(($(date +%s) - 650)) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$(($(date +%s) - 650))" +%Y-%m-%dT%H:%M:%SZ)" \

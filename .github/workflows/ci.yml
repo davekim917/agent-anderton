@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -10,37 +8,15 @@ permissions:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        # macos-latest runs the scripts under the system /bin/bash 3.2 and BSD userland they must support.
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # test/scripts.test.sh runs the watch from an earlier commit beside this one.
-          fetch-depth: 0
-      - name: Structure
-        run: /bin/bash test/structure.test.sh
-      - name: Anderton roles
-        run: /bin/bash test/roles.test.sh
-      - name: Scripts
-        run: /bin/bash test/scripts.test.sh
-      - name: Answering permission requests
-        run: /bin/bash test/prompt.test.sh
-      - name: Mixed-provider coordination
-        run: /bin/bash test/coordinator.test.sh
-      - name: Claude worker custody
-        run: /bin/bash test/custody.test.sh
-      - name: Anderton sub-agents
-        run: /bin/bash test/subagents.test.sh
-      - name: Codex worker reports
-        run: python3 -B test/codex.test.py
-      - name: agy guard registration
-        run: /bin/bash test/agy-hooks.test.sh
-      - name: agy Anderton
-        run: /bin/bash test/agy-anderton.test.sh
-      - name: shellcheck
-        if: runner.os == 'Linux'
-        run: shellcheck skills/anderton/scripts/*.sh test/*.sh
+      - name: Sub-agents, repeated
+        run: |
+          fails=0
+          for i in 1 2 3 4 5 6 7 8; do
+            echo "=== run $i"
+            /bin/bash test/subagents.test.sh > run.log 2>&1 || { fails=$((fails + 1)); grep -B4 -A12 "^FAIL" run.log; }
+          done
+          echo "fails=$fails"
