@@ -186,7 +186,7 @@ if [ "$kind" != ANSWER ] && [ "$(jq -r '.scope // empty' "$source")" != "" ] && 
   exit 1
 fi
 read -r ns token <<EOF
-$(python3 -c 'import time, uuid; print("%019d" % time.time_ns(), uuid.uuid4())')
+$(message_stamp)
 EOF
 message=$(jq -nc --arg id "$token" --arg from "$(claim_name "$source")" --arg scope "$(jq -r '.scope // empty' "$source")" \
   --arg root "$(jq -r '.root // empty' "$source")" --arg body "$body" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
@@ -210,12 +210,8 @@ if [ -z "$orphaned" ] && ! jq -e '.inbox == "mailbox-1"' "$target" >/dev/null 2>
   echo "Sent peer message $token to Anderton $tname, which runs an older agent-anderton. Its watch delivers it when $tname is idle."
   exit 0
 fi
-mailbox=$(mailbox_dir "$troot" "$tscope")
-staged=""
-if ! mkdir -p "$mailbox" || ! staged=$(mktemp "$mailbox/.incoming.XXXXXX") || ! printf '%s\n' "$message" > "$staged" ||
-  ! mv -f "$staged" "$mailbox/$ns-$token.json"; then
-  [ -z "$staged" ] || rm -f "$staged"
-  echo "Not sent: the message could not be written to $tname's mailbox, $mailbox." >&2
+if ! mailbox=$(mailbox_put "$troot" "$tscope" "$ns" "$token" "$message"); then
+  echo "Not sent: the message could not be written to $tname's mailbox, $(mailbox_dir "$troot" "$tscope")." >&2
   exit 1
 fi
 printf '%s %s\n' "$(date +%s)" "$hash" >| "$state"

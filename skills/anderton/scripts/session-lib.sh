@@ -1109,6 +1109,24 @@ mailbox_dir() {
   printf '%s/mailbox/%s\n' "$holders" "$(basename "$(holder_path "$1" "${2:-}")" .json)"
 }
 
+# message_stamp: "<19-digit UTC nanoseconds> <random id>" for a new mailbox message, so a sorted mailbox is oldest first.
+message_stamp() {
+  python3 -c 'import time, uuid; print("%019d" % time.time_ns(), uuid.uuid4())'
+}
+
+# mailbox_put <root> <scope, empty for the repository's> <nanoseconds> <id> <message JSON>: writes the message into that
+# role's mailbox whole, never half-written, and prints the mailbox.
+mailbox_put() {
+  local mailbox staged=""
+  mailbox=$(mailbox_dir "$1" "$2")
+  if ! mkdir -p "$mailbox" || ! staged=$(mktemp "$mailbox/.incoming.XXXXXX") || ! printf '%s\n' "$5" >"$staged" ||
+    ! mv -f "$staged" "$mailbox/$3-$4.json"; then
+    [ -z "$staged" ] || rm -f "$staged"
+    return 1
+  fi
+  printf '%s\n' "$mailbox"
+}
+
 # The handoff file of the role whose claim file is $1: plain text its holder keeps current for whoever holds the role
 # next, on any runtime, so it is keyed like the claim and kept outside any one runtime's home.
 handoff_path() {

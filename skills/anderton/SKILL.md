@@ -199,6 +199,19 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      stderr line, at most once an hour; a run past `ANDERTON_PROBE_TIMEOUT` seconds (120) counts as failed.
    - Where the machine already has the event (a local database, a log), read it there;
      poll a remote API only when nothing local has it.
+   - **Each item goes to the one Anderton that owns it, and the watch decides who that is, not the probe or the
+     model.** A probe starts each item's line with its keys, `[key <key>...] `: thread first (a thread key such as
+     `slack:<channel>:<ts>`, or a Slack link to a message in it), then a project's name when the item names one. The
+     owner is the project whose map lists a key, then the scope above it (`a` above `a/b`), then the repository's
+     role, skipping any whose holder is gone. The watch delivers a line only if this role owns it, and puts the rest
+     in the owner's mailbox. An item that names a live project whose map lists none of its keys goes to that project
+     as a request to claim it, never to the user as news. A line with no keys stays with the prober. A role with a
+     scope forwards only inside its own workgroup; only the repository's role forwards across workgroups. An item that
+     cannot go to its owner (no usable map, an owner gone or on an old version) reaches the prober flagged `NOT
+     ROUTED` (`NOT FORWARDED` when its owner is in another workgroup), and runs that have one add up to `probe
+     failing: routing`. A flagged item is never your news: hand it to its owner with `role-message.sh` (the
+     repository's Anderton when its owner is unknown or in another workgroup), and never report it to the user. The maps, and
+     what a key matches, are listed by `scripts/owner.sh -h`.
    A session cron (`CronCreate`) that wakes you to sweep is retired: delete it with
    `CronDelete` once the probe is set.
 
