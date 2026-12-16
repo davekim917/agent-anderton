@@ -595,7 +595,7 @@ check "fixture: its watch runs" eventually eval '[ -n "$(agy_watches)" ] && [ -s
 first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
 sleep 2
-agy_waiter=$(agy_watches | grep -vx "$first_agy_watch" | head -n 1)
+agy_waiter=$(agy_watches | grep -vx "$first_agy_watch" | head -n 1 || true)
 check "an agy re-claim behind its live watch starts another, which waits" eval '[ "$status" -eq 0 ] && [ -n "$agy_waiter" ] &&
   kill -0 "$agy_waiter" && kill -0 "$first_agy_watch" && [ "$(cut -d" " -f1 "${record%.json}.watch")" = "$first_agy_watch" ]'
 # The role moves as a take-over moves it, its claim id another, with no new watch started to replace the waiter.

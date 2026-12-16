@@ -2961,7 +2961,7 @@ for _ in $(seq 1 100); do
   if pgrep -P "${old_watch:-0}" -x sleep >/dev/null; then break; fi
   sleep 0.1
 done
-old_helper=$(pgrep -P "${old_watch:-0}" python3 | head -n 1)
+old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch, asleep between scans" \
   eval '[ -n "$old_watch" ] && [ -n "$old_helper" ] && pgrep -P "$old_watch" -x sleep >/dev/null'
 kill -STOP "$old_helper"
