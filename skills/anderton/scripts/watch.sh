@@ -475,19 +475,22 @@ def started(stamp):
     except ValueError:
         return None
 def proc_start(pid):
+    # A process that has ended but is not yet reaped (Z) or is going (X) still shows its start time: it counts as gone.
     try:
         with open("/proc/" + pid + "/stat") as f:
             stat_line = f.read()
-        return stat_line[stat_line.rindex(") ") + 2:].split()[19]
+        fields = stat_line[stat_line.rindex(") ") + 2:].split()
+        return None if fields[0] in ("Z", "X") else fields[19]
     except (OSError, ValueError, IndexError):
         if os.path.isdir("/proc/self"):
             return None
     try:
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", pid], env=dict(os.environ, LC_ALL="C", TZ="UTC"),
+        out = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", pid], env=dict(os.environ, LC_ALL="C", TZ="UTC"),
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
     except OSError:
         return None
-    return out or None
+    state, _, stamp = out.partition(" ")
+    return None if not stamp or state.startswith("Z") else stamp.strip()
 def name_self():
     with open(named + ".next." + str(watch), "w") as f:
         f.write(token + "\n")

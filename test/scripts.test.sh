@@ -3036,6 +3036,59 @@ check "  taking its token away as it stopped waiting" [ ! -e "${execd_record%.js
 kill "$old_watch" 2>/dev/null || true
 registry "$p_ea" idle
 
+# The same, with the newer one killed but not reaped (its parent never waits for it): a process that has ended shows its
+# start time until it is reaped, and still counts as gone.
+execd_as ex-1 "$claim_ms"
+export ANDERTON_WATCH_TICK=30
+rm -f "${execd_record%.json}.watch" "${execd_record%.json}.watch.next"
+reply_channel "$work/zseq-old.out" bash -c '"$1" < "$2"' stop-hook "$scripts/watch.sh" "$work/execd-stop.json"
+for _ in $(seq 1 100); do [ ! -s "${execd_record%.json}.watch" ] || break; sleep 0.1; done
+old_watch=$(cut -d" " -f1 "${execd_record%.json}.watch" 2>/dev/null)
+for _ in $(seq 1 100); do
+  if pgrep -P "${old_watch:-0}" -x sleep >/dev/null; then break; fi
+  sleep 0.1
+done
+old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the watch from before the exec holds the role's watch, again" eval '[ -n "$old_helper" ]'
+kill -STOP "$old_helper"
+export ANDERTON_WATCH_TICK=0.05
+execd_as ex-1 "$exec_ms"
+kill "$channel_end"
+watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/zseq-older.out" 2>&1 &
+older=$!
+sleepers="$sleepers $older"
+sleep 1.5
+older_helper=$(pgrep -P "$older" -f fcntl | head -n 1 || true)
+check "fixture: the older Stop's watch waits, again" eval '[ -n "$older_helper" ]'
+kill -STOP "$older_helper"
+python3 -c 'import subprocess, sys, time
+p = subprocess.Popen(sys.argv[3:], stdin=open(sys.argv[1]), stdout=open(sys.argv[2], "w"), stderr=subprocess.STDOUT)
+print(p.pid, flush=True)
+time.sleep(3600)' "$work/execd-stop.json" "$work/zseq-newer.out" "$scripts/watch.sh" > "$work/zseq-newer.pid" &
+unreaping=$!
+sleepers="$sleepers $unreaping"
+sleep 1.5
+newer=$(cat "$work/zseq-newer.pid")
+newer_helper=$(pgrep -P "${newer:-0}" -f fcntl | head -n 1 || true)
+check "fixture: the newer Stop's watch names itself, again" eval '[ -n "$newer_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -KILL "$newer_helper" "$newer" 2>/dev/null || true
+sleep 0.5
+check "fixture: the newer one has ended, unreaped, its token left behind" \
+  eval '[ "$(ps -o stat= -p "$newer" | cut -c1)" = Z ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
+kill -CONT "$older_helper"
+sleep 1
+check "the older waiter, finding a token whose process has ended unreaped, keeps waiting and names itself again" \
+  eval 'kill -0 "$older" && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
+now_ms=$((now_ms + 1000))
+registry "$p_ea" waiting "input needed"
+kill -CONT "$old_helper"
+until_gone "$older" || kill "$older" 2>/dev/null || true
+set +e; wait "$older"; status=$?; set -e
+check "  and once the watch from before the exec ends, is the one watch, and wakes the holder" \
+  eval '[ "$status" -eq 2 ] && grep -qF "=== exec-asker (worker)  $execd" "$work/zseq-older.out" && ! kill -0 "$old_watch" 2>/dev/null'
+kill "$unreaping" "$old_watch" 2>/dev/null || true
+registry "$p_ea" idle
+
 # Each turn's Stop hook keeps running beside the earlier ones, so every turn the holder's watch did not end adds a
 # Stop's watch beside it: only the newest waits.
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/incumbent.out" 2>&1 &
