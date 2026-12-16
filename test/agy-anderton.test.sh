@@ -603,6 +603,34 @@ cp "$record" "$tmp/record.before-move"
 jq -c '.claimId = "00000000-0000-4000-8000-0000000000aa"' "$tmp/record.before-move" > "$record.tmp" && mv "$record.tmp" "$record"
 check "and that waiting watch ends once the role has moved" eventually eval '! kill -0 "$agy_waiter" 2>/dev/null'
 cp "$tmp/record.before-move" "$record"
+# After an update, the role's watch is an earlier version's, which takes no lock: a re-claim's watch stops it, as the
+# next Stop's watch stops a Claude one, and is the role's watch.
+for w in $(agy_watches); do kill "$w" 2>/dev/null || true; done
+check "fixture: the role's watches have ended" eventually eval '[ -z "$(agy_watches)" ]'
+rm -f "${record%.json}.watch"
+legacy="$tmp/legacy-agy"
+mkdir -p "$legacy"
+git -C "$scripts/../../.." archive 78be6840c7d63c0726933928657c56b7b037f3df skills/anderton/scripts | tar -x -C "$legacy"
+python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$legacy/skills/anderton/scripts/watch.sh" --agy "$record"
+legacy_agy_watch=""
+for _ in $(seq 1 100); do
+  legacy_agy_watch=$(pgrep -f "$legacy/skills/anderton/scripts/watch.sh --agy $record\$" | head -n 1 || true)
+  if [ -n "$legacy_agy_watch" ] && [ "$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null)" = "$legacy_agy_watch" ] &&
+    [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$legacy_agy_watch" ]; then break; fi
+  sleep 0.1
+done
+check "fixture: an earlier version's agy watch holds the role's watch, and its inbox" eval '[ -n "$legacy_agy_watch" ] &&
+  [ "$(cut -d" " -f1 "${record%.json}.watch")" = "$legacy_agy_watch" ] &&
+  [ "$(cat "${record%.json}.watch.agy-inbox" 2>/dev/null)" = "$legacy_agy_watch" ]'
+# An earlier version still, before the agy process was part of it, named the session alone: as some running now do.
+read -r legacy_pid legacy_for legacy_parent legacy_start < "${record%.json}.watch"
+printf '%s %s %s %s\n' "$legacy_pid" "${legacy_for%@*}" "$legacy_parent" "$legacy_start" > "${record%.json}.watch"
+in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
+check "an agy re-claim stops the earlier version's watch of its role, and all it started" \
+  eventually eval '! kill -0 -- "-$legacy_agy_watch" 2>/dev/null'
+check "  and its own watch is the role's watch" eventually eval 'w=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && [ "$w" != "$legacy_agy_watch" ] && kill -0 "$w"'
 # A take-over of a live agy holder is logged and tells the taker how the role is handed back.
 session_agy w9:p82
 taker_agy=$agy_pid taker_jobs=$agy_jobs

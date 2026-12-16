@@ -806,9 +806,13 @@ A Claude holder's watch also reads its own sub-agents' transcripts, beside the h
 still in one turn after 10 minutes (`ANDERTON_SUBAGENT_LIMIT`, in seconds) wakes the holder once per turn, to let it
 finish its current change and send the rest to a `spawn.sh` worker. A transcript nothing has written to for an
 hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code marks finished.
-One watch runs per role. A second `Stop` from the same install leaves at once, but one from another
-install path, after a plugin update and `/reload-plugins`, replaces the running watch and its probe, so an
-update reaches a live role without a restart.
+One watch runs per role. A later `Stop`'s watch does not signal a running watch of this version: it waits for the
+role's lock until that watch ends. A waiting watch leaves once a newer one, still running, has named itself, so
+normally only the newest waits. The exception is a watch from a version that took no lock: after a plugin update and
+`/reload-plugins`, the next `Stop`'s watch stops a Claude one (and an agy re-claim's watch stops its own role's agy
+one), so that update reaches a live role without a restart. From then on, a Claude watch from an earlier install runs
+until its next wake or until its session ends, and a waiting watch takes over then; an agy or Codex one keeps watching
+after it stages a notice, and runs until its role moves or its session ends.
 
 A role can also name a **probe** (`claim.sh --probe '<command>' [--probe-every <seconds>]`, default 60;
 `--no-probe` removes it): a plain script that checks sources outside Claude Code and prints new items, or
