@@ -183,7 +183,7 @@ finished_not_closed() { # finished_not_closed <record>: prints "<report time><TA
     cache=(--cache-in "$ANDERTON_PROBE_STATE/state-$(printf '%s' "$(jq -r '.name // empty' "$1")" | tr -c 'A-Za-z0-9._-' '_')"
       --cache-out "$ANDERTON_PROBE_STAGE/state-$(printf '%s' "$(jq -r '.name // empty' "$1")" | tr -c 'A-Za-z0-9._-' '_')")
   fi
-  "$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" "${cache[@]}" 2>/dev/null |
+  "$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" ${cache[@]+"${cache[@]}"} 2>/dev/null |
     jq -r --argjson after "$finished_after" 'def at: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
       select(.report != null and (.after | length) == 0 and .latest != null)
       | (now - (.latest | at) | floor) as $idle
