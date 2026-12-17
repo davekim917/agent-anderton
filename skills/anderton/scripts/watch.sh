@@ -719,14 +719,14 @@ stage_moves() { # true when this run's stage would change a bookmark
   return 1
 }
 run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
-  local p d status=0 waited=0 fails=""
+  local p s d status=0 waited=0 fails=""
   probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
   probe_flagged="" probe_flagged_set=""
   mkdir -p "$probe_dir/bookmarks" 2>/dev/null || return 0
   # A run whose watch was killed outright: end what it started before clearing it away.
   for d in "$probe_dir"/run.*; do
     if [ -d "$d" ] && ! ps -p "${d##*.}" >/dev/null 2>&1; then
-      { read -r p < "$d/group"; } 2>/dev/null && kill -KILL -- "-$p" 2>/dev/null
+      { read -r p s < "$d/group"; } 2>/dev/null && process_start_matches "$p" "$s" && kill -KILL -- "-$p" 2>/dev/null
       rm -rf "$d"
     fi
   done
@@ -741,7 +741,7 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
   p=$!
   set +m
   probe_pid=$p
-  echo "$p" > "$probe_run/group"
+  echo "$p $(proc_start "$p")" > "$probe_run/group"
   trap 'exit 143' TERM HUP INT
   # Tenths of a second: most probes take a second or two, and the holder should not wait on the poll.
   while kill -0 "$p" 2>/dev/null; do
