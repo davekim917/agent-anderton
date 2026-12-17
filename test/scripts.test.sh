@@ -2612,6 +2612,9 @@ case \$(cat "$work/probe.mode") in
   fail-other) echo "probe failing: archive: database is locked" >&2; exit 1 ;;
   partial) echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"; echo "probe failing: slack: HTTP 500" >&2; exit 1 ;;
   hang) echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"; sleep 30 & echo \$! > "$work/probe.child"; wait ;;
+  hang-noterm) sh -c 'trap "" TERM; exec sleep 30' & echo \$! > "$work/probe.child"; wait ;;
+  leftover) sleep 30 & echo \$! > "$work/probe.child" ;;
+  unread) echo "item \$((b + 1)) half read"; echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"; exit 125 ;;
   print-hang) echo "item \$((b + 1)) before the hang"; echo \$((b + 1)) > "\$ANDERTON_PROBE_STAGE/n"; sleep 30 ;;
   dir) echo "item dir"; mkdir "\$ANDERTON_PROBE_STAGE/slack" ;;
 esac
@@ -2667,8 +2670,8 @@ probe_run() { # probe_run: with the probe due, runs the holder's watch to its en
   set +e; wait "$w"; status=$?; set -e
   out=$(cat "$work/probe.out")
 }
-probe_watch() { # probe_watch [not-due]: runs the holder's watch until its probe has run to its end, and a second after,
-  # for the watch to act on it; true while the watch is still running then, and sets $out
+probe_watch() { # probe_watch [not-due]: runs the holder's watch until its probe has run to its end and the watch has
+  # acted on it; true while the watch is still running then, and sets $out
   local before
   [ "${1:-}" = not-due ] || probe_due
   before=$(probe_dones)
@@ -2679,7 +2682,12 @@ probe_watch() { # probe_watch [not-due]: runs the holder's watch until its probe
     [ "$(probe_dones)" -le "$before" ] || break
     sleep 0.1
   done
-  sleep 1
+  # Until the watch has acted on that run: it removes the run's directory once it has, or it has ended.
+  for _ in $(seq 1 100); do
+    if [ ! -d "$probe_dir/run.$watcher_pid" ] || ! kill -0 "$watcher_pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  sleep 0.2
   out=$(cat "$work/probe.out")
   [ "$(probe_dones)" -gt "$before" ] || [ "${1:-}" = not-due ] || out="the probe never ran"
   if kill -0 "$watcher_pid" 2>/dev/null; then
@@ -2767,6 +2775,20 @@ check "what a run printed before it hung is not delivered, so it cannot wake the
 check "and the next such run wakes no one" eval 'probe_watch && [ -z "$out" ]'
 unset ANDERTON_PROBE_TIMEOUT
 rm -f "$probe_dir/failures" "$probe_dir/alerted"
+# 125 is a run its supervisor ended unread: a failed run, with nothing it staged committed and nothing it printed told.
+echo unread > "$work/probe.mode"
+probe_run
+check "a run its supervisor ended unread is a failure that commits nothing" eval \
+  '[ "$status" -eq 2 ] && contains "probe failing: ended before the probe finished" && ! contains "half read" && [ "$(cat "$bookmark")" = 6 ]'
+rm -f "$probe_dir/failures" "$probe_dir/alerted"
+# A time limit that is not a number starts no probe, and fails the run.
+echo news > "$work/probe.mode"
+# shellcheck disable=SC2034 # read by the check's eval
+runs_before=$(grep -c . "$work/probe.runs")
+ANDERTON_PROBE_TIMEOUT=soon probe_run
+check "a time limit that is not a number fails the run, starting no probe" eval \
+  '[ "$status" -eq 2 ] && contains "is not a number of seconds" && [ "$(grep -c . "$work/probe.runs")" = "$runs_before" ] && [ "$(cat "$bookmark")" = 6 ]'
+rm -f "$probe_dir/failures" "$probe_dir/alerted"
 echo dir > "$work/probe.mode"
 probe_run
 check "a stage holding a directory is a failed run, not news" eval '[ "$status" -eq 2 ] && contains "staged something other than a plain file" && ! contains "item dir"'
@@ -2786,9 +2808,8 @@ kill "$watcher_pid" 2>/dev/null || true
 wait "$watcher_pid" 2>/dev/null || true
 sleep 0.5
 check "a watch that is stopped stops its probe too" eval '[ -s "$work/probe.child" ] && ! kill -0 "$(cat "$work/probe.child")" 2>/dev/null'
-# A run its watch left behind names its probe's group, now with that group's start. A group by that number that it
-# cannot confirm, here named the way an earlier version wrote it, with no start, is someone else's: the next run's
-# cleanup leaves it alone.
+# A run its watch left behind is only cleared away: its own supervisor alone signals its probe's group, so a group file
+# an earlier version wrote, naming a group that is now someone else's, ends nothing.
 (exit 0) & gone_watch=$!
 wait "$gone_watch"
 python3 -c 'import subprocess, sys; print(subprocess.Popen(["sleep", "60"], start_new_session=True).pid)' > "$work/other-group.pid"
@@ -2800,6 +2821,113 @@ echo quiet > "$work/probe.mode"
 probe_run
 check "a run left behind never ends a process group its probe no longer leads" eval 'kill -0 "$other_group" 2>/dev/null && [ ! -d "$probe_dir/run.$gone_watch" ]'
 kill "$other_group" 2>/dev/null || true
+echo hang > "$work/probe.mode"
+# Killed outright, a watch runs no trap, as when a signal lands before it has named its probe's group: the probe ends
+# all the same, once it finds its watch gone.
+rm -f "$work/probe.child"
+probe_due
+watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
+watcher_pid=$!
+sleepers="$sleepers $watcher_pid"
+for _ in $(seq 1 100); do
+  [ ! -s "$work/probe.child" ] || break
+  sleep 0.1
+done
+kill -KILL "$watcher_pid" 2>/dev/null || true
+wait "$watcher_pid" 2>/dev/null || true
+for _ in $(seq 1 50); do
+  if [ -s "$work/probe.child" ] && ! kill -0 "$(cat "$work/probe.child")" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+check "a watch killed outright, with no trap run, stops its probe too" \
+  eval '[ -s "$work/probe.child" ] && ! kill -0 "$(cat "$work/probe.child")" 2>/dev/null'
+probe_child_gone() { # probe_child_gone: true once the probe's child has ended, within five seconds
+  local _
+  for _ in $(seq 1 50); do
+    if [ -s "$work/probe.child" ] && ! kill -0 "$(cat "$work/probe.child")" 2>/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+probe_child_started() {
+  local _
+  for _ in $(seq 1 100); do
+    [ ! -s "$work/probe.child" ] || return 0
+    sleep 0.1
+  done
+  return 1
+}
+# Killed outright and never reaped, a watch still shows its pid and start time: as a zombie it counts as gone.
+rm -f "$work/probe.child"
+probe_due
+watch_in ph-1 "$probed" > "$work/probe-stop.json"
+python3 -c 'import subprocess, sys, time
+p = subprocess.Popen(sys.argv[2:], stdin=open(sys.argv[1]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(p.pid, flush=True)
+time.sleep(3600)' "$work/probe-stop.json" "$scripts/watch.sh" > "$work/unreaped-watch.pid" &
+unreaping_parent=$!
+sleepers="$sleepers $unreaping_parent"
+probe_child_started
+kill -KILL "$(cat "$work/unreaped-watch.pid")" 2>/dev/null || true
+check "a watch killed and left unreaped stops its probe too" eval 'probe_child_gone'
+kill "$unreaping_parent" 2>/dev/null || true
+# A probe's child that ignores TERM outlives the TERM the watch's trap sends its group, and is then KILLed.
+echo hang-noterm > "$work/probe.mode"
+rm -f "$work/probe.child"
+probe_due
+watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
+watcher_pid=$!
+sleepers="$sleepers $watcher_pid"
+probe_child_started
+kill "$watcher_pid" 2>/dev/null || true
+wait "$watcher_pid" 2>/dev/null || true
+check "a probe's child that ignores TERM is ended once its watch has gone" eval 'probe_child_gone'
+# A process table that never answers (ps hangs, as it can on macOS) counts as the watch gone within seconds: the
+# supervisor ends its probe rather than wait on it for good.
+mkdir -p "$work/hung-ps"
+printf '#!/bin/sh\nexec sleep 30\n' > "$work/hung-ps/ps"
+chmod +x "$work/hung-ps/ps"
+supervisor=$(awk "/^probe_supervisor='/{f=1;next} f&&/^'\$/{exit} f" "$scripts/watch.sh")
+rm -f "$work/probe.child"
+started_at=$(date +%s)
+(PATH="$work/hung-ps:$PATH" ANDERTON_PROCESS_TABLE=ps exec python3 -c "$supervisor" "$$" unknown 0 \
+  "sleep 30 & echo \$! > $work/probe.child; wait") &
+hung_supervisor=$!
+sleepers="$sleepers $hung_supervisor"
+probe_child_started
+for _ in $(seq 1 250); do kill -0 "$hung_supervisor" 2>/dev/null || break; sleep 0.1; done
+set +e
+wait "$hung_supervisor"
+# shellcheck disable=SC2034 # read by the check's eval
+hung_status=$?
+set -e
+check "a supervisor that cannot read the process table ends its probe within seconds, as a run that ended unread" \
+  eval '[ "$hung_status" -eq 125 ] && probe_child_gone && [ $(($(date +%s) - started_at)) -le 20 ]'
+# Whatever ends a probe that has not ended on its own, here a process table that cannot be read at all (no ps to start),
+# the run is one the supervisor ended: 125, so the watch commits nothing it staged.
+mkdir -p "$work/no-ps"
+ln -sf "$(command -v bash)" "$work/no-ps/bash"
+ln -sf "$(command -v sleep)" "$work/no-ps/sleep"
+rm -f "$work/staged-by-probe"
+set +e
+PATH="$work/no-ps" ANDERTON_PROCESS_TABLE=ps "$(command -v python3)" -c "$supervisor" "$$" unknown 0 \
+  "echo staged > $work/staged-by-probe; sleep 5"
+# shellcheck disable=SC2034 # read by the check's eval
+unspawnable_status=$?
+set -e
+check "a probe ended because ps could not even start is a run the supervisor ended" eval '[ "$unspawnable_status" -eq 125 ]'
+# Nothing a run started outlives it, though its watch runs on.
+echo leftover > "$work/probe.mode"
+rm -f "$work/probe.child"
+probe_due
+watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
+watcher_pid=$!
+sleepers="$sleepers $watcher_pid"
+probe_child_started
+check "a child a finished probe left running is ended with its run, while the watch keeps running" \
+  eval 'probe_child_gone && kill -0 "$watcher_pid"'
+kill "$watcher_pid" 2>/dev/null || true
+wait "$watcher_pid" 2>/dev/null || true
 echo hang > "$work/probe.mode"
 
 # A watch from another install of the plugin, left running by an update and a reload, holds the role's lock like any
@@ -3000,6 +3128,15 @@ kill "$old_watch" 2>/dev/null || true
 check "the watch whose reply channel Claude Code closed woke no one" eval '! grep -q "Anderton watch" "$work/execd-old.out"'
 registry "$p_ea" idle
 
+helper_of() { # helper_of <watch pid>: the pid of the lock helper it starts, once it has one and has named itself, within ten seconds
+  local h="" _
+  for _ in $(seq 1 100); do
+    h=$(pgrep -P "$1" -f fcntl | head -n 1 || true)
+    if [ -n "$h" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next" 2>/dev/null)" = "$1" ]; then break; fi
+    sleep 0.1
+  done
+  printf '%s' "$h"
+}
 # After an exec, two Stops of the new process wait behind the watch from before it. The newer names itself, then ends
 # without taking its token away; the older, finding a token whose process has gone, names itself again and is the one
 # watch once the watch from before the exec ends.
@@ -3022,15 +3159,13 @@ kill "$channel_end"
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-older.out" 2>&1 &
 older=$!
 sleepers="$sleepers $older"
-sleep 1.5
-older_helper=$(pgrep -P "$older" -f fcntl | head -n 1 || true)
+older_helper=$(helper_of "$older")
 check "fixture: the older Stop's watch waits" eval '[ -n "$older_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
 kill -STOP "$older_helper"
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-newer.out" 2>&1 &
 newer=$!
 sleepers="$sleepers $newer"
-sleep 1.5
-newer_helper=$(pgrep -P "$newer" -f fcntl | head -n 1 || true)
+newer_helper=$(helper_of "$newer")
 check "fixture: the newer Stop's watch names itself" eval '[ -n "$newer_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
 kill -KILL "$newer_helper" "$newer" 2>/dev/null || true
 wait "$newer" 2>/dev/null || true
@@ -3072,8 +3207,7 @@ kill "$channel_end"
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/zseq-older.out" 2>&1 &
 older=$!
 sleepers="$sleepers $older"
-sleep 1.5
-older_helper=$(pgrep -P "$older" -f fcntl | head -n 1 || true)
+older_helper=$(helper_of "$older")
 check "fixture: the older Stop's watch waits, again" eval '[ -n "$older_helper" ]'
 kill -STOP "$older_helper"
 python3 -c 'import subprocess, sys, time
@@ -3082,9 +3216,9 @@ print(p.pid, flush=True)
 time.sleep(3600)' "$work/execd-stop.json" "$work/zseq-newer.out" "$scripts/watch.sh" > "$work/zseq-newer.pid" &
 unreaping=$!
 sleepers="$sleepers $unreaping"
-sleep 1.5
+for _ in $(seq 1 100); do [ ! -s "$work/zseq-newer.pid" ] || break; sleep 0.1; done
 newer=$(cat "$work/zseq-newer.pid")
-newer_helper=$(pgrep -P "${newer:-0}" -f fcntl | head -n 1 || true)
+newer_helper=$(helper_of "${newer:-0}")
 check "fixture: the newer Stop's watch names itself, again" eval '[ -n "$newer_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$newer" ]'
 kill -KILL "$newer_helper" "$newer" 2>/dev/null || true
 sleep 0.5

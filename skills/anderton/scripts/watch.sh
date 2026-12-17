@@ -657,7 +657,7 @@ done
 probe_pid=""
 # A probe runs in its own process group, so a watch that ends must end it too; ending the helper frees the lock at once.
 # Its file goes while it still holds the lock, so no later watch's can be the one removed.
-trap '[ -z "$probe_pid" ] || kill -TERM -- "-$probe_pid" 2>/dev/null
+trap '[ -z "$probe_pid" ] || kill -TERM "$probe_pid" 2>/dev/null
   if [ -n "$lock_pid" ]; then
     { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
     kill -TERM "$lock_pid" 2>/dev/null
@@ -718,64 +718,160 @@ stage_moves() { # true when this run's stage would change a bookmark
   done
   return 1
 }
+# Runs a probe (argument 4) in a process group of its own and exits with its status, the only process that signals that
+# group. When the probe exits it KILLs what is left in the group, so nothing a run started outlives it, unless the run
+# moved it to another group or session itself. It TERMs the group, gives it two seconds and KILLs it once its watch
+# (argument 1, started at argument 2) has gone, a zombie or a pid with another start counting as gone; on TERM, HUP or
+# INT; and once the probe has run argument 3 seconds, exiting 124 then, or 125 for any other run it ended before the probe
+# ended on its own. It reaps the
+# probe only after its last signal to the group: until then the probe's pid, the group's id, cannot be reused.
+probe_supervisor='
+import os, signal, subprocess, sys, time
+watch, start, limit, command = sys.argv[1:5]
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+try:
+    limit = float(limit)
+except ValueError:
+    sys.stderr.write("probe failing: its time limit, " + repr(limit) + ", is not a number of seconds\n")
+    sys.exit(1)
+def state(pid):
+    if os.environ.get("ANDERTON_PROCESS_TABLE") != "ps":
+        try:
+            with open("/proc/" + pid + "/stat") as f:
+                line = f.read()
+            fields = line[line.rindex(") ") + 2:].split()
+            return fields[0], fields[19]
+        except (OSError, ValueError, IndexError):
+            if os.path.isdir("/proc/self"):
+                return "", ""
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", pid],
+                             env=dict(os.environ, LC_ALL="C", TZ="UTC"), stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=2).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError:
+        return "", ""
+    s, _, stamp = out.partition(" ")
+    return s, stamp.strip()
+# An answer it cannot get is asked again; after six seconds without one the process counts as gone, so the run ends.
+unknown_since = {}
+unread = []
+def known(pid):
+    found = state(pid)
+    if found is not None:
+        unknown_since.pop(pid, None)
+        return found
+    if time.time() - unknown_since.setdefault(pid, time.time()) < 6:
+        return None
+    unread.append(pid)
+    return "", ""
+def watch_runs():
+    found = known(watch)
+    return found is None or (found[0] != "" and found[0][0] not in "ZX" and found[1] == start)
+def probe_ended():
+    found = known(group_id)
+    if found is None:
+        return None
+    return found[0] == "" or found[0][0] in "ZX"
+def signal_group(sig):
+    try:
+        os.killpg(group, sig)
+    except OSError:
+        pass
+stopped = []
+for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(s, lambda n, f: stopped.append(n))
+group = os.fork()
+if group == 0:
+    os.setpgid(0, 0)
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
+        signal.signal(s, signal.SIG_DFL)
+    try:
+        os.execvp("bash", ["bash", "-c", command])
+    finally:
+        os._exit(127)
+try:
+    os.setpgid(group, group)
+except OSError:
+    pass
+group_id = str(group)
+deadline = time.time() + limit if limit > 0 else None
+looks = 0
+end = timed_out = False
+while not stopped:
+    ended = probe_ended()
+    if ended:
+        break
+    if ended is False and deadline is not None and time.time() >= deadline:
+        timed_out = end = True
+        break
+    if looks % 5 == 0 and not watch_runs():
+        end = True
+        break
+    looks += 1
+    time.sleep(0.2)
+if end or stopped:
+    signal_group(signal.SIGTERM)
+    time.sleep(2)
+signal_group(signal.SIGKILL)
+status = os.waitpid(group, 0)[1]
+if timed_out:
+    sys.exit(124)
+# A probe this ended, by TERM or by the KILL it ends every run with, has not ended on its own, whatever made it end one.
+if unread or end or stopped or (os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL):
+    sys.exit(125)
+if os.WIFSIGNALED(status):
+    sys.exit(128 + os.WTERMSIG(status))
+sys.exit(os.WEXITSTATUS(status))
+'
 run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
-  local p s d status=0 waited=0 fails=""
+  local p d status=0 fails="" me_start=${watch_token#"$$ "}
   probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
   probe_flagged="" probe_flagged_set=""
   mkdir -p "$probe_dir/bookmarks" 2>/dev/null || return 0
-  # A run whose watch was killed outright: end what it started before clearing it away.
+  # A run whose watch was killed outright: its supervisor has ended what it started, or will once it notices.
   for d in "$probe_dir"/run.*; do
-    if [ -d "$d" ] && ! ps -p "${d##*.}" >/dev/null 2>&1; then
-      { read -r p s < "$d/group"; } 2>/dev/null && process_start_matches "$p" "$s" && kill -KILL -- "-$p" 2>/dev/null
-      rm -rf "$d"
-    fi
+    if [ -d "$d" ] && ! kill -0 "${d##*.}" 2>/dev/null; then rm -rf "$d"; fi
   done
   probe_run="$probe_dir/run.$$"
   rm -rf "$probe_run"
   mkdir -p "$probe_run/stage" 2>/dev/null || return 0
   date +%s > "$probe_dir/last"
-  # Its own process group, so a timeout ends whatever the probe started as well.
+  [ -n "$me_start" ] && [ "$me_start" != "$watch_token" ] || me_start=$(proc_start $$)
+  # Under its supervisor, which ends whatever the probe started: when it is done, on a signal from this watch, and once
+  # this watch has gone however it went, killed outright or before probe_pid below is set. The supervisor has a process
+  # group of its own, so nothing aimed at this watch's group ends it first.
   set -m
   (cd "$cwd" && ANDERTON_PROBE_STATE="$probe_dir/bookmarks" ANDERTON_PROBE_STAGE="$probe_run/stage" ANDERTON_REPORTED_BLOCKS="$reported" \
-    exec bash -c "$1") < /dev/null > "$probe_run/out" 2> "$probe_run/err" &
+    exec python3 -c "$probe_supervisor" "$$" "$me_start" "$probe_timeout" "$1") \
+    < /dev/null > "$probe_run/out" 2> "$probe_run/err" &
   p=$!
   set +m
   probe_pid=$p
-  echo "$p $(proc_start "$p")" > "$probe_run/group"
   trap 'exit 143' TERM HUP INT
-  # Tenths of a second: most probes take a second or two, and the holder should not wait on the poll.
-  while kill -0 "$p" 2>/dev/null; do
-    if [ "$waited" -ge "$((probe_timeout * 10))" ]; then
-      kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
-      sleep 2
-      kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
-      status=timeout
-      break
-    fi
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  if [ "$status" = timeout ]; then
-    wait "$p" 2>/dev/null
-    probe_why="timed out after ${probe_timeout}s"
+  wait "$p" 2>/dev/null
+  status=$?
+  probe_pid=""
+  # 124 and 125 are the supervisor's: a timeout, and any other run it ended before the probe did. A probe that exits
+  # either itself reads the same. Neither commits what the run staged.
+  if [ "$status" -eq 124 ] || [ "$status" -eq 125 ]; then
+    if [ "$status" -eq 124 ]; then probe_why="timed out after ${probe_timeout}s"; else probe_why="ended before the probe finished"; fi
+    status=timeout
     # What it printed before it hung comes back unchanged next run, with its bookmark never moved: told once by the
     # failure alert rather than on every run.
     : > "$probe_run/out"
   elif [ -n "$(find "$probe_run/stage" -mindepth 1 ! -type f 2>/dev/null)" ]; then
-    wait "$p" 2>/dev/null
     status=1
     probe_why="staged something other than a plain file; a bookmark is one flat file"
     : > "$probe_run/out"
   else
     # A probe killed by a signal makes bash report it on stderr, which is the wake's text.
-    wait "$p" 2>/dev/null
-    status=$?
     probe_why=$(grep . "$probe_run/err" 2>/dev/null | tail -n 1 | cut -c 1-300)
     probe_why=${probe_why#probe failing: }
     probe_why=${probe_why:-exit $status with no message}
     probe_commit=1
   fi
-  probe_pid=""
   trap - TERM HUP INT
   if [ -s "$probe_run/out" ]; then
     probe_news=$(head -c "$probe_out_max" "$probe_run/out")
