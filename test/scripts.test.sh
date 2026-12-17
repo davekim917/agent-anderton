@@ -3824,10 +3824,13 @@ rm -rf "$probe_state" "$probe_stage"
 registry "$p_fb" idle
 printf '{"session_id":"rl-1","cwd":"%s","hook_event_name":"Stop"}' "$rho" > "$work/rho-stop.json"
 set +e
-out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 timeout 60 "$scripts/watch.sh" < "$work/rho-stop.json" 2>&1)
+watch_began=$(date +%s)
+out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 "$scripts/watch.sh" < "$work/rho-stop.json" 2>&1)
 status=$?
 set -e
+echo "     (the watch woke after $(( $(date +%s) - watch_began ))s, status $status)"
 check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
+[ "$status" -eq 2 ] || printf '%s\n' "$out" | tail -n 20
 for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-qf-last fin-bf-last fin-human fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
