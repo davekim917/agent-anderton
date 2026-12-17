@@ -263,6 +263,8 @@ DELEGATED = re.compile(r"^(Another Claude session sent a message:\s*)?<(agent-me
 HARNESS_WRAPPER = re.compile(r"<(?P<t>task-notification|system|system-reminder|local-command-stdout|local-command-caveat)>"
                              r"[\s\S]*?</(?P=t)>")
 SOCKET_PID = re.compile(r"^uds:.*/(\d+)\.sock$")
+# The notice worker.sh's direction reaches a Claude worker as.
+ANDERTON_DIRECTION = re.compile(r"Direction \S+ from your Anderton\.")
 
 
 class Unreadable(ValueError):
@@ -310,26 +312,32 @@ class Anderton:
         return bool(match and match.group(1) in self.processes)
 
 
-def inbound_message(origin, text, meta, anderton, launch):
-    """(sender, text) for a message someone other than the worker's own Anderton sent it, else None. Where the entry
-    came from decides first: a person's entry counts whatever it says, except the launch brief itself."""
+def inbound_message(origin, text, meta, anderton, launch, include_anderton=False):
+    """(sender, text) for a message someone other than the worker's own Anderton sent it, else None; with
+    include_anderton, the Anderton's own messages and directions too. Where the entry came from decides first: a
+    person's entry counts whatever it says, except the launch brief itself."""
     kind = origin.get("kind")
     if kind == "human":
         if launch.pop("brief", None) and launch["line"] in text.splitlines():
             return None
         return "the user", text
+    if kind == "task-notification" and include_anderton:
+        direction = ANDERTON_DIRECTION.search(text)
+        return (anderton.name or "its Anderton", text[direction.start():]) if direction else None
     if kind in {"task-notification", "auto-continuation"}:
         return None
     bare = HARNESS_WRAPPER.sub("", text).strip()
     if DELEGATED.match(bare):
         return None
     if kind == "peer":
-        if origin.get("handback") or anderton.sent(origin.get("verifiedPeerPid"), origin.get("verifiedPeerProcStart")):
+        if origin.get("handback"):
             return None
         body = origin.get("body")
         if not isinstance(body, str):
             wrapped = WRAPPED_PEER.match(text.strip())
             body = wrapped.group("body") if wrapped else text
+        if anderton.sent(origin.get("verifiedPeerPid"), origin.get("verifiedPeerProcStart")):
+            return (anderton.name or "its Anderton", body) if include_anderton else None
         return origin.get("name") or origin.get("from") or "another session", body
     if kind is not None:
         return None if meta else (f"an unrecognised {kind} entry", text)
@@ -366,13 +374,16 @@ def delivered(event, block):
     return bool(re.search(r'\\*"success\\*"\s*:\s*true', content))
 
 
-def scan_inbound(events, anderton, launch, final_replies_report, held, seen, role_sends=frozenset()):
+def scan_inbound(events, anderton, launch, final_replies_report, held, seen, role_sends=frozenset(), kinds=("RESULT",),
+                 include_anderton=False, report=None, any_send=False):
     """Walks one transcript in order, keeping in held the messages that arrived since the worker's last report: a message
-    it delivered to its Anderton, or under a Codex Anderton, which reads its final replies, a reply, either one a
-    RESULT:. A question, a block or an answer is not one: the worker is not done. Nor is a send report-gate.sh recorded
-    in role_sends, made while the session held an Anderton role: that is one Anderton's message to another.
+    it delivered to its Anderton, or under a Codex Anderton, which reads its final replies, a reply, either one of kinds
+    (a RESULT: unless told otherwise). A question, a block or an answer is not one: the worker is not done. Nor is a
+    send report-gate.sh recorded in role_sends, made while the session held an Anderton role: that is one Anderton's
+    message to another. When report is a dict, the last report is kept in it: its time, kind and first line.
     An entry, or a tool call, Claude Code appends again (a resumed or forked session) counts once, where it first
-    appeared."""
+    appeared. With any_send, the worker's last tagged line decides by its sending alone, whoever it went to and whether
+    or not it arrived (report-gate.sh holds one for an Anderton that reads transcripts)."""
     sends = {}
     latest = None
     for event in events:
@@ -391,13 +402,21 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
                     seen["tools"].add(block.get("id"))
                     args = block.get("input") or {}
                     if block.get("id") not in role_sends and isinstance(args.get("message"), str) and \
-                            report_kind(args["message"]) == "RESULT" and anderton.addressed(args.get("to")):
-                        sends[block.get("id")] = True
-            if final_replies_report and message.get("stop_reason") == "end_turn" and \
-                    report_kind(entry_text(message.get("content"))) == "RESULT":
-                held.clear()
+                            report_kind(args["message"]) and (any_send or anderton.addressed(args.get("to"))):
+                        if any_send:
+                            note_report(report, event, args["message"], kinds, held)
+                        else:
+                            sends[block.get("id")] = args["message"]
+            reply = entry_text(message.get("content"))
+            if final_replies_report and message.get("stop_reason") == "end_turn" and report_kind(reply):
+                note_report(report, event, reply, kinds, held)
             continue
-        if kind == "attachment":
+        if kind == "queue-operation" and include_anderton:
+            # A direction queued for the worker's next turn is sent to it even before that turn reads it.
+            queued = str(event.get("content", ""))
+            direction = ANDERTON_DIRECTION.search(queued) if event.get("operation") == "enqueue" else None
+            found = (anderton.name or "its Anderton", queued[direction.start():]) if direction else None
+        elif kind == "attachment":
             attachment = event.get("attachment") or {}
             if attachment.get("type") != "queued_command":
                 continue
@@ -405,24 +424,39 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
             text = prompt if isinstance(prompt, str) else entry_text(prompt)
             if replayed(seen, event, text):
                 continue
-            found = inbound_message(attachment.get("origin") or {}, text, False, anderton, launch)
+            found = inbound_message(attachment.get("origin") or {}, text, False, anderton, launch, include_anderton)
         elif kind == "user":
             content = (event.get("message") or {}).get("content", "")
             if isinstance(content, list):
                 for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result" and sends.pop(block.get("tool_use_id"), None) \
-                            and delivered(event, block):
-                        held.clear()
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    sent = sends.pop(block.get("tool_use_id"), None)
+                    if sent and delivered(event, block):
+                        note_report(report, event, sent, kinds, held)
                 if all(isinstance(block, dict) and block.get("type") == "tool_result" for block in content):
                     continue
             if event.get("isCompactSummary") or replayed(seen, event, entry_text(content)):
                 continue
-            found = inbound_message(event.get("origin") or {}, entry_text(content), bool(event.get("isMeta")), anderton, launch)
+            found = inbound_message(event.get("origin") or {}, entry_text(content), bool(event.get("isMeta")), anderton, launch,
+                                    include_anderton)
         else:
             continue
         if found:
             held.append({"at": event.get("timestamp"), "from": found[0], "line": first_line(found[1])})
     return latest
+
+
+def note_report(report, event, text, kinds, held):
+    """A report of one of kinds ends what held keeps, and becomes the last report; any other (a question, a block)
+    leaves the worker waiting, so it has no last report until its next one."""
+    kind = report_kind(text)
+    if kind in kinds:
+        held.clear()
+        if report is not None:
+            report.update({"at": event.get("timestamp"), "kind": kind, "line": first_line(report_text(text))})
+    elif report is not None:
+        report.clear()
 
 
 def worker_identities(worker, home):
@@ -504,6 +538,48 @@ def inbound_since_report(worker, home, through):
         latest = scan_inbound(transcript_events({**worker, "claudeSession": identity}, strict=True), anderton, launch,
                               final_replies_report, held, seen, role_sends(home, identity["id"])) or latest
     return unreviewed(held, through, latest)
+
+def finished_state(worker, home):
+    """The worker's last RESULT: or ANSWER: to its Anderton, the messages anyone sent it since (its Anderton included),
+    and the time of its transcripts' newest entry."""
+    anderton = anderton_of(worker, home)
+    launch = {"brief": True, "line": f'You are a worker the Anderton session "{worker.get("spawner")}" started for the task '
+                                     f'above, in {worker.get("dir")}.'}
+    # A final reply counts as well as a send: an Anderton that took the worker over may read its final replies.
+    final_replies_report = True
+    held, report = [], {}
+    seen = {"entries": set(), "tools": set(), "messages": set()}
+    latest = None
+    for identity in worker_identities(worker, home):
+        latest = scan_inbound(transcript_events({**worker, "claudeSession": identity}, strict=True), anderton, launch,
+                              final_replies_report, held, seen, role_sends(home, identity["id"]), ("RESULT", "ANSWER"),
+                              True, report, True) or latest
+    return {"report": report or None, "after": held, "latest": latest}
+
+def cached_finished_state(record, home, cache_in, cache_out):
+    """finished_state, reused from cache_in while the record, its transcripts and its Anderton's processes are unchanged:
+    the watch asks every minute, and a long transcript takes seconds to read."""
+    raw = record.read_bytes()
+    worker = json.loads(raw)
+    stats = []
+    for identity in worker_identities(worker, home):
+        info = Path(identity["transcript"]).stat()
+        stats.append([identity["transcript"], info.st_mtime_ns, info.st_size])
+    anderton = anderton_of(worker, home)
+    signature = hashlib.sha256(json.dumps([raw.decode("utf-8", "replace"), stats, anderton.processes],
+                                          default=str).encode()).hexdigest()
+    if cache_in:
+        try:
+            cached = json.loads(cache_in.read_text())
+            if cached.get("signature") == signature and "state" in cached:
+                return cached["state"]
+        except (OSError, ValueError, AttributeError):
+            pass
+    state = finished_state(worker, home)
+    if cache_out:
+        cache_out.write_text(json.dumps({"signature": signature, "state": state}) + "\n")
+    return state
+
 
 TURN_END = re.compile(rb'"stop_reason"\s*:\s*"(?:end_turn|stop_sequence)"|\[Request interrupted')
 TURN_ENTRY = re.compile(rb'"type"\s*:\s*"(?:user|assistant)"')
@@ -648,6 +724,11 @@ def main():
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--home", type=Path, required=True)
     inbound.add_argument("--reviewed-through")
+    finished = commands.add_parser("finished-state")
+    finished.add_argument("record", type=Path)
+    finished.add_argument("--home", type=Path, required=True)
+    finished.add_argument("--cache-in", type=Path)
+    finished.add_argument("--cache-out", type=Path)
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
     long = commands.add_parser("long-subagents")
@@ -680,6 +761,9 @@ def main():
         held = inbound_since_report(worker, args.home, through)
         print(json.dumps({"messages": held}))
         return 4 if held else 0
+    if args.command == "finished-state":
+        print(json.dumps(cached_finished_state(args.record, args.home, args.cache_in, args.cache_out)))
+        return 0
     if args.command == "peer-received":
         worker = {"claudeSession": {"id": args.session, "transcript": str(args.transcript)}}
         return 0 if transcript_contains_notice(worker, f"Peer message {args.peer} from Anderton ") else 3

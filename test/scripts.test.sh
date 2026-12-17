@@ -3630,7 +3630,208 @@ out=$(cd "$rho" && env CLAUDE_PID="$p_rl" "$scripts/waiting.sh" --blocked)
 check "--blocked, for watch.sh, prints no Ready to retire section" eval '! contains "Ready to retire"'
 out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh")
 check "another project's Anderton is not shown them" eval '! contains "gone-wt"'
-for n in gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
+# A worker idle since its last RESULT:, with nothing sent to it since, is finished though nothing else says so.
+finished_worker() { # finished_worker <name> <session id>: a worker whose transcript ends in a RESULT: delivered 30m ago
+  local t="$CLAUDE_CONFIG_DIR/projects/p/$2.jsonl" at_s
+  at_s=$(date +%s)
+  rho_worker "$1"
+  jq -c --arg id "$2" --arg t "$t" '.claudeSession = {id: $id, transcript: $t} | .spawnerSession = "rl-1"' \
+    "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json" > "$work/fw.tmp"
+  mv "$work/fw.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json"
+  {
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 2400)))" --arg text "Task.
+You are a worker the Anderton session \"rho-lead\" started for the task above, in $work/wt-$1." \
+      '{type: "user", sessionId: $id, uuid: ($id + "-brief"), timestamp: $at, message: {role: "user", content: $text}}'
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" \
+      '{type: "assistant", sessionId: $id, uuid: ($id + "-send"), timestamp: $at, message: {stop_reason: "tool_use",
+        content: [{type: "tool_use", name: "SendMessage", id: ($id + "-tool"),
+          input: {to: "rho-lead", message: "RESULT: example change done, PR #77 open.\nDetails follow."}}]}}'
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" \
+      '{type: "user", sessionId: $id, uuid: ($id + "-sent"), timestamp: $at, toolUseResult: {success: true},
+        message: {role: "user", content: [{type: "tool_result", tool_use_id: ($id + "-tool"), content: "{\"success\":true}"}]}}'
+  } > "$t"
+}
+finished_worker fin-nopr fn-1
+finished_worker fin-pr fp-1
+git -C "$work/wt-fin-pr" checkout -q -b feat-fin-pr
+rho_commit fin-pr
+git -C "$work/wt-fin-pr" push -q origin HEAD:refs/heads/feat-fin-pr 2>/dev/null
+printf '[{"number":77,"state":"OPEN","mergedAt":null,"closedAt":null,"headRefOid":"%s"}]\n' "$(git -C "$work/wt-fin-pr" rev-parse HEAD)" \
+  > "$FAKE_GH/feat-fin-pr.json"
+finished_worker fin-told fn-3
+jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" --argjson pid "$p_rl" \
+  '{type: "user", sessionId: "fn-3", uuid: "fn-3-told", timestamp: $at, origin: {kind: "peer", verifiedPeerPid: $pid, name: "rho-lead"},
+    message: {role: "user", content: "Next: also update the example docs."}}' >> "$CLAUDE_CONFIG_DIR/projects/p/fn-3.jsonl"
+finished_worker fin-blocked fb-1
+spawn; p_fb=$pid; session "$p_fb" fb-1 "$work/wt-fin-blocked" fin-blocked "$(date +%s)000"
+registry "$p_fb" waiting "permission prompt"
+finished_worker fin-queued fq-1
+jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" \
+  '{type: "queue-operation", operation: "enqueue", sessionId: "fq-1", timestamp: $at,
+    content: "Direction d-1 from your Anderton. Also cover the example edge case."}' >> "$CLAUDE_CONFIG_DIR/projects/p/fq-1.jsonl"
+finished_worker fin-final ff-1
+jq -nc --arg at "$(iso $(($(date +%s) - 1700)))" \
+  '{type: "assistant", sessionId: "ff-1", uuid: "ff-1-final", timestamp: $at,
+    message: {stop_reason: "end_turn", content: [{type: "text", text: "ANSWER: the example config is in place."}]}}' \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/ff-1.jsonl"
+send_report() { # send_report <session id> <to> <message> <delivered: true|false|none> [<tag> [<age s>]]: a later
+  # SendMessage and its result (none: the session ended before Claude Code recorded one); each tag names one send
+  local t="$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl" at id="$1-${5:-late}"
+  at=$(iso $(($(date +%s) - ${6:-1600})))
+  jq -nc --arg sid "$1" --arg id "$id" --arg at "$at" --arg to "$2" --arg m "$3" '{type: "assistant", sessionId: $sid,
+    uuid: $id, timestamp: $at, message: {stop_reason: "tool_use",
+    content: [{type: "tool_use", name: "SendMessage", id: "\($id)-tool", input: {to: $to, message: $m}}]}}' >> "$t"
+  if [ "$4" = none ]; then
+    :
+  elif [ "$4" = true ]; then
+    jq -nc --arg sid "$1" --arg id "$id" --arg at "$at" '{type: "user", sessionId: $sid, uuid: "\($id)-sent", timestamp: $at,
+      toolUseResult: {success: true}, message: {role: "user",
+      content: [{type: "tool_result", tool_use_id: "\($id)-tool", content: "{\"success\":true}"}]}}' >> "$t"
+  else
+    jq -nc --arg sid "$1" --arg id "$id" --arg at "$at" '{type: "user", sessionId: $sid, uuid: "\($id)-held", timestamp: $at,
+      message: {role: "user", content: [{type: "tool_result", tool_use_id: "\($id)-tool", is_error: true,
+      content: "The native SendMessage was held. Your Codex Anderton will read this milestone from your transcript."}]}}' >> "$t"
+  fi
+}
+finished_worker fin-asked fa-1
+send_report fa-1 rho-lead "QUESTION: which example file should it cover?" true
+finished_worker fin-blockrep fb2-1
+send_report fb2-1 rho-lead "BLOCKED: the example service is down." false
+finished_worker fin-elsewhere fe-1
+send_report fe-1 rho-lead "QUESTION: may it also cover the example edge case?" true ask 1700
+send_report fe-1 other-session "ANSWER: the example list has four entries." true answer 1600
+entry() { # entry <session id> <tag> <age s> <final|notification|continuation|human> [<text>]: a later transcript entry
+  local at
+  at=$(iso $(($(date +%s) - $3)))
+  case $4 in
+    final) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" --arg m "$5" '{type: "assistant", sessionId: $sid, uuid: $id,
+      timestamp: $at, message: {stop_reason: "end_turn", content: [{type: "text", text: $m}]}}' ;;
+    notification) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" '{type: "user", sessionId: $sid, uuid: $id,
+      timestamp: $at, origin: {kind: "task-notification"}, message: {role: "user", content: "Background task example-1 finished."}}' ;;
+    continuation) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" '{type: "user", sessionId: $sid, uuid: $id,
+      timestamp: $at, origin: {kind: "auto-continuation"}, message: {role: "user", content: "Continue."}}' ;;
+    human) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" --arg m "$5" '{type: "user", sessionId: $sid, uuid: $id,
+      timestamp: $at, origin: {kind: "human"}, message: {role: "user", content: $m}}' ;;
+  esac >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
+}
+# The worker's last tagged line decides, whoever it went to; only a person or a direction after it says otherwise.
+finished_worker fin-q-bg fqb-1
+send_report fqb-1 rho-lead "QUESTION: which example file?" true ask 1700
+entry fqb-1 bg 1650 notification
+entry fqb-1 report 1600 final "RESULT: the example file is covered."
+finished_worker fin-qf-bg fqf-1
+entry fqf-1 ask 1700 final "QUESTION: which example file?"
+entry fqf-1 bg 1650 notification
+entry fqf-1 report 1600 final "RESULT: the example file is covered."
+finished_worker fin-bf-auto fbf-1
+entry fbf-1 ask 1700 final "BLOCKED: the example service is down."
+entry fbf-1 go 1650 continuation
+entry fbf-1 report 1600 final "RESULT: the example service is back and the change is done."
+finished_worker fin-q-repl fqr-1
+send_report fqr-1 rho-lead "QUESTION: which example file?" true ask 1700
+send_report fqr-1 rho-next "RESULT: the example file is covered." true report 1600
+finished_worker fin-q-same fqs-1
+send_report fqs-1 rho-lead "QUESTION: should it also cover the example edge case?" true ask 1600
+entry fqs-1 report 1600 final "RESULT: the example file is covered; the edge case is left for you."
+finished_worker fin-qf-last fql-1
+entry fql-1 ask 1600 final "QUESTION: should it also cover the example edge case?"
+finished_worker fin-bf-last fbl-1
+entry fbl-1 stuck 1600 final "BLOCKED: the example service is down."
+finished_worker fin-human fh2-1
+entry fh2-1 ask 1500 human "Please also check the example config."
+finished_worker fin-directed fd-1
+jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" \
+  '{type: "user", sessionId: "fd-1", uuid: "fd-1-direction", timestamp: $at, origin: {kind: "task-notification"},
+    message: {role: "user", content: "Direction d-2 from your Anderton. Also cover the example edge case."}}' \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/fd-1.jsonl"
+finished_worker fin-crashed fc-1
+spawn dead; p_fc=$pid; session "$p_fc" fc-1 "$work/wt-fin-crashed" fin-crashed "$(date +%s)000"
+registry "$p_fc" waiting "permission prompt"
+finished_worker fin-takeover ft-1
+send_report ft-1 rho-next "RESULT: the follow-up example is done." true
+finished_worker fin-held fh-1
+send_report fh-1 rho-lead "ANSWER: the example list has four entries." false
+finished_worker fin-cut fx-1
+send_report fx-1 rho-lead "RESULT: the cut-off example is done." none
+finished_worker fin-merged fm-1
+rho_commit fin-merged
+git -C "$work/wt-fin-merged" push -q origin HEAD:refs/heads/main 2>/dev/null
+git -C "$rho" fetch -q origin
+out=$(cd "$rho" && env CLAUDE_PID="$p_rl" "$scripts/waiting.sh")
+check "a worker idle since its RESULT: with no PR is listed finished, not closed, with its last line" \
+  eval 'contains "- finished, not closed: fin-nopr (3" && contains "m), last line: RESULT: example change done, PR #77 open."'
+check "  and one whose PR is still open, labelled so" eval 'contains "- finished, not closed: fin-pr (3" && contains "m, PR open), last line: RESULT:"'
+check "  but not one its Anderton has sent a message since" eval '! contains "fin-told"'
+check "  nor one with a direction queued for its next turn" eval '! contains "fin-queued"'
+check "  nor one sent a direction since" eval '! contains "fin-directed"'
+check "  nor one that asked a QUESTION: since, delivered" eval '! contains "fin-asked"'
+check "  nor one that reported BLOCKED: since, though the send was held" eval '! contains "fin-blockrep"'
+check "  nor one a person wrote to since" eval '! contains "fin-human"'
+check "  nor one whose last tagged line, after its RESULT:, is a QUESTION: final reply" eval '! contains "fin-qf-last"'
+check "  nor one whose last tagged line, after its RESULT:, is a BLOCKED: final reply" eval '! contains "fin-bf-last"'
+check "  but one whose last tagged line answered another session, though its question to its Anderton came first" \
+  contains "- finished, not closed: fin-elsewhere ("
+check "  and one whose RESULT: final reply follows its question and a background task's notice" \
+  contains "- finished, not closed: fin-q-bg ("
+check "  and one whose question was itself a final reply" contains "- finished, not closed: fin-qf-bg ("
+check "  and one whose BLOCKED: final reply, then an automatic continuation, came before its RESULT:" \
+  contains "- finished, not closed: fin-bf-auto ("
+check "  and one that asked its Anderton, then reported to the Anderton that took it over" \
+  contains "- finished, not closed: fin-q-repl ("
+check "  and one that asked and reported in the same turn" contains "- finished, not closed: fin-q-same ("
+check "  nor one waiting on a person since, a block, told as one" eval '! contains "finished, not closed: fin-blocked"'
+check "  and one whose last report was a final reply, as an Anderton that reads final replies hears it" \
+  contains "- finished, not closed: fin-final ("
+check "  but one whose session that waited has ended is, its entry left behind saying nothing now" \
+  contains "- finished, not closed: fin-crashed ("
+check "  and one that reported to the Anderton that took it over" \
+  contains "- finished, not closed: fin-takeover (2"
+check "    with that report as its last line" contains "last line: RESULT: the follow-up example is done."
+check "  and one whose report report-gate.sh held for a transcript-reading Anderton" \
+  contains "last line: ANSWER: the example list has four entries."
+check "  and one whose session ended before its send's result was recorded" \
+  contains "last line: RESULT: the cut-off example is done."
+check "  while one whose work has landed stays listed ready to retire, not again here" \
+  eval 'contains "- fin-merged: branch merged into origin/main" && ! contains "finished, not closed: fin-merged"'
+probe_state="$work/finished-state" probe_stage="$work/finished-stage"
+mkdir -p "$probe_state" "$probe_stage"
+finished_probe() { out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_PROBE_STATE="$probe_state" ANDERTON_PROBE_STAGE="$probe_stage" "$scripts/waiting.sh" --finished-probe); }
+finished_probe
+check "the watch's probe tells the Anderton of each finished worker" \
+  eval 'contains "Worker fin-nopr has been idle 3" && contains "since its last report and is not closed. Its last line:" && contains "since its last report and is not closed, PR open." && ! contains "fin-told"'
+check "  ready to retire or not" contains "Worker fin-merged has been idle"
+check "  but not one waiting on a person" eval '! contains "fin-blocked"'
+mv "$probe_stage"/* "$probe_state"/
+finished_probe
+check "  once" eval '[ -z "$out" ]'
+read -r told_at _ < "$probe_state/finished-fin-nopr"
+printf '%s %s\n' "$told_at" "$(( $(date +%s) - 3600 ))" > "$probe_state/finished-fin-nopr"
+finished_probe
+check "  and again an hour later while it stays" eval 'contains "Worker fin-nopr has been idle" && ! contains "fin-pr"'
+# A transcript is read again only once it, the record or its Anderton's processes change.
+jq -c '.state.report.line = "RESULT: as the cache has it."' "$probe_state/state-fin-nopr" > "$work/state-cache"
+mv "$work/state-cache" "$probe_state/state-fin-nopr"
+rm -f "$probe_state/finished-fin-nopr"
+finished_probe
+check "  reading a worker's transcript once, while it stays unchanged" contains "Its last line: RESULT: as the cache has it."
+jq -nc --arg at "$(iso $(($(date +%s) - 1900)))" '{type: "system", sessionId: "fn-1", uuid: "fn-1-later", timestamp: $at}' \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/fn-1.jsonl"
+rm -f "$probe_state/finished-fin-nopr"
+finished_probe
+check "  and again once it changes" eval 'contains "fin-nopr" && ! contains "as the cache has it"'
+rm -rf "$probe_state" "$probe_stage"
+# A block wakes the watch first, as it should; with none left, the finished workers do.
+registry "$p_fb" idle
+printf '{"session_id":"rl-1","cwd":"%s","hook_event_name":"Stop"}' "$rho" > "$work/rho-stop.json"
+set +e
+watch_began=$(date +%s)
+out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 "$scripts/watch.sh" < "$work/rho-stop.json" 2>&1)
+status=$?
+set -e
+echo "     (the watch woke after $(( $(date +%s) - watch_began ))s, status $status)"
+check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
+[ "$status" -eq 2 ] || printf '%s\n' "$out" | tail -n 20
+for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-qf-last fin-bf-last fin-human fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
 done
