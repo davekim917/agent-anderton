@@ -404,12 +404,15 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
                     if block.get("id") not in role_sends and isinstance(args.get("message"), str) and \
                             report_kind(args["message"]) and (any_send or anderton.addressed(args.get("to"))):
                         if any_send:
-                            note_report(report, event, args["message"], kinds, held)
+                            note_send(report, event, args["message"], kinds, held, seen, anderton.addressed(args.get("to")))
                         else:
                             sends[block.get("id")] = args["message"]
             reply = entry_text(message.get("content"))
             if final_replies_report and message.get("stop_reason") == "end_turn" and report_kind(reply):
-                note_report(report, event, reply, kinds, held)
+                if any_send:
+                    note_send(report, event, reply, kinds, held, seen, False)
+                else:
+                    note_report(report, event, reply, kinds, held)
             continue
         if kind == "queue-operation" and include_anderton:
             # A direction queued for the worker's next turn is sent to it even before that turn reads it.
@@ -443,8 +446,23 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
         else:
             continue
         if found:
+            seen["asked"] = False
             held.append({"at": event.get("timestamp"), "from": found[0], "line": first_line(found[1])})
     return latest
+
+
+def note_send(report, event, text, kinds, held, seen, to_anderton):
+    """A send counted by its sending alone (any_send). While a question or block it sent is unanswered, a report to anyone
+    but its Anderton (a final reply included) answers someone else, so the worker still waits; any message to it ends the
+    wait."""
+    kind = report_kind(text)
+    if kind in kinds and not to_anderton and seen.get("asked"):
+        return
+    note_report(report, event, text, kinds, held)
+    if kind not in kinds:
+        seen["asked"] = True
+    elif to_anderton:
+        seen["asked"] = False
 
 
 def note_report(report, event, text, kinds, held):
@@ -555,6 +573,31 @@ def finished_state(worker, home):
                               final_replies_report, held, seen, role_sends(home, identity["id"]), ("RESULT", "ANSWER"),
                               True, report, True) or latest
     return {"report": report or None, "after": held, "latest": latest}
+
+def cached_finished_state(record, home, cache_in, cache_out):
+    """finished_state, reused from cache_in while the record, its transcripts and its Anderton's processes are unchanged:
+    the watch asks every minute, and a long transcript takes seconds to read."""
+    raw = record.read_bytes()
+    worker = json.loads(raw)
+    stats = []
+    for identity in worker_identities(worker, home):
+        info = Path(identity["transcript"]).stat()
+        stats.append([identity["transcript"], info.st_mtime_ns, info.st_size])
+    anderton = anderton_of(worker, home)
+    signature = hashlib.sha256(json.dumps([raw.decode("utf-8", "replace"), stats, anderton.processes],
+                                          default=str).encode()).hexdigest()
+    if cache_in:
+        try:
+            cached = json.loads(cache_in.read_text())
+            if cached.get("signature") == signature:
+                return cached["state"]
+        except (OSError, ValueError, AttributeError):
+            pass
+    state = finished_state(worker, home)
+    if cache_out:
+        cache_out.write_text(json.dumps({"signature": signature, "state": state}) + "\n")
+    return state
+
 
 TURN_END = re.compile(rb'"stop_reason"\s*:\s*"(?:end_turn|stop_sequence)"|\[Request interrupted')
 TURN_ENTRY = re.compile(rb'"type"\s*:\s*"(?:user|assistant)"')
@@ -702,6 +745,8 @@ def main():
     finished = commands.add_parser("finished-state")
     finished.add_argument("record", type=Path)
     finished.add_argument("--home", type=Path, required=True)
+    finished.add_argument("--cache-in", type=Path)
+    finished.add_argument("--cache-out", type=Path)
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
     long = commands.add_parser("long-subagents")
@@ -735,7 +780,7 @@ def main():
         print(json.dumps({"messages": held}))
         return 4 if held else 0
     if args.command == "finished-state":
-        print(json.dumps(finished_state(json.loads(args.record.read_text()), args.home)))
+        print(json.dumps(cached_finished_state(args.record, args.home, args.cache_in, args.cache_out)))
         return 0
     if args.command == "peer-received":
         worker = {"claudeSession": {"id": args.session, "transcript": str(args.transcript)}}

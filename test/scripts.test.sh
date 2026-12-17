@@ -3674,25 +3674,37 @@ jq -nc --arg at "$(iso $(($(date +%s) - 1700)))" \
   '{type: "assistant", sessionId: "ff-1", uuid: "ff-1-final", timestamp: $at,
     message: {stop_reason: "end_turn", content: [{type: "text", text: "ANSWER: the example config is in place."}]}}' \
   >> "$CLAUDE_CONFIG_DIR/projects/p/ff-1.jsonl"
-send_report() { # send_report <session id> <to> <message> <delivered: true|false|none>: a later SendMessage, its result
-  # (none: the session ended before Claude Code recorded one)
-  local t="$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl" at
-  at=$(iso $(($(date +%s) - 1600)))
-  jq -nc --arg id "$1" --arg at "$at" --arg to "$2" --arg m "$3" '{type: "assistant", sessionId: $id, uuid: "\($id)-late",
-    timestamp: $at, message: {stop_reason: "tool_use",
-    content: [{type: "tool_use", name: "SendMessage", id: "\($id)-late-tool", input: {to: $to, message: $m}}]}}' >> "$t"
+send_report() { # send_report <session id> <to> <message> <delivered: true|false|none> [<tag> [<age s>]]: a later
+  # SendMessage and its result (none: the session ended before Claude Code recorded one); each tag names one send
+  local t="$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl" at id="$1-${5:-late}"
+  at=$(iso $(($(date +%s) - ${6:-1600})))
+  jq -nc --arg sid "$1" --arg id "$id" --arg at "$at" --arg to "$2" --arg m "$3" '{type: "assistant", sessionId: $sid,
+    uuid: $id, timestamp: $at, message: {stop_reason: "tool_use",
+    content: [{type: "tool_use", name: "SendMessage", id: "\($id)-tool", input: {to: $to, message: $m}}]}}' >> "$t"
   if [ "$4" = none ]; then
     :
   elif [ "$4" = true ]; then
-    jq -nc --arg id "$1" --arg at "$at" '{type: "user", sessionId: $id, uuid: "\($id)-late-sent", timestamp: $at,
+    jq -nc --arg sid "$1" --arg id "$id" --arg at "$at" '{type: "user", sessionId: $sid, uuid: "\($id)-sent", timestamp: $at,
       toolUseResult: {success: true}, message: {role: "user",
-      content: [{type: "tool_result", tool_use_id: "\($id)-late-tool", content: "{\"success\":true}"}]}}' >> "$t"
+      content: [{type: "tool_result", tool_use_id: "\($id)-tool", content: "{\"success\":true}"}]}}' >> "$t"
   else
-    jq -nc --arg id "$1" --arg at "$at" '{type: "user", sessionId: $id, uuid: "\($id)-late-held", timestamp: $at,
-      message: {role: "user", content: [{type: "tool_result", tool_use_id: "\($id)-late-tool", is_error: true,
+    jq -nc --arg sid "$1" --arg id "$id" --arg at "$at" '{type: "user", sessionId: $sid, uuid: "\($id)-held", timestamp: $at,
+      message: {role: "user", content: [{type: "tool_result", tool_use_id: "\($id)-tool", is_error: true,
       content: "The native SendMessage was held. Your Codex Anderton will read this milestone from your transcript."}]}}' >> "$t"
   fi
 }
+finished_worker fin-asked fa-1
+send_report fa-1 rho-lead "QUESTION: which example file should it cover?" true
+finished_worker fin-blockrep fb2-1
+send_report fb2-1 rho-lead "BLOCKED: the example service is down." false
+finished_worker fin-elsewhere fe-1
+send_report fe-1 rho-lead "QUESTION: may it also cover the example edge case?" true ask 1700
+send_report fe-1 other-session "ANSWER: the example list has four entries." true answer 1600
+finished_worker fin-directed fd-1
+jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" \
+  '{type: "user", sessionId: "fd-1", uuid: "fd-1-direction", timestamp: $at, origin: {kind: "task-notification"},
+    message: {role: "user", content: "Direction d-2 from your Anderton. Also cover the example edge case."}}' \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/fd-1.jsonl"
 finished_worker fin-crashed fc-1
 spawn dead; p_fc=$pid; session "$p_fc" fc-1 "$work/wt-fin-crashed" fin-crashed "$(date +%s)000"
 registry "$p_fc" waiting "permission prompt"
@@ -3712,6 +3724,10 @@ check "a worker idle since its RESULT: with no PR is listed finished, not closed
 check "  and one whose PR is still open, labelled so" eval 'contains "- finished, not closed: fin-pr (3" && contains "m, PR open), last line: RESULT:"'
 check "  but not one its Anderton has sent a message since" eval '! contains "fin-told"'
 check "  nor one with a direction queued for its next turn" eval '! contains "fin-queued"'
+check "  nor one sent a direction since" eval '! contains "fin-directed"'
+check "  nor one that asked a QUESTION: since, delivered" eval '! contains "fin-asked"'
+check "  nor one that reported BLOCKED: since, though the send was held" eval '! contains "fin-blockrep"'
+check "  nor one whose question is unanswered, though it since answered another session" eval '! contains "fin-elsewhere"'
 check "  nor one waiting on a person since, a block, told as one" eval '! contains "finished, not closed: fin-blocked"'
 check "  and one whose last report was a final reply, as an Anderton that reads final replies hears it" \
   contains "- finished, not closed: fin-final ("
@@ -3741,6 +3757,17 @@ read -r told_at _ < "$probe_state/finished-fin-nopr"
 printf '%s %s\n' "$told_at" "$(( $(date +%s) - 3600 ))" > "$probe_state/finished-fin-nopr"
 finished_probe
 check "  and again an hour later while it stays" eval 'contains "Worker fin-nopr has been idle" && ! contains "fin-pr"'
+# A transcript is read again only once it, the record or its Anderton's processes change.
+jq -c '.state.report.line = "RESULT: as the cache has it."' "$probe_state/state-fin-nopr" > "$work/state-cache"
+mv "$work/state-cache" "$probe_state/state-fin-nopr"
+rm -f "$probe_state/finished-fin-nopr"
+finished_probe
+check "  reading a worker's transcript once, while it stays unchanged" contains "Its last line: RESULT: as the cache has it."
+jq -nc --arg at "$(iso $(($(date +%s) - 1900)))" '{type: "system", sessionId: "fn-1", uuid: "fn-1-later", timestamp: $at}' \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/fn-1.jsonl"
+rm -f "$probe_state/finished-fin-nopr"
+finished_probe
+check "  and again once it changes" eval 'contains "fin-nopr" && ! contains "as the cache has it"'
 rm -rf "$probe_state" "$probe_stage"
 # A block wakes the watch first, as it should; with none left, the finished workers do.
 registry "$p_fb" idle
@@ -3750,7 +3777,7 @@ out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 timeout 60 "$s
 status=$?
 set -e
 check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
-for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
+for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
 done

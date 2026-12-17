@@ -177,7 +177,13 @@ span() { # span <seconds>: as 25m, 3h or 2d
   else echo "$(($1 / 60))m"; fi
 }
 finished_not_closed() { # finished_not_closed <record>: prints "<report time><TAB><idle seconds><TAB><last line>", or nothing
-  "$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" 2>/dev/null |
+  local cache=()
+  # The watch's probe asks every minute: a transcript read once is reused until it changes.
+  if [ -n "$finished_probe" ]; then
+    cache=(--cache-in "$ANDERTON_PROBE_STATE/state-$(printf '%s' "$(jq -r '.name // empty' "$1")" | tr -c 'A-Za-z0-9._-' '_')"
+      --cache-out "$ANDERTON_PROBE_STAGE/state-$(printf '%s' "$(jq -r '.name // empty' "$1")" | tr -c 'A-Za-z0-9._-' '_')")
+  fi
+  "$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" "${cache[@]}" 2>/dev/null |
     jq -r --argjson after "$finished_after" 'def at: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
       select(.report != null and (.after | length) == 0 and .latest != null)
       | (now - (.latest | at) | floor) as $idle
@@ -222,6 +228,8 @@ EOF
     if [ -z "$all" ] && [ "$(jq -r '.root // empty' "$r")" != "$root" ]; then continue; fi
     [ -z "$mine" ] || worker_belongs "$r" "$root" "$mine" || continue
     provider=$(jq -r '.provider // "claude"' "$r")
+    # The probe tells only of Claude workers finished by their own report; it reads nothing else.
+    if [ -n "$finished_probe" ] && [ "$provider" != claude ]; then continue; fi
     if [ "$provider" = codex ]; then
       "$(dirname "$0")/codex-worker.py" inactive "$r" || continue
     elif [ "$provider" = agy ]; then
@@ -234,11 +242,19 @@ EOF
     elif [ -z "$claude_ready" ] || worker_busy "$r"; then
       continue
     fi
+    # The probe asks GitHub only of a worker it may tell of.
+    if [ -n "$finished_probe" ]; then
+      state=""
+      worker_waiting "$r" || state=$(finished_not_closed "$r")
+      [ -n "$state" ] || continue
+    fi
     why=$(finished "$r" || true)
     # Finished by its own last report, though nothing else says so: its watch told until it is closed, and listed here
     # unless Ready to retire already lists it. Not one waiting on a person: that is a block, told as one.
-    state=""
-    if [ "$provider" = claude ] && ! worker_waiting "$r"; then state=$(finished_not_closed "$r"); fi
+    if [ -z "$finished_probe" ]; then
+      state=""
+      if [ "$provider" = claude ] && ! worker_waiting "$r"; then state=$(finished_not_closed "$r"); fi
+    fi
     if [ -n "$state" ]; then
       IFS=$'\t' read -r at idle line <<EOF
 $state
