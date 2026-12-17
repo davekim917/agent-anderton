@@ -3700,6 +3700,41 @@ send_report fb2-1 rho-lead "BLOCKED: the example service is down." false
 finished_worker fin-elsewhere fe-1
 send_report fe-1 rho-lead "QUESTION: may it also cover the example edge case?" true ask 1700
 send_report fe-1 other-session "ANSWER: the example list has four entries." true answer 1600
+entry() { # entry <session id> <tag> <age s> <final|notification|continuation|human> [<text>]: a later transcript entry
+  local at
+  at=$(iso $(($(date +%s) - $3)))
+  case $4 in
+    final) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" --arg m "$5" '{type: "assistant", sessionId: $sid, uuid: $id,
+      timestamp: $at, message: {stop_reason: "end_turn", content: [{type: "text", text: $m}]}}' ;;
+    notification) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" '{type: "user", sessionId: $sid, uuid: $id,
+      timestamp: $at, origin: {kind: "task-notification"}, message: {role: "user", content: "Background task example-1 finished."}}' ;;
+    continuation) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" '{type: "user", sessionId: $sid, uuid: $id,
+      timestamp: $at, origin: {kind: "auto-continuation"}, message: {role: "user", content: "Continue."}}' ;;
+    human) jq -nc --arg sid "$1" --arg id "$1-$2" --arg at "$at" --arg m "$5" '{type: "user", sessionId: $sid, uuid: $id,
+      timestamp: $at, origin: {kind: "human"}, message: {role: "user", content: $m}}' ;;
+  esac >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
+}
+# The worker's last tagged line decides, whoever it went to; only a person or a direction after it says otherwise.
+finished_worker fin-q-bg fqb-1
+send_report fqb-1 rho-lead "QUESTION: which example file?" true ask 1700
+entry fqb-1 bg 1650 notification
+entry fqb-1 report 1600 final "RESULT: the example file is covered."
+finished_worker fin-qf-bg fqf-1
+entry fqf-1 ask 1700 final "QUESTION: which example file?"
+entry fqf-1 bg 1650 notification
+entry fqf-1 report 1600 final "RESULT: the example file is covered."
+finished_worker fin-bf-auto fbf-1
+entry fbf-1 ask 1700 final "BLOCKED: the example service is down."
+entry fbf-1 go 1650 continuation
+entry fbf-1 report 1600 final "RESULT: the example service is back and the change is done."
+finished_worker fin-q-repl fqr-1
+send_report fqr-1 rho-lead "QUESTION: which example file?" true ask 1700
+send_report fqr-1 rho-next "RESULT: the example file is covered." true report 1600
+finished_worker fin-q-same fqs-1
+send_report fqs-1 rho-lead "QUESTION: should it also cover the example edge case?" true ask 1600
+entry fqs-1 report 1600 final "RESULT: the example file is covered; the edge case is left for you."
+finished_worker fin-human fh2-1
+entry fh2-1 ask 1500 human "Please also check the example config."
 finished_worker fin-directed fd-1
 jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" \
   '{type: "user", sessionId: "fd-1", uuid: "fd-1-direction", timestamp: $at, origin: {kind: "task-notification"},
@@ -3727,7 +3762,17 @@ check "  nor one with a direction queued for its next turn" eval '! contains "fi
 check "  nor one sent a direction since" eval '! contains "fin-directed"'
 check "  nor one that asked a QUESTION: since, delivered" eval '! contains "fin-asked"'
 check "  nor one that reported BLOCKED: since, though the send was held" eval '! contains "fin-blockrep"'
-check "  nor one whose question is unanswered, though it since answered another session" eval '! contains "fin-elsewhere"'
+check "  nor one a person wrote to since" eval '! contains "fin-human"'
+check "  but one whose last tagged line answered another session, though its question to its Anderton came first" \
+  contains "- finished, not closed: fin-elsewhere ("
+check "  and one whose RESULT: final reply follows its question and a background task's notice" \
+  contains "- finished, not closed: fin-q-bg ("
+check "  and one whose question was itself a final reply" contains "- finished, not closed: fin-qf-bg ("
+check "  and one whose BLOCKED: final reply, then an automatic continuation, came before its RESULT:" \
+  contains "- finished, not closed: fin-bf-auto ("
+check "  and one that asked its Anderton, then reported to the Anderton that took it over" \
+  contains "- finished, not closed: fin-q-repl ("
+check "  and one that asked and reported in the same turn" contains "- finished, not closed: fin-q-same ("
 check "  nor one waiting on a person since, a block, told as one" eval '! contains "finished, not closed: fin-blocked"'
 check "  and one whose last report was a final reply, as an Anderton that reads final replies hears it" \
   contains "- finished, not closed: fin-final ("
@@ -3777,7 +3822,7 @@ out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 timeout 60 "$s
 status=$?
 set -e
 check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
-for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
+for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-human fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
 done

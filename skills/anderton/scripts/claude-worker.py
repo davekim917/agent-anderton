@@ -382,8 +382,8 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
     send report-gate.sh recorded in role_sends, made while the session held an Anderton role: that is one Anderton's
     message to another. When report is a dict, the last report is kept in it: its time, kind and first line.
     An entry, or a tool call, Claude Code appends again (a resumed or forked session) counts once, where it first
-    appeared. With any_send, a report counts by its sending alone, to whoever holds the role now and whether or not it
-    arrived (report-gate.sh holds one for an Anderton that reads transcripts): the worker is done either way."""
+    appeared. With any_send, the worker's last tagged line decides by its sending alone, whoever it went to and whether
+    or not it arrived (report-gate.sh holds one for an Anderton that reads transcripts)."""
     sends = {}
     latest = None
     for event in events:
@@ -404,15 +404,12 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
                     if block.get("id") not in role_sends and isinstance(args.get("message"), str) and \
                             report_kind(args["message"]) and (any_send or anderton.addressed(args.get("to"))):
                         if any_send:
-                            note_send(report, event, args["message"], kinds, held, seen, anderton.addressed(args.get("to")))
+                            note_report(report, event, args["message"], kinds, held)
                         else:
                             sends[block.get("id")] = args["message"]
             reply = entry_text(message.get("content"))
             if final_replies_report and message.get("stop_reason") == "end_turn" and report_kind(reply):
-                if any_send:
-                    note_send(report, event, reply, kinds, held, seen, False)
-                else:
-                    note_report(report, event, reply, kinds, held)
+                note_report(report, event, reply, kinds, held)
             continue
         if kind == "queue-operation" and include_anderton:
             # A direction queued for the worker's next turn is sent to it even before that turn reads it.
@@ -446,23 +443,8 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
         else:
             continue
         if found:
-            seen["asked"] = False
             held.append({"at": event.get("timestamp"), "from": found[0], "line": first_line(found[1])})
     return latest
-
-
-def note_send(report, event, text, kinds, held, seen, to_anderton):
-    """A send counted by its sending alone (any_send). While a question or block it sent is unanswered, a report to anyone
-    but its Anderton (a final reply included) answers someone else, so the worker still waits; any message to it ends the
-    wait."""
-    kind = report_kind(text)
-    if kind in kinds and not to_anderton and seen.get("asked"):
-        return
-    note_report(report, event, text, kinds, held)
-    if kind not in kinds:
-        seen["asked"] = True
-    elif to_anderton:
-        seen["asked"] = False
 
 
 def note_report(report, event, text, kinds, held):
@@ -589,7 +571,7 @@ def cached_finished_state(record, home, cache_in, cache_out):
     if cache_in:
         try:
             cached = json.loads(cache_in.read_text())
-            if cached.get("signature") == signature:
+            if cached.get("signature") == signature and "state" in cached:
                 return cached["state"]
         except (OSError, ValueError, AttributeError):
             pass
