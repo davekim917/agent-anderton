@@ -3733,6 +3733,10 @@ send_report fqr-1 rho-next "RESULT: the example file is covered." true report 16
 finished_worker fin-q-same fqs-1
 send_report fqs-1 rho-lead "QUESTION: should it also cover the example edge case?" true ask 1600
 entry fqs-1 report 1600 final "RESULT: the example file is covered; the edge case is left for you."
+finished_worker fin-qf-last fql-1
+entry fql-1 ask 1600 final "QUESTION: should it also cover the example edge case?"
+finished_worker fin-bf-last fbl-1
+entry fbl-1 stuck 1600 final "BLOCKED: the example service is down."
 finished_worker fin-human fh2-1
 entry fh2-1 ask 1500 human "Please also check the example config."
 finished_worker fin-directed fd-1
@@ -3763,6 +3767,8 @@ check "  nor one sent a direction since" eval '! contains "fin-directed"'
 check "  nor one that asked a QUESTION: since, delivered" eval '! contains "fin-asked"'
 check "  nor one that reported BLOCKED: since, though the send was held" eval '! contains "fin-blockrep"'
 check "  nor one a person wrote to since" eval '! contains "fin-human"'
+check "  nor one whose last tagged line, after its RESULT:, is a QUESTION: final reply" eval '! contains "fin-qf-last"'
+check "  nor one whose last tagged line, after its RESULT:, is a BLOCKED: final reply" eval '! contains "fin-bf-last"'
 check "  but one whose last tagged line answered another session, though its question to its Anderton came first" \
   contains "- finished, not closed: fin-elsewhere ("
 check "  and one whose RESULT: final reply follows its question and a background task's notice" \
@@ -3822,7 +3828,7 @@ out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 timeout 60 "$s
 status=$?
 set -e
 check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
-for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-human fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
+for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-qf-last fin-bf-last fin-human fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
 done
