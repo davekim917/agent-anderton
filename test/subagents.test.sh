@@ -189,7 +189,7 @@ for _ in $(seq 1 700); do cat "$work/line"; done >> "$subagents/agent-abig.jsonl
 
 probe_dir="$CLAUDE_CONFIG_DIR/anderton/$(printf '%s' "$repo" | git hash-object --stdin).subagent-probe"
 watch_once() { # watch_once [env...]: the holder's Stop hook, with the check due, for at most 10 seconds; sets $out and $status
-  local w log gone i rc
+  local w log gone i
   rm -f "$probe_dir/last"
   log=$(mktemp "$work/watch.out.XXXXXX")
   # Its own process group, and SIGPIPE at its default as Claude Code starts a hook (GitHub's runner ignores it): a watch
@@ -212,15 +212,15 @@ os.execvp(sys.argv[1], sys.argv[1:])' "$scripts/watch.sh" > "$log" 2>&1 &
   else
     set +e; wait "$w"; status=$?; set -e
   fi
+  # The watch's group, then the supervisor of any probe it started, which ends its probe's group before it ends: none may
+  # write after this, into its output or the probe's files.
   gone=""
   for i in $(seq 1 50); do
-    set +e; pgrep -g "$w" >/dev/null 2>&1; rc=$?; set -e
-    if [ "$rc" -eq 1 ]; then gone=1; break; fi
-    if [ "$rc" -ne 0 ]; then echo "watch_once: pgrep -g failed with status $rc" >&2; exit 1; fi
+    if ! kill -0 -- "-$w" 2>/dev/null && ! pgrep -f "WEXITSTATUS\\(status\\)\\)[[:space:]]+$w " >/dev/null 2>&1; then gone=1; break; fi
     if [ "$i" -eq 30 ]; then kill -KILL -- "-$w" 2>/dev/null || true; fi
     sleep 0.1
   done
-  if [ -z "$gone" ]; then echo "watch_once: watch $w left processes running in its group" >&2; exit 1; fi
+  if [ -z "$gone" ]; then echo "watch_once: watch $w or its probe is still running" >&2; exit 1; fi
   out=$(cat "$log")
 }
 mkdir -p "$work/limit"
