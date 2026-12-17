@@ -32,6 +32,7 @@ class FakeCodex:
         self.listed = []
         self.others = {}
         self.loaded = []
+        self.archived = []
 
     def __enter__(self):
         return self
@@ -66,6 +67,8 @@ class FakeCodex:
         if method == "thread/resume":
             self.info["status"] = {"type": "idle"}
             return {"thread": self.info}
+        if method == "thread/list" and params.get("archived"):
+            return {"data": [{"id": thread} for thread in params["includedThreadIds"] if thread in self.archived]}
         assert method == "thread/read"
         if params["threadId"] in self.others:
             return {"thread": self.others[params["threadId"]]}
@@ -120,6 +123,19 @@ class WorkerTest(unittest.TestCase):
 
     def scan(self):
         return worker_api.sweep_worker(self.worker, self.state, self.stage)
+
+    def test_claim_state_tells_an_unloaded_thread_from_a_live_or_archived_one(self):
+        claim = self.record.with_name("claim.json")
+        claim.write_text(json.dumps({"provider": "codex", "sessionId": self.worker["id"], "dir": self.worker["dir"],
+                                     "name": "fixture-anderton", "codexHome": self.worker["codexHome"]}))
+        for status, archived, expected in (("idle", False, "live"), ("notLoaded", False, "unloaded"), ("notLoaded", True, "gone")):
+            with self.subTest(status=status, archived=archived):
+                self.client.info["status"] = {"type": status}
+                self.client.archived = [self.worker["id"]] if archived else []
+                out = io.StringIO()
+                with patch.object(worker_api.sys, "argv", ["codex-worker.py", "claim-state", str(claim)]), contextlib.redirect_stdout(out):
+                    self.assertEqual(0, worker_api.main() or 0)
+                self.assertEqual(expected, out.getvalue().strip())
 
     def delivered(self):
         for path in self.stage.iterdir():

@@ -716,6 +716,72 @@ codex_role "$script/retire.sh" existing
 [ ! -f "$claims/workers/existing.json" ]
 rm -f "$claims/"*.json
 codex_role "$script/claim.sh"
+# A thread no daemon has loaded holds its role while a watch serves it (a closed window, a daemon restart), or while it
+# last ran on another account's home, and leaves it vacant with neither, so release.sh can retire it.
+# shellcheck source=/dev/null
+liveness() { (. "$script/session-lib.sh" && role_liveness "$root_claim"); }
+bash -c 'sleep 60; :' "$script/watch.sh" --codex "$root_claim" &
+loose_pid=$!
+# shellcheck source=/dev/null
+loose_start=$(. "$script/session-lib.sh" && proc_start "$loose_pid")
+printf '%s %s 0 %s\n' "$loose_pid" "$FIXTURE_THREAD" "$loose_start" > "${root_claim%.json}.watch"
+[ "$(CLAIM_STATE=unloaded liveness)" = live ]
+printf '%s %s 0\n' "$loose_pid" "$FIXTURE_THREAD" > "${root_claim%.json}.watch"
+[ "$(CLAIM_STATE=unloaded liveness)" = live ]
+rm -f "${root_claim%.json}.watch"
+[ "$(CLAIM_STATE=unloaded liveness)" = live ]
+kill "$loose_pid"
+wait "$loose_pid" 2>/dev/null || true
+loose_pid=""
+printf '%s %s 0 %s\n' 999999 "$FIXTURE_THREAD" 1 > "${root_claim%.json}.watch"
+[ "$(CLAIM_STATE=unloaded liveness)" = vacant ]
+# A codex process resuming the thread, on whatever account's home, holds it too, as a wrapper script runs it.
+mkdir -p "$tmp/fake-codex"
+printf '#!/usr/bin/env bash\nsleep 60\n' > "$tmp/fake-codex/codex"
+chmod +x "$tmp/fake-codex/codex"
+"$tmp/fake-codex/codex" resume "$FIXTURE_THREAD" --remote unix:///example.sock &
+loose_pid=$!
+[ "$(CLAIM_STATE=unloaded liveness)" = live ]
+kill "$loose_pid"
+wait "$loose_pid" 2>/dev/null || true
+loose_pid=""
+# But not a process that only names the id: a long-lived one with it in a path, nor the caller asking.
+bash -c 'sleep 60; :' "/example/shell_snapshots/$FIXTURE_THREAD.sh" &
+loose_pid=$!
+[ "$(CLAIM_STATE=unloaded liveness)" = vacant ]
+kill "$loose_pid"
+wait "$loose_pid" 2>/dev/null || true
+loose_pid=""
+# The caller itself, here shaped exactly like a codex process resuming the thread, is not one.
+mkdir -p "$tmp/caller-codex"
+# shellcheck disable=SC2016 # expanded by the script it writes
+printf '#!/usr/bin/env bash\n. "$LIB" && role_liveness "$CLAIM"\n' > "$tmp/caller-codex/codex"
+chmod +x "$tmp/caller-codex/codex"
+[ "$(CLAIM_STATE=unloaded LIB="$script/session-lib.sh" CLAIM="$root_claim" "$tmp/caller-codex/codex" resume "$FIXTURE_THREAD")" = vacant ]
+# A claim whose path a pattern would misread (a + in its directory) is still found by its watch's command line.
+mkdir -p "$tmp/config+work"
+cp "$root_claim" "$tmp/config+work/role.json"
+bash -c 'sleep 60; :' "$script/watch.sh" --codex "$tmp/config+work/role.json" &
+loose_pid=$!
+# shellcheck source=/dev/null
+[ "$(CLAIM_STATE=unloaded; export CLAIM_STATE; . "$script/session-lib.sh" && claim_state "$tmp/config+work/role.json")" = live ]
+kill "$loose_pid"
+wait "$loose_pid" 2>/dev/null || true
+loose_pid=""
+# shellcheck source=/dev/null
+[ "$(CLAIM_STATE=unloaded; export CLAIM_STATE; . "$script/session-lib.sh" && claim_state "$tmp/config+work/role.json")" = gone ]
+[ "$(CLAIM_STATE=live liveness)" = live ]
+# shellcheck disable=SC2016 # the helper's own $1
+printf '#!/bin/sh\n[ "$1" = --locate-thread ] && echo %s\n' "$tmp/other-codex-home" > "$tmp/accounts-moved"
+chmod +x "$tmp/accounts-moved"
+mkdir -p "$tmp/other-codex-home"
+case $(CLAIM_STATE=unloaded ANDERTON_CODEX_ACCOUNTS="$tmp/accounts-moved" liveness) in unknown:*) ;; *) exit 1 ;; esac
+cp "$root_claim" "$tmp/unloaded-claim.json"
+CLAIM_STATE=unloaded "$script/release.sh" --repository 'Example: its thread was closed and its watch is gone.' > "$tmp/released" 2>&1
+grep -q "Released" "$tmp/released"
+[ ! -f "$root_claim" ]
+cp "$tmp/unloaded-claim.json" "$root_claim"
+rm -f "${root_claim%.json}.watch"
 CLAIM_STATE=gone claude_role "$script/claim.sh"
 jq -e '.provider == "claude"' "$root_claim" >/dev/null
 
