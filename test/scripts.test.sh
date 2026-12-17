@@ -2786,6 +2786,21 @@ kill "$watcher_pid" 2>/dev/null || true
 wait "$watcher_pid" 2>/dev/null || true
 sleep 0.5
 check "a watch that is stopped stops its probe too" eval '[ -s "$work/probe.child" ] && ! kill -0 "$(cat "$work/probe.child")" 2>/dev/null'
+# A run its watch left behind names its probe's group, now with that group's start. A group by that number that it
+# cannot confirm, here named the way an earlier version wrote it, with no start, is someone else's: the next run's
+# cleanup leaves it alone.
+(exit 0) & gone_watch=$!
+wait "$gone_watch"
+python3 -c 'import subprocess, sys; print(subprocess.Popen(["sleep", "60"], start_new_session=True).pid)' > "$work/other-group.pid"
+other_group=$(cat "$work/other-group.pid")
+sleepers="$sleepers $other_group"
+mkdir -p "$probe_dir/run.$gone_watch"
+echo "$other_group" > "$probe_dir/run.$gone_watch/group"
+echo quiet > "$work/probe.mode"
+probe_run
+check "a run left behind never ends a process group its probe no longer leads" eval 'kill -0 "$other_group" 2>/dev/null && [ ! -d "$probe_dir/run.$gone_watch" ]'
+kill "$other_group" 2>/dev/null || true
+echo hang > "$work/probe.mode"
 
 # A watch from another install of the plugin, left running by an update and a reload, holds the role's lock like any
 # watch of this version: a new Stop's watch never signals it. It keeps the job until it ends; an earlier version's,
