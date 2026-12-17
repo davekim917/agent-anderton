@@ -23,6 +23,7 @@ all=""
 blocked=""
 worker_list=""
 handoff=""
+finished_probe=""
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
@@ -32,7 +33,8 @@ for arg in "$@"; do
     --agy-workers) worker_list=agy ;;
     --workers) worker_list=all ;;
     --handoff) handoff=1 ;;
-    *) echo "usage: waiting.sh [--all] [--blocked | --workers | --codex-workers | --handoff]" >&2; exit 2 ;;
+    --finished-probe) finished_probe=1 ;;
+    *) echo "usage: waiting.sh [--all] [--blocked | --workers | --codex-workers | --handoff | --finished-probe]" >&2; exit 2 ;;
   esac
 done
 
@@ -50,7 +52,7 @@ mine=$(caller_claim "$root")
 # its claim's, as one an earlier version started cannot, would otherwise read as a caller holding no role and be told
 # about every session in the repository. One unchanging line says so instead, which the watch tells once.
 if [ -n "$bound" ] && { [ -z "$mine" ] || ! [ "$mine" -ef "$bound" ]; }; then
-  [ -z "$handoff$worker_list" ] || exit 0
+  [ -z "$handoff$worker_list$finished_probe" ] || exit 0
   scope=$(jq -r '.scope // empty' "$bound" 2>/dev/null || true)
   printf -v reclaim '%q%s' "$anderton_scripts/claim.sh" "${scope:+ --project $(printf '%q' "$scope")}"
   if [ -n "$bound_agy" ] && [ -z "$bound_holder" ]; then
@@ -59,6 +61,246 @@ if [ -n "$bound" ] && { [ -z "$mine" ] || ! [ "$mine" -ef "$bound" ]; }; then
     why="cannot confirm it still serves this role, so it reports no session until it can; if this lasts, run $reclaim again, which restarts it"
   fi
   printf '=== Anderton %s (its watch %s)\n' "$(claim_name "$bound" 2>/dev/null || true)" "$why"
+  exit 0
+fi
+# The workers the caller answers for whose work is finished, so none outlives its PR: its worktree is gone, its HEAD
+# has landed on origin's default branch (as the cached remote ref has it: no fetch here), or a PR for its branch is
+# merged or closed (gh, read-only, when it is installed). A busy worker is never listed; one with work retire.sh
+# would keep is listed with that work named. Adopted sessions have no worktree of their own and are left out.
+ago() { # ago <epoch seconds>
+  local d=$(( $(date +%s) - $1 ))
+  if [ "$d" -ge 86400 ]; then echo "$((d / 86400))d ago"
+  elif [ "$d" -ge 3600 ]; then echo "$((d / 3600))h ago"
+  elif [ "$d" -ge 60 ]; then echo "$((d / 60))m ago"
+  else echo "just now"; fi
+}
+worker_busy() { # worker_busy <record>: true when a live session that is that worker is mid-turn, matched by its recorded
+  # name or id, or by working inside its worktree, since a renamed worker is still the process retire.sh stops
+  local name id dir
+  name=$(jq -r '.name // empty' "$1")
+  id=$(jq -r '.id // empty' "$1")
+  dir=$(jq -r '.dir // empty' "$1")
+  local bn bc
+  while IFS=$'\x1f' read -r bn bc; do
+    if [ -n "$bn$bc" ] && { [ "$bn" = "$name" ] || [ "$bc" = "$dir" ] || case $bc in "$dir"/*) true ;; *) false ;; esac; }; then return 0; fi
+  done <<EOF
+$busy_sessions
+EOF
+  printf '%s' "$agents_json" | jq -e --arg n "$name" --arg id "$id" --arg d "$dir" 'any(.[]?; .state == "working"
+    and (.name == $n or ($id != "" and .id == $id) or ((.cwd // "") as $c | $c == $d or ($c | startswith($d + "/")))))' >/dev/null 2>&1
+}
+worker_waiting() { # worker_waiting <record>: true when a live session that is that worker waits on a person (a prompt)
+  local name dir id wn wc
+  name=$(jq -r '.name // empty' "$1")
+  id=$(jq -r '.id // empty' "$1")
+  dir=$(jq -r '.dir // empty' "$1")
+  while IFS=$'\x1f' read -r wn wc; do
+    if [ -n "$wn$wc" ] && { [ "$wn" = "$name" ] || [ "$wc" = "$dir" ] || case $wc in "$dir"/*) true ;; *) false ;; esac; }; then return 0; fi
+  done <<EOF
+$waiting_sessions
+EOF
+  printf '%s' "$agents_json" | jq -e --arg n "$name" --arg id "$id" --arg d "$dir" 'any(.[]?; .state == "blocked"
+    and (.name == $n or ($id != "" and .id == $id) or ((.cwd // "") as $c | $c == $d or ($c | startswith($d + "/")))))' >/dev/null 2>&1
+}
+finished() { # finished <record>: prints why the worker's work is finished, "open" when a PR for it is open, or nothing
+  local dir base head ref land at branch prs
+  dir=$(jq -r '.dir // empty' "$1")
+  [ -n "$dir" ] || return 0
+  if [ ! -d "$dir" ]; then
+    echo "worktree gone"
+    return
+  fi
+  base=$(jq -r '.base // empty' "$1")
+  head=$(git -C "$dir" rev-parse -q --verify HEAD 2>/dev/null) || return 0
+  for ref in "$(git -C "$dir" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)" origin/main origin/master; do
+    if [ -n "$ref" ] && git -C "$dir" rev-parse -q --verify "$ref^{commit}" >/dev/null 2>&1; then break; fi
+    ref=""
+  done
+  branch=$(git -C "$dir" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  # Any open PR for its branch, whatever it targets, means the work is not finished; only a PR whose head is the
+  # worktree's HEAD settles it otherwise, since a branch reused after its PR merged holds newer work.
+  prs=""
+  if [ -n "$branch" ] && command -v gh >/dev/null 2>&1; then
+    prs=$(cd "$dir" && gh pr list --head "$branch" --state all --limit 20 --json number,state,mergedAt,closedAt,headRefOid 2>/dev/null) || prs=""
+    if printf '%s' "$prs" | jq -e 'any(.[]?; .state == "OPEN")' >/dev/null 2>&1; then
+      echo open
+      return 0
+    fi
+  fi
+  # A worker still at the commit it started from has landed nothing.
+  if [ -n "$ref" ] && [ "$head" != "$base" ] && git -C "$dir" merge-base --is-ancestor "$head" "$ref" 2>/dev/null; then
+    # It landed in the oldest commit on the branch's first-parent line that contains it: a merge commit, or itself
+    # when it was fast-forwarded or rebased in, and then the commit after it has it as first parent.
+    land=$(git -C "$dir" rev-list --first-parent --ancestry-path "$head..$ref" 2>/dev/null | tail -n 1)
+    if [ -z "$land" ] || [ "$(git -C "$dir" rev-parse -q --verify "$land^1" 2>/dev/null)" = "$head" ]; then land=$head; fi
+    at=$(git -C "$dir" log -1 --format=%ct "$land" 2>/dev/null || true)
+    echo "branch merged into $ref${at:+ $(ago "$at")}"
+    return
+  fi
+  [ -n "$prs" ] || return 0
+  printf '%s' "$prs" | jq -r --arg head "$head" 'map(select(.headRefOid == $head))
+    | if length == 0 then empty
+    else (map(select(.state == "MERGED")) + map(select(.state != "MERGED")))[0]
+      | "PR #\(.number) \(.state | ascii_downcase)\t\((if .state == "MERGED" then .mergedAt else .closedAt end) // "" | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601? // "")" end' 2>/dev/null |
+    while IFS=$'\t' read -r what at; do echo "$what${at:+ $(ago "$at")}"; done
+}
+last_activity() { # last_activity <record>: epoch seconds of the newest transcript entry of any session that may be
+  # that worker (by name, id, or a cwd inside its worktree), else of its start; nothing when neither is known
+  local name id dir sids sid t at start best=""
+  name=$(jq -r '.name // empty' "$1")
+  id=$(jq -r '.id // empty' "$1")
+  dir=$(jq -r '.dir // empty' "$1")
+  sids=$( { printf '%s\n' "$registry_entries"; printf '%s' "$agents_json" | jq -c '.[]?' 2>/dev/null || true; } |
+    jq -rR --arg n "$name" --arg id "$id" --arg d "$dir" 'fromjson? | objects
+      | select(.name == $n or ($id != "" and .id == $id) or ((.cwd // "") as $c | $c == $d or ($c | startswith($d + "/"))))
+      | .sessionId // empty' 2>/dev/null | sort -u || true)
+  for sid in $sids; do
+    for t in "$home"/projects/*/"$sid".jsonl; do
+      [ -e "$t" ] || continue
+      at=$(tail -n 200 "$t" | jq -rR 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | sort | tail -n 1 |
+        jq -rR 'sub("[.][0-9]+Z$"; "Z") | fromdateiso8601? // empty' 2>/dev/null || true)
+      if [ -n "$at" ] && { [ -z "$best" ] || [ "$at" -gt "$best" ]; }; then best=$at; fi
+    done
+  done
+  # A session left by an earlier worker of the same name predates this one, so activity counts from its start at most.
+  start=$(jq -r '.startedAt // empty | strings | fromdateiso8601? // empty' "$1" 2>/dev/null || true)
+  if [ -n "$start" ] && { [ -z "$best" ] || [ "$start" -gt "$best" ]; }; then best=$start; fi
+  if [ -n "$best" ]; then echo "$best"; fi
+}
+# A Claude worker idle since its last RESULT: or ANSWER: to its Anderton, for ANDERTON_FINISHED_AFTER seconds (20
+# minutes) with nothing sent to it since, its Anderton included, is finished but not closed: nothing else makes its
+# Anderton retire it or give it more work. A transcript that cannot be read says nothing either way, so it is left out.
+finished_after=${ANDERTON_FINISHED_AFTER:-1200}
+span() { # span <seconds>: as 25m, 3h or 2d
+  if [ "$1" -ge 86400 ]; then echo "$(($1 / 86400))d"
+  elif [ "$1" -ge 3600 ]; then echo "$(($1 / 3600))h"
+  else echo "$(($1 / 60))m"; fi
+}
+finished_not_closed() { # finished_not_closed <record>: prints "<report time><TAB><idle seconds><TAB><last line>", or nothing
+  "$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" 2>/dev/null |
+    jq -r --argjson after "$finished_after" 'def at: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
+      select(.report != null and (.after | length) == 0 and .latest != null)
+      | (now - (.latest | at) | floor) as $idle
+      | select($idle >= $after)
+      | [.report.at, ($idle | tostring), .report.line] | join("\t")' 2>/dev/null || true
+}
+ready_to_retire() {
+  local r f name dir why at pid start pstart bname bcwd provider lines="" claude_ready=1 state idle line pr told key notice
+  local finished_lines="" notices=""
+  # Without the list of background sessions, which have no registry entry, a busy one would read as idle.
+  if ! agents_json=$(claude agents --json 2>/dev/null) || ! printf '%s' "$agents_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    claude_ready=""
+    echo "waiting.sh: claude agents failed, so no Claude worker is judged ready to retire" >&2
+  fi
+  # Every registry entry on one line each, for last_activity: Claude Code writes each file as one line.
+  registry_entries=$(for f in "$sessions"/*.json; do if [ -e "$f" ]; then cat "$f"; echo; fi; done)
+  # Only the few registry files that say busy, or waiting on a person, are read in full.
+  waiting_sessions=$({ grep -lE '"status"[[:space:]]*:[[:space:]]*"waiting"' "$sessions"/*.json 2>/dev/null || true; } | while IFS= read -r f; do
+    IFS=$'\x1f' read -r pid start pstart bname bcwd <<EOF2
+$(jq -r '[(.pid // "" | tostring), (.startedAt // "" | if type == "number" then floor | tostring else . end), .procStart // "", .name // "", .cwd // ""] | join("\u001f")' "$f" 2>/dev/null || true)
+EOF2
+    # Only a live session: an entry a crashed one left says nothing about the worker now.
+    if [ -n "$pid" ] && registered_alive "$pid" "$start" "$pstart"; then printf '%s\037%s\n' "$bname" "$bcwd"; fi
+  done || true)
+  busy_sessions=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    IFS=$'\x1f' read -r pid start pstart bname bcwd <<EOF
+$(jq -r '[(.pid // "" | tostring), (.startedAt // "" | if type == "number" then floor | tostring else . end), .procStart // "", .name // "", .cwd // ""] | join("\u001f")' "$f" 2>/dev/null || true)
+EOF
+    if [ -n "$pid" ] && registered_alive "$pid" "$start" "$pstart"; then busy_sessions="$busy_sessions$bname$(printf '\037')$bcwd
+"; fi
+  done <<EOF
+$(grep -lE '"status"[[:space:]]*:[[:space:]]*"busy"' "$sessions"/*.json 2>/dev/null || true)
+EOF
+  for r in "$holders"/workers/*.json; do
+    [ -f "$r" ] || continue
+    [ "$(jq -r '.worktree == true and (.adopted // false) == false' "$r" 2>/dev/null)" = true ] || continue
+    name=$(jq -r '.name // empty' "$r")
+    dir=$(jq -r '.dir // empty' "$r")
+    if [ -z "$name" ] || [ -z "$dir" ]; then continue; fi
+    if [ -z "$all" ] && [ "$(jq -r '.root // empty' "$r")" != "$root" ]; then continue; fi
+    [ -z "$mine" ] || worker_belongs "$r" "$root" "$mine" || continue
+    provider=$(jq -r '.provider // "claude"' "$r")
+    if [ "$provider" = codex ]; then
+      "$(dirname "$0")/codex-worker.py" inactive "$r" || continue
+    elif [ "$provider" = agy ]; then
+      # Listed only when its pane is gone, or herdr shows it idle: a read that fails must not look like readiness.
+      agy_check "$r"
+      case $agy_state:$agy_status in
+        gone:* | running:idle | running:done) ;;
+        *) continue ;;
+      esac
+    elif [ -z "$claude_ready" ] || worker_busy "$r"; then
+      continue
+    fi
+    why=$(finished "$r" || true)
+    # Finished by its own last report, though nothing else says so: its watch told until it is closed, and listed here
+    # unless Ready to retire already lists it. Not one waiting on a person: that is a block, told as one.
+    state=""
+    if [ "$provider" = claude ] && ! worker_waiting "$r"; then state=$(finished_not_closed "$r"); fi
+    if [ -n "$state" ]; then
+      IFS=$'\t' read -r at idle line <<EOF
+$state
+EOF
+      pr=""
+      if [ "$why" = open ]; then pr=", PR open"; fi
+      if [ -z "$why" ] || [ "$why" = open ]; then
+        finished_lines="$finished_lines- finished, not closed: $name ($(span "$idle")$pr), last line: $line
+"
+      fi
+      # Told once when it enters this state, and again each hour it stays.
+      if [ -n "$finished_probe" ]; then
+        key=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
+        f="" told=""
+        { read -r f told < "$ANDERTON_PROBE_STATE/finished-$key"; } 2>/dev/null || true
+        case $told in '' | *[!0-9]*) told=0 ;; esac
+        notice="Worker $name has been idle $(span "$idle") since its last report and is not closed$pr. Its last line: $line Retire it (retire.sh $name) once its work is done, or send it its next task."
+        # Only what fits the watch's wake is told, and bookmarked; the rest is told on a later run.
+        if { [ "$f" != "$at" ] || [ $(( $(date +%s) - told )) -ge 3600 ]; } &&
+          [ "$(printf '%s%s\n' "$notices" "$notice" | wc -c)" -le 5000 ]; then
+          notices="$notices$notice
+"
+          printf '%s %s\n' "$at" "$(date +%s)" > "$ANDERTON_PROBE_STAGE/finished-$key"
+        fi
+      fi
+      if [ -z "$why" ] || [ "$why" = open ]; then continue; fi
+    fi
+    # A PR still open is work in flight, however long it waits on review.
+    if [ "$why" = open ]; then continue; fi
+    # Work done in some other worktree leaves this one at its base, so a worker idle a day is listed too.
+    if [ -z "$why" ] && [ "$provider" = claude ]; then
+      at=$(last_activity "$r" || true)
+      if [ -n "$at" ] && [ $(( $(date +%s) - at )) -ge 86400 ]; then
+        why="idle $(( ($(date +%s) - at) / 86400 ))d, no finished work found — check its PR"
+      fi
+    fi
+    [ -n "$why" ] || continue
+    if [ -f "${r%.json}.held" ]; then why="$why, but retire.sh held it for messages since its last report (listed above)"; fi
+    if [ -d "$dir" ]; then
+      case $(worktree_work "$dir" "$(jq -r '.base // empty' "$r")") in
+        uncommitted) why="$why, but has uncommitted work" ;;
+        unpushed) why="$why, but has commits no remote branch has" ;;
+        flagged) why="$why, but git marks files in it assume-unchanged or skip-worktree, so retire.sh will keep it" ;;
+        unreadable) why="$why, but git could not read its worktree, so retire.sh will keep it" ;;
+      esac
+    fi
+    lines="$lines- $name: $why
+"
+  done
+  if [ -n "$finished_probe" ]; then
+    printf '%s' "$notices"
+    return
+  fi
+  if [ -n "$lines" ]; then printf '=== Ready to retire (run retire.sh <name>)\n%s' "$lines"; fi
+  if [ -n "$finished_lines" ]; then
+    printf '=== Finished, not closed (retire.sh <name> once its work is done, or send it its next task)\n%s' "$finished_lines"
+  fi
+}
+# For watch.sh's probe: the caller's finished workers to tell now, each bookmarked in ANDERTON_PROBE_STATE.
+if [ -n "$finished_probe" ]; then
+  [ -n "$mine" ] && [ -n "${ANDERTON_PROBE_STATE:-}" ] && [ -n "${ANDERTON_PROBE_STAGE:-}" ] || exit 0
+  ready_to_retire
   exit 0
 fi
 answering_role() {
@@ -343,164 +585,6 @@ if [ -n "$mine" ]; then
   done
 fi
 
-# The workers the caller answers for whose work is finished, so none outlives its PR: its worktree is gone, its HEAD
-# has landed on origin's default branch (as the cached remote ref has it: no fetch here), or a PR for its branch is
-# merged or closed (gh, read-only, when it is installed). A busy worker is never listed; one with work retire.sh
-# would keep is listed with that work named. Adopted sessions have no worktree of their own and are left out.
-ago() { # ago <epoch seconds>
-  local d=$(( $(date +%s) - $1 ))
-  if [ "$d" -ge 86400 ]; then echo "$((d / 86400))d ago"
-  elif [ "$d" -ge 3600 ]; then echo "$((d / 3600))h ago"
-  elif [ "$d" -ge 60 ]; then echo "$((d / 60))m ago"
-  else echo "just now"; fi
-}
-worker_busy() { # worker_busy <record>: true when a live session that is that worker is mid-turn, matched by its recorded
-  # name or id, or by working inside its worktree, since a renamed worker is still the process retire.sh stops
-  local name id dir
-  name=$(jq -r '.name // empty' "$1")
-  id=$(jq -r '.id // empty' "$1")
-  dir=$(jq -r '.dir // empty' "$1")
-  local bn bc
-  while IFS=$'\x1f' read -r bn bc; do
-    if [ -n "$bn$bc" ] && { [ "$bn" = "$name" ] || [ "$bc" = "$dir" ] || case $bc in "$dir"/*) true ;; *) false ;; esac; }; then return 0; fi
-  done <<EOF
-$busy_sessions
-EOF
-  printf '%s' "$agents_json" | jq -e --arg n "$name" --arg id "$id" --arg d "$dir" 'any(.[]?; .state == "working"
-    and (.name == $n or ($id != "" and .id == $id) or ((.cwd // "") as $c | $c == $d or ($c | startswith($d + "/")))))' >/dev/null 2>&1
-}
-finished() { # finished <record>: prints why the worker's work is finished, "open" when a PR for it is open, or nothing
-  local dir base head ref land at branch prs
-  dir=$(jq -r '.dir // empty' "$1")
-  [ -n "$dir" ] || return 0
-  if [ ! -d "$dir" ]; then
-    echo "worktree gone"
-    return
-  fi
-  base=$(jq -r '.base // empty' "$1")
-  head=$(git -C "$dir" rev-parse -q --verify HEAD 2>/dev/null) || return 0
-  for ref in "$(git -C "$dir" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)" origin/main origin/master; do
-    if [ -n "$ref" ] && git -C "$dir" rev-parse -q --verify "$ref^{commit}" >/dev/null 2>&1; then break; fi
-    ref=""
-  done
-  branch=$(git -C "$dir" symbolic-ref -q --short HEAD 2>/dev/null || true)
-  # Any open PR for its branch, whatever it targets, means the work is not finished; only a PR whose head is the
-  # worktree's HEAD settles it otherwise, since a branch reused after its PR merged holds newer work.
-  prs=""
-  if [ -n "$branch" ] && command -v gh >/dev/null 2>&1; then
-    prs=$(cd "$dir" && gh pr list --head "$branch" --state all --limit 20 --json number,state,mergedAt,closedAt,headRefOid 2>/dev/null) || prs=""
-    if printf '%s' "$prs" | jq -e 'any(.[]?; .state == "OPEN")' >/dev/null 2>&1; then
-      echo open
-      return 0
-    fi
-  fi
-  # A worker still at the commit it started from has landed nothing.
-  if [ -n "$ref" ] && [ "$head" != "$base" ] && git -C "$dir" merge-base --is-ancestor "$head" "$ref" 2>/dev/null; then
-    # It landed in the oldest commit on the branch's first-parent line that contains it: a merge commit, or itself
-    # when it was fast-forwarded or rebased in, and then the commit after it has it as first parent.
-    land=$(git -C "$dir" rev-list --first-parent --ancestry-path "$head..$ref" 2>/dev/null | tail -n 1)
-    if [ -z "$land" ] || [ "$(git -C "$dir" rev-parse -q --verify "$land^1" 2>/dev/null)" = "$head" ]; then land=$head; fi
-    at=$(git -C "$dir" log -1 --format=%ct "$land" 2>/dev/null || true)
-    echo "branch merged into $ref${at:+ $(ago "$at")}"
-    return
-  fi
-  [ -n "$prs" ] || return 0
-  printf '%s' "$prs" | jq -r --arg head "$head" 'map(select(.headRefOid == $head))
-    | if length == 0 then empty
-    else (map(select(.state == "MERGED")) + map(select(.state != "MERGED")))[0]
-      | "PR #\(.number) \(.state | ascii_downcase)\t\((if .state == "MERGED" then .mergedAt else .closedAt end) // "" | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601? // "")" end' 2>/dev/null |
-    while IFS=$'\t' read -r what at; do echo "$what${at:+ $(ago "$at")}"; done
-}
-last_activity() { # last_activity <record>: epoch seconds of the newest transcript entry of any session that may be
-  # that worker (by name, id, or a cwd inside its worktree), else of its start; nothing when neither is known
-  local name id dir sids sid t at start best=""
-  name=$(jq -r '.name // empty' "$1")
-  id=$(jq -r '.id // empty' "$1")
-  dir=$(jq -r '.dir // empty' "$1")
-  sids=$( { printf '%s\n' "$registry_entries"; printf '%s' "$agents_json" | jq -c '.[]?' 2>/dev/null || true; } |
-    jq -rR --arg n "$name" --arg id "$id" --arg d "$dir" 'fromjson? | objects
-      | select(.name == $n or ($id != "" and .id == $id) or ((.cwd // "") as $c | $c == $d or ($c | startswith($d + "/"))))
-      | .sessionId // empty' 2>/dev/null | sort -u || true)
-  for sid in $sids; do
-    for t in "$home"/projects/*/"$sid".jsonl; do
-      [ -e "$t" ] || continue
-      at=$(tail -n 200 "$t" | jq -rR 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | sort | tail -n 1 |
-        jq -rR 'sub("[.][0-9]+Z$"; "Z") | fromdateiso8601? // empty' 2>/dev/null || true)
-      if [ -n "$at" ] && { [ -z "$best" ] || [ "$at" -gt "$best" ]; }; then best=$at; fi
-    done
-  done
-  # A session left by an earlier worker of the same name predates this one, so activity counts from its start at most.
-  start=$(jq -r '.startedAt // empty | strings | fromdateiso8601? // empty' "$1" 2>/dev/null || true)
-  if [ -n "$start" ] && { [ -z "$best" ] || [ "$start" -gt "$best" ]; }; then best=$start; fi
-  if [ -n "$best" ]; then echo "$best"; fi
-}
-ready_to_retire() {
-  local r f name dir why at pid start pstart bname bcwd provider lines="" claude_ready=1
-  # Without the list of background sessions, which have no registry entry, a busy one would read as idle.
-  if ! agents_json=$(claude agents --json 2>/dev/null) || ! printf '%s' "$agents_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    claude_ready=""
-    echo "waiting.sh: claude agents failed, so no Claude worker is judged ready to retire" >&2
-  fi
-  # Every registry entry on one line each, for last_activity: Claude Code writes each file as one line.
-  registry_entries=$(for f in "$sessions"/*.json; do if [ -e "$f" ]; then cat "$f"; echo; fi; done)
-  # Only the few registry files that say busy are read in full.
-  busy_sessions=""
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    IFS=$'\x1f' read -r pid start pstart bname bcwd <<EOF
-$(jq -r '[(.pid // "" | tostring), (.startedAt // "" | if type == "number" then floor | tostring else . end), .procStart // "", .name // "", .cwd // ""] | join("\u001f")' "$f" 2>/dev/null || true)
-EOF
-    if [ -n "$pid" ] && registered_alive "$pid" "$start" "$pstart"; then busy_sessions="$busy_sessions$bname$(printf '\037')$bcwd
-"; fi
-  done <<EOF
-$(grep -lE '"status"[[:space:]]*:[[:space:]]*"busy"' "$sessions"/*.json 2>/dev/null || true)
-EOF
-  for r in "$holders"/workers/*.json; do
-    [ -f "$r" ] || continue
-    [ "$(jq -r '.worktree == true and (.adopted // false) == false' "$r" 2>/dev/null)" = true ] || continue
-    name=$(jq -r '.name // empty' "$r")
-    dir=$(jq -r '.dir // empty' "$r")
-    if [ -z "$name" ] || [ -z "$dir" ]; then continue; fi
-    if [ -z "$all" ] && [ "$(jq -r '.root // empty' "$r")" != "$root" ]; then continue; fi
-    [ -z "$mine" ] || worker_belongs "$r" "$root" "$mine" || continue
-    provider=$(jq -r '.provider // "claude"' "$r")
-    if [ "$provider" = codex ]; then
-      "$(dirname "$0")/codex-worker.py" inactive "$r" || continue
-    elif [ "$provider" = agy ]; then
-      # Listed only when its pane is gone, or herdr shows it idle: a read that fails must not look like readiness.
-      agy_check "$r"
-      case $agy_state:$agy_status in
-        gone:* | running:idle | running:done) ;;
-        *) continue ;;
-      esac
-    elif [ -z "$claude_ready" ] || worker_busy "$r"; then
-      continue
-    fi
-    why=$(finished "$r" || true)
-    # A PR still open is work in flight, however long it waits on review.
-    if [ "$why" = open ]; then continue; fi
-    # Work done in some other worktree leaves this one at its base, so a worker idle a day is listed too.
-    if [ -z "$why" ] && [ "$provider" = claude ]; then
-      at=$(last_activity "$r" || true)
-      if [ -n "$at" ] && [ $(( $(date +%s) - at )) -ge 86400 ]; then
-        why="idle $(( ($(date +%s) - at) / 86400 ))d, no finished work found — check its PR"
-      fi
-    fi
-    [ -n "$why" ] || continue
-    if [ -f "${r%.json}.held" ]; then why="$why, but retire.sh held it for messages since its last report (listed above)"; fi
-    if [ -d "$dir" ]; then
-      case $(worktree_work "$dir" "$(jq -r '.base // empty' "$r")") in
-        uncommitted) why="$why, but has uncommitted work" ;;
-        unpushed) why="$why, but has commits no remote branch has" ;;
-        flagged) why="$why, but git marks files in it assume-unchanged or skip-worktree, so retire.sh will keep it" ;;
-        unreadable) why="$why, but git could not read its worktree, so retire.sh will keep it" ;;
-      esac
-    fi
-    lines="$lines- $name: $why
-"
-  done
-  if [ -n "$lines" ]; then printf '=== Ready to retire (run retire.sh <name>)\n%s' "$lines"; fi
-}
 [ -n "$blocked" ] || ready_to_retire
 
 if [ -n "$mine" ] && { [ -z "$blocked" ] || [ -n "${ANDERTON_PENDING_PROBE_STAGE:-}" ]; }; then

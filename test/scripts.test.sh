@@ -3630,7 +3630,127 @@ out=$(cd "$rho" && env CLAUDE_PID="$p_rl" "$scripts/waiting.sh" --blocked)
 check "--blocked, for watch.sh, prints no Ready to retire section" eval '! contains "Ready to retire"'
 out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh")
 check "another project's Anderton is not shown them" eval '! contains "gone-wt"'
-for n in gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
+# A worker idle since its last RESULT:, with nothing sent to it since, is finished though nothing else says so.
+finished_worker() { # finished_worker <name> <session id>: a worker whose transcript ends in a RESULT: delivered 30m ago
+  local t="$CLAUDE_CONFIG_DIR/projects/p/$2.jsonl" at_s
+  at_s=$(date +%s)
+  rho_worker "$1"
+  jq -c --arg id "$2" --arg t "$t" '.claudeSession = {id: $id, transcript: $t} | .spawnerSession = "rl-1"' \
+    "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json" > "$work/fw.tmp"
+  mv "$work/fw.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json"
+  {
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 2400)))" --arg text "Task.
+You are a worker the Anderton session \"rho-lead\" started for the task above, in $work/wt-$1." \
+      '{type: "user", sessionId: $id, uuid: ($id + "-brief"), timestamp: $at, message: {role: "user", content: $text}}'
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" \
+      '{type: "assistant", sessionId: $id, uuid: ($id + "-send"), timestamp: $at, message: {stop_reason: "tool_use",
+        content: [{type: "tool_use", name: "SendMessage", id: ($id + "-tool"),
+          input: {to: "rho-lead", message: "RESULT: example change done, PR #77 open.\nDetails follow."}}]}}'
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" \
+      '{type: "user", sessionId: $id, uuid: ($id + "-sent"), timestamp: $at, toolUseResult: {success: true},
+        message: {role: "user", content: [{type: "tool_result", tool_use_id: ($id + "-tool"), content: "{\"success\":true}"}]}}'
+  } > "$t"
+}
+finished_worker fin-nopr fn-1
+finished_worker fin-pr fp-1
+git -C "$work/wt-fin-pr" checkout -q -b feat-fin-pr
+rho_commit fin-pr
+git -C "$work/wt-fin-pr" push -q origin HEAD:refs/heads/feat-fin-pr 2>/dev/null
+printf '[{"number":77,"state":"OPEN","mergedAt":null,"closedAt":null,"headRefOid":"%s"}]\n' "$(git -C "$work/wt-fin-pr" rev-parse HEAD)" \
+  > "$FAKE_GH/feat-fin-pr.json"
+finished_worker fin-told fn-3
+jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" --argjson pid "$p_rl" \
+  '{type: "user", sessionId: "fn-3", uuid: "fn-3-told", timestamp: $at, origin: {kind: "peer", verifiedPeerPid: $pid, name: "rho-lead"},
+    message: {role: "user", content: "Next: also update the example docs."}}' >> "$CLAUDE_CONFIG_DIR/projects/p/fn-3.jsonl"
+finished_worker fin-blocked fb-1
+spawn; p_fb=$pid; session "$p_fb" fb-1 "$work/wt-fin-blocked" fin-blocked "$(date +%s)000"
+registry "$p_fb" waiting "permission prompt"
+finished_worker fin-queued fq-1
+jq -nc --arg at "$(iso $(($(date +%s) - 1500)))" \
+  '{type: "queue-operation", operation: "enqueue", sessionId: "fq-1", timestamp: $at,
+    content: "Direction d-1 from your Anderton. Also cover the example edge case."}' >> "$CLAUDE_CONFIG_DIR/projects/p/fq-1.jsonl"
+finished_worker fin-final ff-1
+jq -nc --arg at "$(iso $(($(date +%s) - 1700)))" \
+  '{type: "assistant", sessionId: "ff-1", uuid: "ff-1-final", timestamp: $at,
+    message: {stop_reason: "end_turn", content: [{type: "text", text: "ANSWER: the example config is in place."}]}}' \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/ff-1.jsonl"
+send_report() { # send_report <session id> <to> <message> <delivered: true|false|none>: a later SendMessage, its result
+  # (none: the session ended before Claude Code recorded one)
+  local t="$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl" at
+  at=$(iso $(($(date +%s) - 1600)))
+  jq -nc --arg id "$1" --arg at "$at" --arg to "$2" --arg m "$3" '{type: "assistant", sessionId: $id, uuid: "\($id)-late",
+    timestamp: $at, message: {stop_reason: "tool_use",
+    content: [{type: "tool_use", name: "SendMessage", id: "\($id)-late-tool", input: {to: $to, message: $m}}]}}' >> "$t"
+  if [ "$4" = none ]; then
+    :
+  elif [ "$4" = true ]; then
+    jq -nc --arg id "$1" --arg at "$at" '{type: "user", sessionId: $id, uuid: "\($id)-late-sent", timestamp: $at,
+      toolUseResult: {success: true}, message: {role: "user",
+      content: [{type: "tool_result", tool_use_id: "\($id)-late-tool", content: "{\"success\":true}"}]}}' >> "$t"
+  else
+    jq -nc --arg id "$1" --arg at "$at" '{type: "user", sessionId: $id, uuid: "\($id)-late-held", timestamp: $at,
+      message: {role: "user", content: [{type: "tool_result", tool_use_id: "\($id)-late-tool", is_error: true,
+      content: "The native SendMessage was held. Your Codex Anderton will read this milestone from your transcript."}]}}' >> "$t"
+  fi
+}
+finished_worker fin-crashed fc-1
+spawn dead; p_fc=$pid; session "$p_fc" fc-1 "$work/wt-fin-crashed" fin-crashed "$(date +%s)000"
+registry "$p_fc" waiting "permission prompt"
+finished_worker fin-takeover ft-1
+send_report ft-1 rho-next "RESULT: the follow-up example is done." true
+finished_worker fin-held fh-1
+send_report fh-1 rho-lead "ANSWER: the example list has four entries." false
+finished_worker fin-cut fx-1
+send_report fx-1 rho-lead "RESULT: the cut-off example is done." none
+finished_worker fin-merged fm-1
+rho_commit fin-merged
+git -C "$work/wt-fin-merged" push -q origin HEAD:refs/heads/main 2>/dev/null
+git -C "$rho" fetch -q origin
+out=$(cd "$rho" && env CLAUDE_PID="$p_rl" "$scripts/waiting.sh")
+check "a worker idle since its RESULT: with no PR is listed finished, not closed, with its last line" \
+  eval 'contains "- finished, not closed: fin-nopr (3" && contains "m), last line: RESULT: example change done, PR #77 open."'
+check "  and one whose PR is still open, labelled so" eval 'contains "- finished, not closed: fin-pr (3" && contains "m, PR open), last line: RESULT:"'
+check "  but not one its Anderton has sent a message since" eval '! contains "fin-told"'
+check "  nor one with a direction queued for its next turn" eval '! contains "fin-queued"'
+check "  nor one waiting on a person since, a block, told as one" eval '! contains "finished, not closed: fin-blocked"'
+check "  and one whose last report was a final reply, as an Anderton that reads final replies hears it" \
+  contains "- finished, not closed: fin-final ("
+check "  but one whose session that waited has ended is, its entry left behind saying nothing now" \
+  contains "- finished, not closed: fin-crashed ("
+check "  and one that reported to the Anderton that took it over" \
+  contains "- finished, not closed: fin-takeover (2"
+check "    with that report as its last line" contains "last line: RESULT: the follow-up example is done."
+check "  and one whose report report-gate.sh held for a transcript-reading Anderton" \
+  contains "last line: ANSWER: the example list has four entries."
+check "  and one whose session ended before its send's result was recorded" \
+  contains "last line: RESULT: the cut-off example is done."
+check "  while one whose work has landed stays listed ready to retire, not again here" \
+  eval 'contains "- fin-merged: branch merged into origin/main" && ! contains "finished, not closed: fin-merged"'
+probe_state="$work/finished-state" probe_stage="$work/finished-stage"
+mkdir -p "$probe_state" "$probe_stage"
+finished_probe() { out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_PROBE_STATE="$probe_state" ANDERTON_PROBE_STAGE="$probe_stage" "$scripts/waiting.sh" --finished-probe); }
+finished_probe
+check "the watch's probe tells the Anderton of each finished worker" \
+  eval 'contains "Worker fin-nopr has been idle 3" && contains "since its last report and is not closed. Its last line:" && contains "since its last report and is not closed, PR open." && ! contains "fin-told"'
+check "  ready to retire or not" contains "Worker fin-merged has been idle"
+check "  but not one waiting on a person" eval '! contains "fin-blocked"'
+mv "$probe_stage"/* "$probe_state"/
+finished_probe
+check "  once" eval '[ -z "$out" ]'
+read -r told_at _ < "$probe_state/finished-fin-nopr"
+printf '%s %s\n' "$told_at" "$(( $(date +%s) - 3600 ))" > "$probe_state/finished-fin-nopr"
+finished_probe
+check "  and again an hour later while it stays" eval 'contains "Worker fin-nopr has been idle" && ! contains "fin-pr"'
+rm -rf "$probe_state" "$probe_stage"
+# A block wakes the watch first, as it should; with none left, the finished workers do.
+registry "$p_fb" idle
+printf '{"session_id":"rl-1","cwd":"%s","hook_event_name":"Stop"}' "$rho" > "$work/rho-stop.json"
+set +e
+out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 timeout 60 "$scripts/watch.sh" < "$work/rho-stop.json" 2>&1)
+status=$?
+set -e
+check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
+for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
 done

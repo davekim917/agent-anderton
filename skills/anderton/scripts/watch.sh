@@ -706,6 +706,9 @@ fi
 if [ -n "$subagent_dir" ]; then
   printf -v subagent_probe '%q long-subagents %q %q' "$scripts/claude-worker.py" "$subagent_dir" "$subagent_limit"
 fi
+# A worker finished by its own last report that its Anderton has not closed is told to it once, then each hour it stays.
+printf -v finished_probe 'ANDERTON_WATCH_CLAIM=%q ANDERTON_AGY_WATCH_CLAIM=%q %q --finished-probe' "$record" \
+  "${ANDERTON_AGY_WATCH_CLAIM:-}" "$scripts/waiting.sh"
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
 probe_fail_at=${ANDERTON_PROBE_FAILURES:-3}
@@ -1290,6 +1293,8 @@ $(probe_last "$holders/$key.probe") custom"
     order="$order
 $(probe_last "$holders/$key.subagent-probe") subagents"
   fi
+  order="$order
+$(probe_last "$holders/$key.finished-probe") finished"
   sources=()
   while read -r _ source; do sources+=("$source"); done <<EOF
 $(printf '%s\n' "$order" | sort -s -n -k1,1)
@@ -1298,6 +1303,8 @@ EOF
   for source in ${sources[@]+"${sources[@]}"}; do
     if [ "$source" = subagents ]; then
       probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
+    elif [ "$source" = finished ]; then
+      probe=$finished_probe every=60 probe_dir="$holders/$key.finished-probe"
     elif [ "$source" = codex ]; then
       every=${tick%%.*} probe_dir="$holders/$key.codex-probe"
     else
