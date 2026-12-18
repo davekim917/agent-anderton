@@ -459,8 +459,11 @@ and why, and one rename moves it to `~/.claude/anderton/released/`. The role's m
 still receives what was sent to it. Claiming the role again brings it back.
 
 For Codex, resume its exact thread. Closing a pane or restarting the daemon
-leaves the claim in place. Archive the thread to release its claim, or have
-the replacement session use `--take-over` after you authorize it.
+leaves the claim in place while its watch runs, which outlives both. A thread
+no daemon has loaded, with no watch left either (after a reboot, say), leaves
+the role vacant, as a Claude Anderton that exited does. Archive the thread to
+release its claim, or have the replacement session use `--take-over` after you
+authorize it.
 
 **How do I exit, or switch harness?**
 

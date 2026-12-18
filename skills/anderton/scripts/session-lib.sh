@@ -558,16 +558,33 @@ $(project_holders "$1")
 EOF
 }
 
-# A Codex thread remains resumable while the server is down or the thread is unloaded.
+# A Codex claim is live while its daemon cannot be reached (unknown) or has its thread loaded; an unloaded one, below.
 claim_state() {
-  local p state
+  local p state home sid
   case $(record_provider "$1") in
     claude)
       p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
       if [ -n "$p" ] && is_holder "$sessions/$p.json" "$1"; then echo live; else echo gone; fi ;;
     codex)
-      if state=$("$anderton_scripts/codex-worker.py" claim-state "$1" 2>/dev/null); then echo "$state"
-      else echo unknown; fi ;;
+      if ! state=$("$anderton_scripts/codex-worker.py" claim-state "$1" 2>/dev/null); then echo unknown; return 0; fi
+      if [ "$state" != unloaded ]; then echo "$state"; return 0; fi
+      # A thread no daemon has loaded holds its role while a watch serves it (a closed window, a daemon restart), while a
+      # process runs it on any home, or while it last ran on another account's home; with none of these, it is gone.
+      sid=$(jq -r '.sessionId // empty' "$1" 2>/dev/null)
+      case $(codex_watch_state "$1"):$(codex_thread_running "$sid") in
+        running:* | *:yes) echo live ;;
+        gone:no)
+          # A move to another account's home that stopped before handing over leaves the thread there.
+          if ! codex_accounts >/dev/null 2>&1; then echo gone
+          elif home=$(codex_thread_home "$sid"); then
+            if [ "$home" = "$(cd "$(jq -r '.codexHome // empty' "$1")" 2>/dev/null && pwd -P)" ]; then echo gone; else echo unknown; fi
+          else
+            echo unknown
+          fi
+          ;;
+        *) echo unknown ;;
+      esac
+      ;;
     agy)
       # Live while herdr shows agy in the claim's pane, in its repository; gone once the pane is gone or runs anything else.
       agy_check "$1"
@@ -1427,6 +1444,61 @@ agy_conversation() {
 start_agy_watch() {
   python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$anderton_scripts/watch.sh" --agy "$1"
+}
+
+# Whether a watch serves Codex claim $1: running, gone, or unknown when ps or pgrep could not say. The one its .watch file
+# names counts by its start (a file an earlier version wrote names none: by its command line naming this claim), and so
+# does any watch whose command line names this claim, as one about to name itself again in a file removed under it.
+codex_watch_state() {
+  local wpid wstart status=0 found p
+  { read -r wpid _ _ wstart < "${1%.json}.watch"; } 2>/dev/null || wpid=""
+  case $wpid in *[!0-9]*) wpid="" ;; esac
+  if [ -n "$wpid" ]; then
+    if [ -n "${wstart:-}" ]; then
+      if process_start_matches "$wpid" "$wstart"; then
+        case $(ps -ww -o command= -p "$wpid" 2>/dev/null) in *watch.sh*) echo running; return 0 ;; esac
+      fi
+    else
+      case $(ps -ww -o command= -p "$wpid" 2>/dev/null) in *"watch.sh --codex $1") echo running; return 0 ;; esac
+    fi
+  fi
+  # Compared as text, not as a pattern: a claim's path may hold characters a pattern reads otherwise.
+  found=$(pgrep -f 'watch\.sh --codex ' 2>/dev/null) || status=$?
+  case $status in 0 | 1) ;; *) echo unknown; return 0 ;; esac
+  for p in $found; do
+    case $(ps -ww -o command= -p "$p" 2>/dev/null) in *"watch.sh --codex $1") echo running; return 0 ;; esac
+  done
+  echo gone
+}
+
+# Whether a process runs Codex thread $1 anywhere, on any account's home: yes when a codex process (argument 0, or 1
+# under an interpreter, as a wrapper script runs) has "resume" then the thread's id as arguments of their own, as
+# codex-anderton.sh's resume does; no; or unknown when pgrep could not say. Neither the caller nor its ancestors count,
+# nor a process that merely names the id elsewhere (a path, a message).
+codex_thread_running() {
+  local found p status=0 ancestry=" " me
+  case $1 in *[!0-9a-f-]* | '') echo unknown; return 0 ;; esac
+  found=$(pgrep -f -- "$1" 2>/dev/null) || status=$?
+  case $status in 0) ;; 1) echo no; return 0 ;; *) echo unknown; return 0 ;; esac
+  me=$(exec sh -c 'echo "$PPID"')
+  for _ in $(seq 1 64); do
+    case $me in '' | *[!0-9]* | 0) break ;; esac
+    ancestry="$ancestry$me "
+    [ "$me" -gt 1 ] || break
+    me=$(ps -o ppid= -p "$me" 2>/dev/null | tr -d ' ')
+  done
+  for p in $found; do
+    case $ancestry in *" $p "*) continue ;; esac
+    if { if [ -r "/proc/$p/cmdline" ]; then tr '\0' '\n' < "/proc/$p/cmdline"; else ps -ww -o command= -p "$p" 2>/dev/null | tr ' ' '\n'; fi; } |
+      awk -v id="$1" '{ a[NR] = $0 } END { b = a[1]; sub(".*/", "", b); c = a[2]; sub(".*/", "", c)
+        if (b != "codex" && c != "codex") exit 1
+        for (i = 1; i < NR; i++) if (a[i] == "resume" && a[i + 1] == id) exit 0
+        exit 1 }'; then
+      echo yes
+      return 0
+    fi
+  done
+  echo no
 }
 
 # True while the watch agy claim $1's .watch file names still runs.

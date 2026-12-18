@@ -806,8 +806,9 @@ def main():
                 raise ValueError("The Codex coordinator thread is archived")
             if args.command == "notice":
                 return 0 if deliver_notice(client, claim, args.notice) else 3
-            read_thread(client, worker)
-            print("live")
+            # A thread no daemon has loaded runs nowhere now: whether a watch still serves its claim decides (role_liveness).
+            info = read_thread(client, worker)
+            print("unloaded" if (info.get("status") or {}).get("type") == "notLoaded" else "live")
     elif args.command in {"unloaded", "loaded"}:
         if args.command == "unloaded":
             worker = json.loads(args.record.read_text())
