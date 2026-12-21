@@ -915,8 +915,18 @@ holds_process() {
       elif ($r.sessionId // "") != "" and $r.sessionId == $s.sessionId then "session"
       elif $r.pid != null and $r.pid == $s.pid then ($r.pid | tostring)
       else "" end' 2>/dev/null) || return 1
-  case $p in session) return 0 ;; '') return 1 ;; esac
-  [ -n "$(proc_age "$p")" ]
+  case $p in
+    session) ! claim_pid_refuted "$2" "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ;;
+    '') return 1 ;;
+    *) claim_process_live "$2" ;;
+  esac
+}
+
+# True when pid $2 is Claude claim $1's own and the claim records a procStart that pid no longer runs: a registry entry
+# there names the claim's session only because that entry outlived the claimer, whatever session id it carries.
+claim_pid_refuted() {
+  [ -n "$2" ] && [ "$2" = "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ] &&
+    [ -n "$(jq -r '.procStart // empty' "$1" 2>/dev/null)" ] && ! claim_process_live "$1"
 }
 
 # True when a live Claude Code session carries Claude claim $1's session id, as one resumed in a new process does.
@@ -926,6 +936,7 @@ claim_session_live() {
   [ -n "$sid" ] || return 1
   for f in "$sessions"/*.json; do
     [ -f "$f" ] && [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ] || continue
+    if claim_pid_refuted "$1" "$(jq -r '.pid // empty' "$f")"; then continue; fi
     if registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" \
       "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then return 0; fi
   done
@@ -993,7 +1004,7 @@ EOF
     r=${r:-$named}
   fi
   if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] &&
-    { [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ] || claim_session_live "$r"; }; then
+    { claim_process_live "$r" || claim_session_live "$r"; }; then
     printf '%s\n' "$r"
   fi
 }
@@ -1112,6 +1123,8 @@ holder_path() {
 # an earlier version has neither start time, and then the process must have started before the claim. Claude Code's
 # in-place update execs the process, which keeps its pid and session and writes a new startedAt: the same session in
 # its registered live process is still the holder. A pid reused by another session has its own id and start time.
+# A claim that records its holder's procStart is judged by that alone (claim_process_live), not the registry's startedAt,
+# which an in-place update rewrites.
 is_holder() {
   if [ ! -f "$1" ] || [ ! -f "$2" ]; then return 1; fi
   jq -en --slurpfile reg "$1" --slurpfile rec "$2" '
@@ -1121,8 +1134,24 @@ is_holder() {
            or (if $s.startedAt == null then true
                elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
                else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
-               end))' >/dev/null 2>&1 &&
+               end))' >/dev/null 2>&1 || return 1
+  if [ -n "$(jq -r '.procStart // empty' "$2" 2>/dev/null)" ]; then
+    claim_process_live "$2"
+  else
     registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
+  fi
+}
+
+# True when the pid Claude claim $1 records runs the process that claimed: the one its procStart names, when it records
+# one; any live process for a claim an earlier version wrote without it.
+claim_process_live() {
+  local p claimed
+  p=$(jq -r '.pid // empty' "$1" 2>/dev/null) || return 1
+  case $p in '' | *[!0-9]*) return 1 ;; esac
+  claimed=$(jq -r '.procStart // empty' "$1" 2>/dev/null) || return 1
+  # ps decides that it runs, as registered_alive does: without it liveness is uncertain, never confirmed.
+  [ -n "$(proc_age "$p")" ] || return 1
+  [ -z "$claimed" ] || process_start_matches "$p" "$claimed"
 }
 
 # True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:
@@ -1583,7 +1612,7 @@ registered_start() {
 #   Codex: the plugin's claim-state, its "gone" vacant.
 #   agy: agy_check, whose "unknown" covers an agy in the pane that could be the holder's resume.
 role_liveness() {
-  local p sid f reg_sid reg_pid reg_proc named doubt="" comm
+  local p sid f reg_sid reg_pid reg_proc named doubt="" comm claimed now_start
   if [ ! -f "$1" ] || ! jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
     echo "unknown: the claim $1 cannot be read"
     return 0
@@ -1594,6 +1623,7 @@ role_liveness() {
       p=$(jq -r '.pid // empty' "$1" 2>/dev/null) sid=$(jq -r '.sessionId // empty' "$1" 2>/dev/null)
       case $p in '' | *[!0-9]*) echo "unknown: the claim $1 names no process"; return 0 ;; esac
       [ -n "$sid" ] || { echo "unknown: the claim $1 names no session"; return 0; }
+      claimed=$(jq -r '.procStart // empty' "$1" 2>/dev/null)
       for f in "$sessions"/*.json; do
         [ -e "$f" ] || continue
         named=$(basename "$f" .json)
@@ -1611,12 +1641,24 @@ role_liveness() {
         if process_gone "$reg_pid"; then continue; fi
         # One read of the process's start, compared with the entry: a read that fails is unknown, and only a read that
         # matches is live. One that differs is a stale entry whose pid was reused.
+        # The claim's own pid is its holder only while it runs the process the claim recorded, when it recorded one.
         case $(registered_start "$reg_pid" "$(jq -r '.startedAt // empty | floor' "$f")" "$reg_proc") in
-          match) echo live; return 0 ;;
+          match)
+            if [ "$reg_pid" != "$p" ] || [ -z "$claimed" ] || process_start_matches "$p" "$claimed"; then echo live; return 0; fi ;;
           differs) ;;
           *) doubt="registry entry $f names this session, and its process $reg_pid runs, but that process's start cannot be read" ;;
         esac
       done
+      if ! process_gone "$p" && [ -n "$claimed" ]; then
+        now_start=$(proc_start "$p")
+        if [ -z "$now_start" ]; then
+          echo "unknown: the claim's process $p still runs, but its start cannot be read to compare with the claim's"
+          return 0
+        elif [ "$now_start" != "$claimed" ]; then
+          if [ -n "$doubt" ]; then echo "unknown: $doubt"; else echo vacant; fi
+          return 0
+        fi
+      fi
       if ! process_gone "$p"; then
         # Its process runs on. Registered again for its session since it claimed (a new registry start time), it was
         # restarted in place and holds the role until its next turn's end rebinds the claim. Registered as when it
