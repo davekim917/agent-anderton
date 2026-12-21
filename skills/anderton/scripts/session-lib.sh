@@ -1112,6 +1112,8 @@ holder_path() {
 # an earlier version has neither start time, and then the process must have started before the claim. Claude Code's
 # in-place update execs the process, which keeps its pid and session and writes a new startedAt: the same session in
 # its registered live process is still the holder. A pid reused by another session has its own id and start time.
+# A claim that records its holder's procStart also needs that pid to run the process that claimed: Claude Code's registry
+# entry can outlive that process, and a startedAt the update rewrote says nothing either way.
 is_holder() {
   if [ ! -f "$1" ] || [ ! -f "$2" ]; then return 1; fi
   jq -en --slurpfile reg "$1" --slurpfile rec "$2" '
@@ -1122,7 +1124,10 @@ is_holder() {
                elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
                else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
                end))' >/dev/null 2>&1 &&
-    registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
+    registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")" || return 1
+  local claimed
+  claimed=$(jq -r '.procStart // empty' "$2" 2>/dev/null) || return 1
+  [ -z "$claimed" ] || process_start_matches "$(jq -r .pid "$2")" "$claimed"
 }
 
 # True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:

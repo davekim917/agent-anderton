@@ -238,6 +238,8 @@ else
   kept=$(jq -c '.probe // null' "${record:-/dev/null}" 2>/dev/null || true)
 fi
 started=$(jq -r '.startedAt // empty | floor' "$sessions/$pid.json" 2>/dev/null || true)
+proc_started=""
+if [ "$provider" = claude ]; then proc_started=$(proc_start "$pid"); fi
 peer=null
 claude_report_since=""
 previous_claude=null
@@ -289,7 +291,7 @@ if [ -n "$record" ] && [ -n "$force" ] && [ -z "$same_holder" ]; then
   if [ "$provider" = claude ]; then taker_name=$(jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true); fi
   hand_back="$(printf '%q' "$anderton_scripts/claim.sh")${scope:+ --project $(printf '%q' "$scope")} --take-over"
 fi
-jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$started" --arg sid "$sid" \
+jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$started" --arg proc_started "$proc_started" --arg sid "$sid" \
   --arg provider "$provider" --arg codex_home "$codex_home" --arg codex_dir "$codex_dir" --arg name "$name" \
   --arg claude_report_since "$claude_report_since" --argjson previous_claude "$previous_claude" \
   --arg agy_pane "$agy_pane" --arg agy_socket "$agy_socket" --arg agy_dir "$agy_dir" --arg agy_pid "$agy_pid" --arg agy_start "$agy_start" \
@@ -305,6 +307,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
                                     claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
                                    + (if $agy_conv == "" then {} else {agyConversation: $agy_conv} end)
       else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)}
+           + (if $proc_started == "" then {} else {procStart: $proc_started} end)
            + (if $claude_name == "" then {} else {name: $claude_name} end) end)
    + (if $probe == null then {} else {probe: $probe} end)
    + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"

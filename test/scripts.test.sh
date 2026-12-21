@@ -3059,6 +3059,33 @@ jq -nc --argjson pid "$p_ex" --argjson at "$exec_ms" --arg cwd "$execd" \
 check "  as does one an earlier Claude Code wrote with no procStart, once its pid runs something else" \
   [ "$(role_liveness "$execd_record")" = vacant ]
 
+# A Claude claim records its holder's procStart, so the process that claimed, not the registry's startedAt, is the holder.
+spawn; p_ps=$pid
+psd="$work/procstart"
+mkdir -p "$psd"
+git -C "$psd" init -q
+ps_record=$(holder_path "$(project_root "$psd")")
+ps_as() { # ps_as <startedAt ms> [procStart]: the holder's registry entry, replaced whole as Claude Code does
+  local f="$CLAUDE_CONFIG_DIR/sessions/$p_ps.json"
+  jq -nc --argjson pid "$p_ps" --argjson at "$1" --arg cwd "$psd" --arg ps "${2:-$(claude_proc_start "$p_ps")}" \
+    '{pid: $pid, startedAt: $at, sessionId: "ps-1", cwd: $cwd, name: "ps-holder", kind: "interactive", procStart: $ps}' > "$f.tmp"
+  mv "$f.tmp" "$f"
+}
+ps_as "$now_ms"
+(cd "$psd" && env CLAUDE_PID="$p_ps" CLAUDE_CODE_SESSION_ID=ps-1 "$scripts/claim.sh" >/dev/null)
+check "a Claude claim records its holder's procStart" [ "$(jq -r '.procStart // empty' "$ps_record")" = "$(claude_proc_start "$p_ps")" ]
+ps_as "$(( $(date +%s) + 172800 ))000"
+check "an auto-update's new startedAt under the same pid and procStart leaves the holder live" [ "$(claim_state "$ps_record")" = live ]
+check "  and its role live" [ "$(role_liveness "$ps_record")" = live ]
+cp "$ps_record" "$work/ps-record.bak"
+jq -c '.procStart = "Thu Jan  1 00:00:07 1970"' "$work/ps-record.bak" > "$ps_record"
+check "a claim whose pid now runs another process than the one that claimed is gone, though the registry names its session" \
+  [ "$(claim_state "$ps_record")" = gone ]
+jq -c 'del(.procStart)' "$work/ps-record.bak" > "$ps_record"
+check "a claim an earlier version wrote, with no procStart, is judged by the registry entry as before" [ "$(claim_state "$ps_record")" = live ]
+ps_as "$(( $(date +%s) + 172800 ))000" "Thu Jan  1 00:00:07 1970"
+check "  which, naming another process start, leaves it gone" [ "$(claim_state "$ps_record")" = gone ]
+
 # Claude Code reads a watch's exit and wake through a socket pair per Stop hook, and its ends are close-on-exec.
 # reply_channel <out file> <command...>: runs the command with stdout and stderr on one end of a socket pair, the other
 # held by a separate process that copies what it reads into the file and stands for Claude Code's end; sets
