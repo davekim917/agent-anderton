@@ -1588,7 +1588,7 @@ registered_start() {
 #   Codex: the plugin's claim-state, its "gone" vacant.
 #   agy: agy_check, whose "unknown" covers an agy in the pane that could be the holder's resume.
 role_liveness() {
-  local p sid f reg_sid reg_pid reg_proc named doubt="" comm
+  local p sid f reg_sid reg_pid reg_proc named doubt="" comm claimed now_start
   if [ ! -f "$1" ] || ! jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
     echo "unknown: the claim $1 cannot be read"
     return 0
@@ -1599,6 +1599,7 @@ role_liveness() {
       p=$(jq -r '.pid // empty' "$1" 2>/dev/null) sid=$(jq -r '.sessionId // empty' "$1" 2>/dev/null)
       case $p in '' | *[!0-9]*) echo "unknown: the claim $1 names no process"; return 0 ;; esac
       [ -n "$sid" ] || { echo "unknown: the claim $1 names no session"; return 0; }
+      claimed=$(jq -r '.procStart // empty' "$1" 2>/dev/null)
       for f in "$sessions"/*.json; do
         [ -e "$f" ] || continue
         named=$(basename "$f" .json)
@@ -1616,12 +1617,24 @@ role_liveness() {
         if process_gone "$reg_pid"; then continue; fi
         # One read of the process's start, compared with the entry: a read that fails is unknown, and only a read that
         # matches is live. One that differs is a stale entry whose pid was reused.
+        # The claim's own pid is its holder only while it runs the process the claim recorded, when it recorded one.
         case $(registered_start "$reg_pid" "$(jq -r '.startedAt // empty | floor' "$f")" "$reg_proc") in
-          match) echo live; return 0 ;;
+          match)
+            if [ "$reg_pid" != "$p" ] || [ -z "$claimed" ] || process_start_matches "$p" "$claimed"; then echo live; return 0; fi ;;
           differs) ;;
           *) doubt="registry entry $f names this session, and its process $reg_pid runs, but that process's start cannot be read" ;;
         esac
       done
+      if ! process_gone "$p" && [ -n "$claimed" ]; then
+        now_start=$(proc_start "$p")
+        if [ -z "$now_start" ]; then
+          echo "unknown: the claim's process $p still runs, but its start cannot be read to compare with the claim's"
+          return 0
+        elif [ "$now_start" != "$claimed" ]; then
+          if [ -n "$doubt" ]; then echo "unknown: $doubt"; else echo vacant; fi
+          return 0
+        fi
+      fi
       if ! process_gone "$p"; then
         # Its process runs on. Registered again for its session since it claimed (a new registry start time), it was
         # restarted in place and holds the role until its next turn's end rebinds the claim. Registered as when it

@@ -3085,6 +3085,17 @@ jq -c 'del(.procStart)' "$work/ps-record.bak" > "$ps_record"
 check "a claim an earlier version wrote, with no procStart, is judged by the registry entry as before" [ "$(claim_state "$ps_record")" = live ]
 ps_as "$(( $(date +%s) + 172800 ))000" "Thu Jan  1 00:00:07 1970"
 check "  which, naming another process start, leaves it gone" [ "$(claim_state "$ps_record")" = gone ]
+jq -c '.procStart = "Thu Jan  1 00:00:07 1970"' "$work/ps-record.bak" > "$ps_record"
+jq -nc --argjson pid "$p_ps" --argjson at "$(( $(date +%s) - $(proc_age "$p_ps") ))000" --arg cwd "$psd" \
+  '{pid: $pid, startedAt: $at, sessionId: "ps-1", cwd: $cwd, name: "ps-holder"}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json"
+check "a role whose claim recorded another process start is vacant, though a registry entry with no procStart and a close startedAt names its session" \
+  [ "$(role_liveness "$ps_record")" = vacant ]
+spawn; p_ps2=$pid
+jq -nc --argjson pid "$p_ps2" --argjson at "$(date +%s)000" --arg cwd "$psd" --arg ps "$(claude_proc_start "$p_ps2")" \
+  '{pid: $pid, startedAt: $at, sessionId: "ps-1", cwd: $cwd, name: "ps-holder", procStart: $ps}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ps2.json"
+check "  but live once its session runs on in another process, as after claude --resume" [ "$(role_liveness "$ps_record")" = live ]
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_ps2.json"
+mv "$work/ps-record.bak" "$ps_record"
 
 # Claude Code reads a watch's exit and wake through a socket pair per Stop hook, and its ends are close-on-exec.
 # reply_channel <out file> <command...>: runs the command with stdout and stderr on one end of a socket pair, the other
