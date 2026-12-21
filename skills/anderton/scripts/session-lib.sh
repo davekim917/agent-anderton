@@ -916,7 +916,7 @@ holds_process() {
       elif $r.pid != null and $r.pid == $s.pid then ($r.pid | tostring)
       else "" end' 2>/dev/null) || return 1
   case $p in session) return 0 ;; '') return 1 ;; esac
-  [ -n "$(proc_age "$p")" ]
+  claim_process_live "$2"
 }
 
 # True when a live Claude Code session carries Claude claim $1's session id, as one resumed in a new process does.
@@ -993,7 +993,7 @@ EOF
     r=${r:-$named}
   fi
   if [ -n "$r" ] && [ "$(record_provider "$r")" = claude ] &&
-    { [ -n "$(proc_age "$(jq -r '.pid // empty' "$r")")" ] || claim_session_live "$r"; }; then
+    { claim_process_live "$r" || claim_session_live "$r"; }; then
     printf '%s\n' "$r"
   fi
 }
@@ -1112,8 +1112,8 @@ holder_path() {
 # an earlier version has neither start time, and then the process must have started before the claim. Claude Code's
 # in-place update execs the process, which keeps its pid and session and writes a new startedAt: the same session in
 # its registered live process is still the holder. A pid reused by another session has its own id and start time.
-# A claim that records its holder's procStart also needs that pid to run the process that claimed: Claude Code's registry
-# entry can outlive that process, and a startedAt the update rewrote says nothing either way.
+# A claim that records its holder's procStart is judged by that alone (claim_process_live), not the registry's startedAt,
+# which an in-place update rewrites.
 is_holder() {
   if [ ! -f "$1" ] || [ ! -f "$2" ]; then return 1; fi
   jq -en --slurpfile reg "$1" --slurpfile rec "$2" '
@@ -1123,11 +1123,24 @@ is_holder() {
            or (if $s.startedAt == null then true
                elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
                else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
-               end))' >/dev/null 2>&1 &&
-    registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")" || return 1
-  local claimed
-  claimed=$(jq -r '.procStart // empty' "$2" 2>/dev/null) || return 1
-  [ -z "$claimed" ] || process_start_matches "$(jq -r .pid "$2")" "$claimed"
+               end))' >/dev/null 2>&1 || return 1
+  if [ -n "$(jq -r '.procStart // empty' "$2" 2>/dev/null)" ]; then
+    claim_process_live "$2"
+  else
+    registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
+  fi
+}
+
+# True when the pid Claude claim $1 records runs the process that claimed: the one its procStart names, when it records
+# one; any live process for a claim an earlier version wrote without it.
+claim_process_live() {
+  local p claimed
+  p=$(jq -r '.pid // empty' "$1" 2>/dev/null) || return 1
+  case $p in '' | *[!0-9]*) return 1 ;; esac
+  claimed=$(jq -r '.procStart // empty' "$1" 2>/dev/null) || return 1
+  # ps decides that it runs, as registered_alive does: without it liveness is uncertain, never confirmed.
+  [ -n "$(proc_age "$p")" ] || return 1
+  [ -z "$claimed" ] || process_start_matches "$p" "$claimed"
 }
 
 # True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:

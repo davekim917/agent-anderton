@@ -3051,6 +3051,10 @@ check "  and its tools still find its claim" \
   eval '[ "$(cd "$execd" && CLAUDE_PID="$p_ex" CLAUDE_CODE_SESSION_ID=ex-1 bash -c ". \"\$1/session-lib.sh\" && caller_claim \"\$(invoking_root)\"" _ "$scripts")" = "$execd_record" ]'
 execd_as ex-other "$exec_ms"
 check "its pid registered for another session does not hold it" [ "$(claim_state "$execd_record")" = gone ]
+# A claim that records procStart proves its process by that (below); these judge an earlier version's, without it, by the
+# registry entry.
+cp "$execd_record" "$work/execd-record.bak"
+jq -c 'del(.procStart)' "$work/execd-record.bak" > "$execd_record"
 execd_as ex-1 "$exec_ms" "Thu Jan  1 00:00:07 1970"
 check "nor does a stale entry of its session whose pid now runs another process" [ "$(claim_state "$execd_record")" = gone ]
 check "  which leaves its role vacant" [ "$(role_liveness "$execd_record")" = vacant ]
@@ -3058,6 +3062,9 @@ jq -nc --argjson pid "$p_ex" --argjson at "$exec_ms" --arg cwd "$execd" \
   '{pid: $pid, startedAt: $at, sessionId: "ex-1", cwd: $cwd, name: "exec-holder"}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ex.json"
 check "  as does one an earlier Claude Code wrote with no procStart, once its pid runs something else" \
   [ "$(role_liveness "$execd_record")" = vacant ]
+mv "$work/execd-record.bak" "$execd_record"
+check "  but a claim that records its process's procStart stays live beside that entry, its startedAt bumped" \
+  [ "$(claim_state "$execd_record")" = live ]
 
 # A Claude claim records its holder's procStart, so the process that claimed, not the registry's startedAt, is the holder.
 spawn; p_ps=$pid
@@ -3095,6 +3102,22 @@ jq -nc --argjson pid "$p_ps2" --argjson at "$(date +%s)000" --arg cwd "$psd" --a
   '{pid: $pid, startedAt: $at, sessionId: "ps-1", cwd: $cwd, name: "ps-holder", procStart: $ps}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ps2.json"
 check "  but live once its session runs on in another process, as after claude --resume" [ "$(role_liveness "$ps_record")" = live ]
 rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_ps2.json"
+mv "$work/ps-record.bak" "$ps_record"
+# Worker ownership and permission routing judge the claim's process the same way.
+jq -nc --argjson pid "$p_ps" --argjson at "$now_ms" --arg cwd "$psd" --arg ps "$(claude_proc_start "$p_ps")" \
+  '{pid: $pid, startedAt: $at, sessionId: "ps-cleared", cwd: $cwd, name: "ps-holder", procStart: $ps}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json"
+check "holds_process accepts the claim's own process under a new session id" holds_process "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json" "$ps_record"
+ps_scoped=$(holder_path "$(project_root "$psd")" ps-scope)
+jq -c '.scope = "ps-scope"' "$ps_record" > "$ps_scoped"
+jq -nc '{name: "ps-worker", spawner: "ps-holder", spawnerSession: "ps-1", spawnerScope: "ps-scope"}' > "$work/ps-worker.json"
+check "spawner_holding finds the claim whose process runs" [ "$(spawner_holding "$work/ps-worker.json" "$(project_root "$psd")")" = "$ps_scoped" ]
+cp "$ps_record" "$work/ps-record.bak"
+jq -c '.procStart = "Thu Jan  1 00:00:07 1970"' "$work/ps-record.bak" > "$ps_record"
+jq -c '.procStart = "Thu Jan  1 00:00:07 1970"' "$ps_scoped" > "$ps_scoped.tmp" && mv "$ps_scoped.tmp" "$ps_scoped"
+check "holds_process refuses a claim whose pid now runs another process" \
+  eval '! holds_process "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json" "$ps_record"'
+check "spawner_holding refuses it too" [ -z "$(spawner_holding "$work/ps-worker.json" "$(project_root "$psd")")" ]
+rm -f "$ps_scoped" "$work/ps-worker.json"
 mv "$work/ps-record.bak" "$ps_record"
 
 # Claude Code reads a watch's exit and wake through a socket pair per Stop hook, and its ends are close-on-exec.
