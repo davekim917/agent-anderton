@@ -3117,6 +3117,17 @@ jq -c '.procStart = "Thu Jan  1 00:00:07 1970"' "$ps_scoped" > "$ps_scoped.tmp" 
 check "holds_process refuses a claim whose pid now runs another process" \
   eval '! holds_process "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json" "$ps_record"'
 check "spawner_holding refuses it too" [ -z "$(spawner_holding "$work/ps-worker.json" "$(project_root "$psd")")" ]
+jq -nc --argjson pid "$p_ps" --argjson at "$(( $(date +%s) - $(proc_age "$p_ps") ))000" --arg cwd "$psd" \
+  '{pid: $pid, startedAt: $at, sessionId: "ps-1", cwd: $cwd, name: "ps-holder"}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json"
+check "holds_process refuses it though that pid's registry entry carries the claim's own session id" \
+  eval '! holds_process "$CLAUDE_CONFIG_DIR/sessions/$p_ps.json" "$ps_record"'
+check "  and so does spawner_holding" [ -z "$(spawner_holding "$work/ps-worker.json" "$(project_root "$psd")")" ]
+spawn; p_ps3=$pid
+jq -nc --argjson pid "$p_ps3" --argjson at "$now_ms" --arg cwd "$psd" --arg ps "$(claude_proc_start "$p_ps3")" \
+  '{pid: $pid, startedAt: $at, sessionId: "ps-1", cwd: $cwd, name: "ps-holder", procStart: $ps}' > "$CLAUDE_CONFIG_DIR/sessions/$p_ps3.json"
+check "  while its session resumed in another process still holds for both" \
+  eval 'holds_process "$CLAUDE_CONFIG_DIR/sessions/$p_ps3.json" "$ps_record" && [ "$(spawner_holding "$work/ps-worker.json" "$(project_root "$psd")")" = "$ps_scoped" ]'
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_ps3.json"
 rm -f "$ps_scoped" "$work/ps-worker.json"
 mv "$work/ps-record.bak" "$ps_record"
 

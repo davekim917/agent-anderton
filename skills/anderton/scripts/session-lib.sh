@@ -915,8 +915,18 @@ holds_process() {
       elif ($r.sessionId // "") != "" and $r.sessionId == $s.sessionId then "session"
       elif $r.pid != null and $r.pid == $s.pid then ($r.pid | tostring)
       else "" end' 2>/dev/null) || return 1
-  case $p in session) return 0 ;; '') return 1 ;; esac
-  claim_process_live "$2"
+  case $p in
+    session) ! claim_pid_refuted "$2" "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ;;
+    '') return 1 ;;
+    *) claim_process_live "$2" ;;
+  esac
+}
+
+# True when pid $2 is Claude claim $1's own and the claim records a procStart that pid no longer runs: a registry entry
+# there names the claim's session only because that entry outlived the claimer, whatever session id it carries.
+claim_pid_refuted() {
+  [ -n "$2" ] && [ "$2" = "$(jq -r '.pid // empty' "$1" 2>/dev/null)" ] &&
+    [ -n "$(jq -r '.procStart // empty' "$1" 2>/dev/null)" ] && ! claim_process_live "$1"
 }
 
 # True when a live Claude Code session carries Claude claim $1's session id, as one resumed in a new process does.
@@ -926,6 +936,7 @@ claim_session_live() {
   [ -n "$sid" ] || return 1
   for f in "$sessions"/*.json; do
     [ -f "$f" ] && [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ] || continue
+    if claim_pid_refuted "$1" "$(jq -r '.pid // empty' "$f")"; then continue; fi
     if registered_alive "$(jq -r '.pid // empty' "$f")" "$(jq -r '.startedAt // empty | floor' "$f")" \
       "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then return 0; fi
   done
