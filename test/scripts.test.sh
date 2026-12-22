@@ -86,7 +86,9 @@ case "$1 $2" in
     ;;
   "agent prompt")
     printf '%s' "$4" > "$FAKE_LOG.prompt"; printf '%s\n' "$3" > "$FAKE_LOG.prompt-target"; echo "$3" >> "$FAKE_LOG.prompts"
-    if [ -f "$FAKE_LOG.claude-session.$3" ]; then fake-prompt-transcript "$(cat "$FAKE_LOG.claude-session.$3")" "$(cat "$FAKE_LOG.tab-cwd")" "$4"; fi
+    # With $FAKE_HERDR_ENTER_LOST the brief stays in the input box until Enter is pressed again.
+    if [ -n "${FAKE_HERDR_ENTER_LOST:-}" ]; then printf '%s' "$4" > "$FAKE_LOG.input-box"
+    elif [ -f "$FAKE_LOG.claude-session.$3" ]; then fake-prompt-transcript "$(cat "$FAKE_LOG.claude-session.$3")" "$(cat "$FAKE_LOG.tab-cwd")" "$4"; fi
     ;;
   "agent list") cat "$FAKE_LOG.herdr-agents" 2>/dev/null || echo '{"result":{"agents":[]}}' ;;
   "agent get")
@@ -108,6 +110,10 @@ case "$1 $2" in
     ;;
   "agent send-keys")
     echo "$3 $4" >> "$FAKE_LOG.keys"
+    if [ "$4" = enter ] && [ -f "$FAKE_LOG.input-box" ]; then
+      fake-prompt-transcript "$(cat "$FAKE_LOG.claude-session.$3")" "$(cat "$FAKE_LOG.tab-cwd")" "$(cat "$FAKE_LOG.input-box")"
+      rm "$FAKE_LOG.input-box"
+    fi
     ;;
   "pane read")
     # agy's screen in pane $3: $FAKE_LOG.pane-screen.<pane>, else its input box empty.
@@ -1263,6 +1269,27 @@ check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
 check "recording its tab and herdr server, which retire.sh closes it in" [ "$(jq -r '"\(.launcher) \(.tab) \(.socket)"' "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")" = "herdr w9:t5 $work/herdr.sock" ]
 check "sending the brief to its pane, not to a name another agent can take" [ "$(cat "$FAKE_LOG.prompt-target")" = w9:p5 ]
 check "and recording that pane, whose title retire.sh reads for a Codex worker" [ "$(jq -r .pane "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")" = w9:p5 ]
+
+# herdr reports the brief sent even when a slow session took the Enter after it as pasted text, leaving it in the input box.
+agent_status() { printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s"}}}\n' "$work/herdr.sock" "$1" > "$FAKE_LOG.agent-get.w9:p5"; }
+: > "$FAKE_LOG.keys"
+agent_status idle
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t20 FAKE_HERDR_ENTER_LOST=1 "$scripts/spawn.sh" --model opus --effort high slow-start <<'BRIEF'
+Task.
+BRIEF
+check "a brief left in the input box gets Enter again, and the spawn then says it started" \
+  eval '[ "$status" -eq 0 ] && contains "Started worker" && [ "$(cat "$FAKE_LOG.keys")" = "w9:p5 enter" ]'
+: > "$FAKE_LOG.keys"
+agent_status blocked
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t21 FAKE_HERDR_ENTER_LOST=1 ANDERTON_START_WAIT=7 "$scripts/spawn.sh" --model opus --effort high never-begins <<'BRIEF'
+Task.
+BRIEF
+check "one that never begins fails the spawn, which says so" \
+  eval '[ "$status" -eq 1 ] && contains "has not begun its brief" && ! contains "Started worker"'
+check "with no Enter pressed while the session waits on a person" [ ! -s "$FAKE_LOG.keys" ]
+check "keeping its worktree and record" eval '[ -d "$work/wt-never-begins" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/never-begins.json" ]'
+rm -f "$FAKE_LOG.agent-get.w9:p5" "$FAKE_LOG.input-box" "$FAKE_LOG.keys"
+for n in slow-start never-begins; do run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" "$n"; done
 
 # A named project's Anderton puts its own name on its workers' tabs, and retire.sh still finds and closes them.
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project tabs >/dev/null)
@@ -3723,6 +3750,17 @@ You are a worker the Anderton session \"rho-lead\" started for the task above, i
         message: {role: "user", content: [{type: "tool_result", tool_use_id: ($id + "-tool"), content: "{\"success\":true}"}]}}'
   } > "$t"
 }
+launched_worker() { # launched_worker <name> <session id>: a worker started 10m ago whose first message was not its brief
+  rho_worker "$1"
+  jq -c --arg id "$2" --arg at "$(iso $(($(date +%s) - 600)))" '.claudeLaunchId = $id | .startedAt = $at' \
+    "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json" > "$work/lw.tmp"
+  mv "$work/lw.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json"
+  fake-prompt-transcript "$2" "$work/wt-$1" "Also look at the example export."
+}
+launched_worker unbegun ub-1
+launched_worker begun-late bl-1
+fake-prompt-transcript bl-1 "$work/wt-begun-late" "Task.
+You are a worker the Anderton session \"earlier-lead\" started for the task above, in $work/wt-begun-late."
 finished_worker fin-nopr fn-1
 finished_worker fin-pr fp-1
 git -C "$work/wt-fin-pr" checkout -q -b feat-fin-pr
@@ -3872,6 +3910,8 @@ finished_probe
 check "the watch's probe tells the Anderton of each finished worker" \
   eval 'contains "Worker fin-nopr has been idle 3" && contains "since its last report and is not closed. Its last line:" && contains "since its last report and is not closed, PR open." && ! contains "fin-told"'
 check "  ready to retire or not" contains "Worker fin-merged has been idle"
+check "  and of one that has not begun its brief, though it took another message, but not of one that has" \
+  eval 'contains "Worker unbegun was started 1" && contains "m ago and has not begun its brief." && ! contains "begun-late"'
 check "  but not one waiting on a person" eval '! contains "fin-blocked"'
 mv "$probe_stage"/* "$probe_state"/
 finished_probe

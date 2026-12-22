@@ -108,7 +108,13 @@ case "$1 $2" in
     printf '%s\n' "${HERDR_SOCKET_PATH:-}" "$@" > "$FIXTURE_HERDR_LOG"
     echo '{"result":{"tab":{"tab_id":"w5:t9"},"root_pane":{"pane_id":"w5:p9"}}}'
     ;;
-  "agent start" | "agent prompt") ;;
+  "agent start") while [ $# -gt 0 ]; do if [ "$1" = --session-id ]; then echo "$2" > "$FIXTURE_HERDR_LOG.session"; fi; shift; done ;;
+  "agent prompt")
+    # The turn the brief begins, in the transcript of the session started there.
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/herdr"
+    jq -nc --arg sid "$(cat "$FIXTURE_HERDR_LOG.session")" --arg text "$4" '{type: "user", sessionId: $sid, message: {role: "user", content: $text}}' \
+      > "$CLAUDE_CONFIG_DIR/projects/herdr/$(cat "$FIXTURE_HERDR_LOG.session").jsonl"
+    ;;
   *) printf '%s\n' "$*" >> "$FIXTURE_HERDR_LOG.other"; exit 1 ;;
 esac
 STUB

@@ -701,6 +701,21 @@ def long_subagents(directory, limit, state, stage, now=None):
             (stage / bookmark).write_text(started + "\n")
 
 
+def brief_taken(worker, home):
+    """Whether the brief spawn.sh sent is a prompt in the transcript of the session it started, whatever arrived before
+    it. The Anderton's name in the brief is not compared: another can take the worker over."""
+    launch = worker["claudeLaunchId"]
+    if not re.fullmatch(r"[a-zA-Z0-9-]+", launch):
+        raise ValueError("the record's launch id is not a session id")
+    opens, ends = 'You are a worker the Anderton session "', f'" started for the task above, in {worker["dir"]}.'
+    for path in (home / "projects").glob(f"*/{launch}.jsonl"):
+        for event in transcript_events({"claudeSession": {"id": launch, "transcript": str(path)}}):
+            if event.get("type") == "user" and any(line.startswith(opens) and line.endswith(ends) for line in
+                                                   entry_text((event.get("message") or {}).get("content")).splitlines()):
+                return True
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -729,6 +744,9 @@ def main():
     finished.add_argument("--home", type=Path, required=True)
     finished.add_argument("--cache-in", type=Path)
     finished.add_argument("--cache-out", type=Path)
+    taken = commands.add_parser("brief-taken")
+    taken.add_argument("record", type=Path)
+    taken.add_argument("--home", type=Path, required=True)
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
     long = commands.add_parser("long-subagents")
@@ -775,6 +793,8 @@ def main():
     if args.command == "legacy-launch-matches":
         worker["claudeSession"] = {"id": args.transcript.stem, "transcript": str(args.transcript)}
         return 0 if legacy_launch_matches(worker) else 3
+    if args.command == "brief-taken":
+        return 0 if brief_taken(worker, args.home) else 3
     if args.command == "acknowledged":
         return 0 if acknowledged(worker) else 3
     if args.command == "sweep":
