@@ -12,8 +12,8 @@
 # warranted message from chatter.
 # It blocks (exit 2, the reason on stderr) and never prints a decision, so it cannot approve anything. The body runs in
 # a subshell that reports a block as 10, so a crash, which bash may report as 2, is read as allow. On any failure it
-# exits 0 and prints nothing. hooks.json sets onFailure to "continue" for the one failure this script cannot answer, its
-# own timeout: Claude Code otherwise refuses the send in a session that has run code.
+# exits 0 and prints nothing. Its timeout is not its own to answer: Claude Code then refuses the send in a session that
+# has run code, and lets it through in any other.
 
 input=$(cat)
 
