@@ -467,5 +467,5 @@ user's, give them the verdict with the request. Report only actions a command ac
 
 - `references/good-code.md`: the engineering bar. Read it in full at invocation.
 - `references/sources.md`: where the bar comes from, with dates and caveats.
-- If installed: `wwbd` for decisions before building, `wwed` for cutting scope,
+- If installed: `wwpd` for engineering decisions before building, `wwed` for cutting scope,
   `test-audit` for tests, `analytics-verify` for numbers sent to people.
