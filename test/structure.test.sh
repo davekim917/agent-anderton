@@ -68,6 +68,10 @@ jq -e '.hooks.PreToolUse | length == 2 and (map(.matcher) | sort) == ["Agent", "
   and (map(select(.matcher == "SendMessage"))[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))
   and (map(select(.matcher == "Agent"))[0].hooks[0].command | endswith("/skills/anderton/scripts/subagent-gate.sh\""))' \
   "$hooks" >/dev/null || fail "PreToolUse must run report-gate.sh on SendMessage and subagent-gate.sh on Agent only"
+# In a session that has run code, Claude Code refuses a call whose PreToolUse hook times out, unless onFailure says
+# otherwise: a slow host would then lose messages the gate never judged.
+jq -e '.hooks.PreToolUse[] | select(.matcher == "SendMessage") | .hooks[0] | .onFailure == "continue" and .timeout == 30' \
+  "$hooks" >/dev/null || fail "report-gate.sh must let a message through when it times out, after 30 seconds"
 # A PreToolUse hook that printed a decision could allow a call; each gate's only verdict is exit 2.
 for gate in report-gate.sh subagent-gate.sh; do
   ! grep -q 'permissionDecision\|"decision"\|"allow"' "$root/skills/anderton/scripts/$gate" ||

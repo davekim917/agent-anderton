@@ -4,7 +4,8 @@
 # Seconds since process $1 started, from POSIX `ps -o etime` ([[dd-]hh:]mm:ss); nothing when it is gone.
 proc_age() {
   local t d=0 h=0 m s a b c
-  t=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ') || true
+  t=$(ps -o etime= -p "$1" 2>/dev/null) || true
+  t=${t//[[:space:]]/}
   case $t in '' | *[!0-9:-]*) return 0 ;; esac
   case $t in *-*) d=${t%%-*}; t=${t#*-} ;; esac
   IFS=: read -r a b c <<EOF
@@ -18,10 +19,13 @@ EOF
 # where /proc exists, else ps lstart in the C locale and UTC. Nothing when it is gone.
 proc_start() {
   local t
+  local -a fields
   if [ -r "/proc/$1/stat" ]; then
-    t=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+    { t=$(< "/proc/$1/stat"); } 2>/dev/null || return 0
+    [ -n "$t" ] || return 0
     # The command name in field 2 can hold spaces and parentheses; field 3 follows its last ")".
-    printf '%s\n' "${t##*) }" | awk '{ print $20 }'
+    read -r -a fields <<< "${t##*) }"
+    printf '%s\n' "${fields[19]:-}"
     return 0
   fi
   t=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null) || return 0
@@ -758,14 +762,13 @@ claude_worker_identity_matches() {
 }
 
 claude_worker_identities() {
-  local sid=$1 pid=$2 started=$3 process_start="" result file
-  local -a args
+  local sid=$1 pid=$2 started=$3 process_start=""
   shift 3
   [ "$#" -gt 0 ] || return 0
   if [ "$#" -eq 1 ] && [ ! -f "$1" ]; then return 0; fi
   if [ -n "$pid" ]; then process_start=$(proc_start "$pid"); fi
   # shellcheck disable=SC2016 # jq expands the filter variables.
-  args=(-r --arg sid "$sid" --arg pid "$pid" --arg start "$started" --arg process "$process_start" '
+  jq_files -r --arg sid "$sid" --arg pid "$pid" --arg start "$started" --arg process "$process_start" '
     select(type == "object" and (.provider // "claude") == "claude")
     | select(($sid != "" and (.claudeLaunchId == $sid or .claudeSession.id == $sid or
         (.adopted == true and .sessionId == $sid))) or
@@ -773,13 +776,7 @@ claude_worker_identities() {
         (.pid | tostring) == $pid and ((.sessionStartedAt // "") | tostring | split(".")[0]) == $start) or
       ($process != "" and (.claudeSession.pid | tostring) == $pid and .claudeSession.procStart == $process))
     | input_filename
-    ')
-  if result=$(jq "${args[@]}" "$@" 2>/dev/null); then
-    if [ -n "$result" ]; then printf '%s\n' "$result"; fi
-    return
-  fi
-  # jq stops at the first malformed input, including one unrelated to this session.
-  for file; do jq "${args[@]}" "$file" 2>/dev/null || true; done
+    ' -- "$@"
 }
 
 live_claude_worker() {
@@ -1053,22 +1050,46 @@ has_ancestor() {
   return 1
 }
 
+# Runs jq with the arguments before "--" over those files after it that exist, in one process: on a loaded host,
+# starting one per file is most of what a hook spends. jq stops at the first malformed file, which can be one the
+# caller has no interest in, so then each is read alone.
+jq_files() {
+  local result file
+  local -a args=() files=()
+  while [ "$1" != -- ]; do args+=("$1"); shift; done
+  shift
+  for file; do if [ -f "$file" ]; then files+=("$file"); fi; done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  if result=$(jq "${args[@]}" "${files[@]}" 2>/dev/null); then
+    if [ -n "$result" ]; then printf '%s\n' "$result"; fi
+    return 0
+  fi
+  for file in "${files[@]}"; do jq "${args[@]}" "$file" 2>/dev/null || true; done
+}
+
+# The registry entries whose field $1 (sessionId or name) is $2, one per line: pid, startedAt in whole milliseconds and
+# procStart, joined by the unit separator, each empty when the entry lacks it.
+registered_sessions() {
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  jq_files -r --arg field "$1" --arg value "$2" 'select($value != "" and .[$field] == $value)
+    | [.pid // "", (.startedAt | if . == null then "" else floor end), .procStart // ""] | map(tostring) | join("\u001f")' \
+    -- "$sessions"/*.json
+}
+
 # The pid of the session whose id is $1, from its registration file, or nothing. A resumed session
 # runs as a new process under the same id, and a crashed one's file can outlive it, so a live entry wins.
 session_pid() {
-  local f p first=""
-  for f in "$sessions"/*.json; do
-    [ -e "$f" ] || continue
-    if [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$1" ]; then
-      p=$(jq -r '.pid // empty' "$f" 2>/dev/null)
-      [ -n "$p" ] || continue
-      if registered_alive "$p" "$(jq -r '.startedAt // empty | floor' "$f" 2>/dev/null)" "$(jq -r '.procStart // empty' "$f" 2>/dev/null)"; then
-        echo "$p"
-        return
-      fi
-      [ -n "$first" ] || first=$p
+  local p started start first=""
+  while IFS=$'\x1f' read -r p started start; do
+    [ -n "$p" ] || continue
+    if registered_alive "$p" "$started" "$start"; then
+      echo "$p"
+      return
     fi
-  done
+    [ -n "$first" ] || first=$p
+  done <<EOF
+$(registered_sessions sessionId "$1")
+EOF
   if [ -n "$first" ]; then echo "$first"; fi
 }
 
@@ -1126,16 +1147,17 @@ holder_path() {
 # A claim that records its holder's procStart is judged by that alone (claim_process_live), not the registry's startedAt,
 # which an in-place update rewrites.
 is_holder() {
+  local claimed
   if [ ! -f "$1" ] || [ ! -f "$2" ]; then return 1; fi
-  jq -en --slurpfile reg "$1" --slurpfile rec "$2" '
+  claimed=$(jq -rn --slurpfile reg "$1" --slurpfile rec "$2" '
     $reg[0] as $s | $rec[0] as $r
-    | ($r.provider // "claude") == "claude" and $s.pid == $r.pid
+    | if ($r.provider // "claude") == "claude" and $s.pid == $r.pid
       and ((($r.sessionId // "") != "" and $s.sessionId == $r.sessionId)
            or (if $s.startedAt == null then true
                elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
                else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
-               end))' >/dev/null 2>&1 || return 1
-  if [ -n "$(jq -r '.procStart // empty' "$2" 2>/dev/null)" ]; then
+               end)) then $r.procStart // "" else error("not the holder") end' 2>/dev/null) || return 1
+  if [ -n "$claimed" ]; then
     claim_process_live "$2"
   else
     registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
@@ -1146,9 +1168,9 @@ is_holder() {
 # one; any live process for a claim an earlier version wrote without it.
 claim_process_live() {
   local p claimed
-  p=$(jq -r '.pid // empty' "$1" 2>/dev/null) || return 1
+  claimed=$(jq -r '"\(.pid // "") \(.procStart // "")"' "$1" 2>/dev/null) || return 1
+  p=${claimed%% *} claimed=${claimed#* }
   case $p in '' | *[!0-9]*) return 1 ;; esac
-  claimed=$(jq -r '.procStart // empty' "$1" 2>/dev/null) || return 1
   # ps decides that it runs, as registered_alive does: without it liveness is uncertain, never confirmed.
   [ -n "$(proc_age "$p")" ] || return 1
   [ -z "$claimed" ] || process_start_matches "$p" "$claimed"
@@ -1237,12 +1259,9 @@ holder_record() {
 
 # Every holder record in project $1: the project's role and each named scope's.
 project_holders() {
-  local f
   holder_record "$1"
-  for f in "$holders"/*.json; do
-    [ -f "$f" ] || continue
-    if [ "$(jq -r 'select(.scope != null) | .root' "$f" 2>/dev/null || true)" = "$1" ]; then printf '%s\n' "$f"; fi
-  done
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  jq_files -r --arg root "$1" 'select(.scope != null and .root == $root) | input_filename' -- "$holders"/*.json
 }
 
 # True once `claude agents` lists no session named $1, after waiting up to 5 seconds for one that is exiting.

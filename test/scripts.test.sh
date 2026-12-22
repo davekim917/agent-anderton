@@ -2052,6 +2052,47 @@ send eea-1 "$epsilon" eta-ops '"RESULT: the export fix is merged, https://exampl
 check "though not to the same process once it runs a new session, after /clear" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
 
+# A busy host has dozens of sessions and holders. The gate must not start a process for each: under load that ran it past
+# its timeout, and Claude Code refused the sends.
+mkdir -p "$work/counted"
+real_jq=$(command -v jq) real_ps=$(command -v ps)
+printf '#!/bin/sh\necho jq >> "%s"\nexec "%s" "$@"\n' "$work/counted/log" "$real_jq" > "$work/counted/jq"
+printf '#!/bin/sh\necho ps >> "%s"\nexec "%s" "$@"\n' "$work/counted/log" "$real_ps" > "$work/counted/ps"
+chmod +x "$work/counted/jq" "$work/counted/ps"
+starts() { # starts <gate arguments>: the gate's verdict in $status, and the jq and ps processes it started in $started
+  : > "$work/counted/log"
+  gate_input=$("$real_jq" -nc --arg sid "$1" --arg cwd "$2" --arg to "$3" --arg msg "$4" \
+    '{session_id: $sid, cwd: $cwd, hook_event_name: "PreToolUse", tool_input: {to: $to, message: $msg}}')
+  set +e
+  out=$(printf '%s' "$gate_input" | PATH="$work/counted:$PATH" "$scripts/report-gate.sh" 2>&1)
+  status=$?
+  set -e
+  started=$(grep -c . "$work/counted/log")
+}
+starts eea-1 "$epsilon" eta-ops "The export moved to Friday."
+peer_few=$started
+starts eew-1 "$epsilon" epsilon-fleet-a "Still waiting on CI."
+worker_few=$started
+for n in $(seq 1 20); do
+  # Above any pid Linux or macOS gives a process.
+  session "$((9000000 + n))" "crowd-$n" "$epsilon" "crowd-$n"
+  "$real_jq" -nc --argjson pid "$((9000000 + n))" --arg root "$epsilon" --arg n "$n" \
+    '{pid: $pid, sessionId: "crowd-\($n)", root: $root, scope: "crowd-\($n)", name: "crowd-\($n)"}' \
+    > "$CLAUDE_CONFIG_DIR/anderton/crowd-$n.json"
+done
+starts eea-1 "$epsilon" eta-ops "The export moved to Friday."
+check "an Anderton's message to another starts no more processes with 20 more sessions and holders ($peer_few, $started)" \
+  eval '[ "$status" -eq 0 ] && [ "$peer_few" -gt 0 ] && [ "$started" -eq "$peer_few" ]'
+starts eew-1 "$epsilon" epsilon-fleet-a "Still waiting on CI."
+check "nor does a worker's, still held without its kind ($worker_few, $started)" \
+  eval '[ "$status" -eq 2 ] && [ "$worker_few" -gt 0 ] && [ "$started" -eq "$worker_few" ]'
+# One unreadable file among them hides none of the others.
+printf '{"pid":' > "$CLAUDE_CONFIG_DIR/sessions/9000000.json"
+printf '{"pid":' > "$CLAUDE_CONFIG_DIR/anderton/crowd-0.json"
+gate eew-1 "$epsilon" epsilon-fleet-a '"Still waiting on CI."'
+check "with a registry entry and a holder record cut short, a worker's acknowledgement is still held" [ "$status" -eq 2 ]
+rm -f "$CLAUDE_CONFIG_DIR"/sessions/90000??.json "$CLAUDE_CONFIG_DIR"/anderton/crowd-*.json
+
 # Without ps, a holder cannot be proven live, so nothing is held, a scope's holder's repeat included.
 send eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
 mkdir -p "$work/nops"
