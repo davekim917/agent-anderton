@@ -24,7 +24,7 @@ proc_start() {
     { t=$(< "/proc/$1/stat"); } 2>/dev/null || return 0
     [ -n "$t" ] || return 0
     # The command name in field 2 can hold spaces and parentheses; field 3 follows its last ")".
-    read -r -a fields <<< "${t##*) }"
+    IFS=' ' read -r -a fields <<< "${t##*) }"
     printf '%s\n' "${fields[19]:-}"
     return 0
   fi
@@ -1072,7 +1072,7 @@ jq_files() {
 registered_sessions() {
   # shellcheck disable=SC2016 # jq expands the filter variables.
   jq_files -r --arg field "$1" --arg value "$2" 'select($value != "" and .[$field] == $value)
-    | [.pid // "", (.startedAt | if . == null then "" else floor end), .procStart // ""] | map(tostring) | join("\u001f")' \
+    | [.pid // "", (.startedAt | if type == "number" then floor else "" end), .procStart // ""] | map(tostring) | join("\u001f")' \
     -- "$sessions"/*.json
 }
 

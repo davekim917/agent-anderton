@@ -312,7 +312,7 @@ original_report_target() {
   local name=$1 original_pid=$2 original_sid=$3 file other started start sid_now name_now
   file="$sessions/$original_pid.json"
   IFS=$'\x1f' read -r sid_now started start name_now <<EOF
-$(jq -r '[.sessionId // "", (.startedAt | if . == null then "" else floor end), .procStart // "", .name // ""]
+$(jq -r '[.sessionId // "", (.startedAt | if type == "number" then floor else "" end), .procStart // "", .name // ""]
   | map(tostring) | join("\u001f")' "$file" 2>/dev/null)
 EOF
   [ "$sid_now" = "$original_sid" ] && registered_alive "$original_pid" "$started" "$start" || return 1

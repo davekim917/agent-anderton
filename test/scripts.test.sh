@@ -2069,6 +2069,9 @@ starts() { # starts <gate arguments>: the gate's verdict in $status, and the jq 
   set -e
   started=$(grep -c . "$work/counted/log")
 }
+# As spawn.sh records a worker now; a record without the scope reads each holder before its spawner's.
+cp "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json" "$work/eps-worker.bak"
+jq -c '.spawnerScope = "fleet-a" | .spawnerSession = "eea-1"' "$work/eps-worker.bak" > "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json"
 starts eea-1 "$epsilon" eta-ops "The export moved to Friday."
 peer_few=$started
 starts eew-1 "$epsilon" epsilon-fleet-a "Still waiting on CI."
@@ -2092,6 +2095,7 @@ printf '{"pid":' > "$CLAUDE_CONFIG_DIR/anderton/crowd-0.json"
 gate eew-1 "$epsilon" epsilon-fleet-a '"Still waiting on CI."'
 check "with a registry entry and a holder record cut short, a worker's acknowledgement is still held" [ "$status" -eq 2 ]
 rm -f "$CLAUDE_CONFIG_DIR"/sessions/90000??.json "$CLAUDE_CONFIG_DIR"/anderton/crowd-*.json
+mv "$work/eps-worker.bak" "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json"
 
 # Without ps, a holder cannot be proven live, so nothing is held, a scope's holder's repeat included.
 send eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
