@@ -11,6 +11,10 @@ import unittest
 from unittest.mock import patch
 
 
+# As env.sh does for the shell suites.
+for inherited in [name for name in os.environ if name.startswith("ANDERTON_")]:
+    del os.environ[inherited]
+
 path = Path(__file__).resolve().parents[1] / "skills/anderton/scripts/codex-worker.py"
 sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location("codex_worker", path)

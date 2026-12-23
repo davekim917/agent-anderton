@@ -6,6 +6,8 @@
 # it does in Claude Code.
 # Bash 3.2 and BSD userland, like the scripts it drives.
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 scripts="$here/../skills/anderton/scripts"
@@ -19,8 +21,6 @@ cleanup() {
 }
 trap cleanup EXIT
 export CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff" HOME="$work/home" CODEX_HOME="$work/codex"
-unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX HERDR_ENV HERDR_SOCKET_PATH HERDR_PANE_ID HERDR_WORKSPACE_ID \
-  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
 mkdir -p "$CLAUDE_CONFIG_DIR/sessions" "$HOME" "$CODEX_HOME" "$work/bin"
 printf '#!/usr/bin/env bash\necho "[]"\n' > "$work/bin/claude"
 chmod +x "$work/bin/claude"
