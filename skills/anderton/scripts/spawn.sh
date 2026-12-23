@@ -572,7 +572,7 @@ else
   # parses each argument: one ending in ";" ends the command unless written "\;", and -c expands formats, so "#" is "##".
   # The brief follows --, since it can start with a dash. tmux refuses a command of 16 KB or more, so a long brief goes by
   # file, which the window's shell reads and removes before it becomes the worker.
-  if [ "$(printf '%s' "$brief" | wc -c)" -gt 12000 ]; then
+  if [ "$(printf '%s' "$* $brief $config_env $dir" | wc -c)" -gt 12000 ]; then
     (umask 077 && printf '%s' "$brief" > "$brief_file") || failed "Could not write the brief to $brief_file."
     # shellcheck disable=SC2016 # the window's shell expands it
     set -- sh -c 'brief=$(cat "$0") && rm -f "$0" && exec "$@" "$brief"' "$brief_file" "$provider" "$@" --

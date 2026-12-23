@@ -219,8 +219,11 @@ EOF
     echo "Codex worker '$name' may still be running or have an undelivered direction. Check its status before retiring." >&2
     exit 1
   fi
-  if [ -n "$id" ] && "$scripts/codex-worker.py" state "$record" 2>/dev/null | jq -e '.type == "systemError"' >/dev/null 2>&1; then
-    echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user."
+  if [ -n "$id" ]; then
+    case $("$scripts/codex-worker.py" last-turn "$record" 2>/dev/null || echo unread) in
+      failed) echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user." ;;
+      unread) echo "Whether the last turn of '$name' failed could not be read. Tell the user." ;;
+    esac
   fi
 elif [ "$provider" != agy ] && ! command -v claude >/dev/null 2>&1; then
   echo "retire.sh needs the claude CLI to stop '$name' first." >&2

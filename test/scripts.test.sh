@@ -4341,7 +4341,7 @@ if [ "$1" = message ]; then
   printf '%s\n' "$@" >>"$FAKE_LOG.direction"
   exit "${FAKE_DIRECTION_EXIT:-0}"
 fi
-if [ "$1" = state ] && [ -n "${FAKE_STATE:-}" ]; then printf '{"type":"%s"}\n' "$FAKE_STATE"; exit 0; fi
+if [ "$1" = last-turn ]; then echo "${FAKE_LAST_TURN:-completed}"; exit 0; fi
 if [ "$1" = state ]; then
   [ -d "$2.lock" ] && [ "${3:-}" = --prune ] || exit 1
   echo '{"type":"idle"}'
@@ -4414,7 +4414,10 @@ echo "$p_dead" >"$cx_lock/pid"
 cx_retire cx-tab
 check "a lock whose process was killed outright is refused by name, with the way out" \
   eval '[ "$status" -eq 1 ] && contains "$cx_lock was left by process $p_dead, which is gone. Remove it and rerun." && [ -d "$cx_lock" ]'
-echo $$ >"$cx_lock/pid"
+echo "$$ 1" >"$cx_lock/pid"
+cx_retire cx-tab
+check "and so is one whose process id another process has taken since" eval '[ "$status" -eq 1 ] && contains "left by process $$, which is gone"'
+echo "$$ $(proc_start $$)" >"$cx_lock/pid"
 cx_retire cx-tab
 check "and one a running process holds names that process" eval '[ "$status" -eq 1 ] && contains "(process $$). Rerun once it ends."'
 rm -r "$cx_lock"
@@ -4496,7 +4499,7 @@ jq -c --arg id "$cx_thread" '. + {provider: "codex", launcher: "tmux", id: $id, 
   "$CLAUDE_CONFIG_DIR/anderton/workers/cx-failed.json" >"$work/cx.tmp"
 mv "$work/cx.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/cx-failed.json"
 printf '#!/usr/bin/env bash\necho "%s"\n' "$CLAUDE_CONFIG_DIR/anderton/workers/cx-failed.json" >"$codexdir/waiting.sh"
-cx_retire cx-failed FAKE_STATE=systemError
+cx_retire cx-failed FAKE_LAST_TURN=failed
 check "one whose last turn failed is retired too, saying that it failed" \
   eval '[ "$status" -eq 0 ] && contains "The last turn of '"'"'cx-failed'"'"' failed" && [ ! -e "$work/wt-cx-failed" ]'
 cp "$work/waiting.keep" "$codexdir/waiting.sh"

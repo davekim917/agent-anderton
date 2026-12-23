@@ -501,6 +501,15 @@ class WorkerTest(unittest.TestCase):
         self.client.queue = [{"id": "next"}]
         self.assertFalse(worker_api.is_inactive(self.client, self.worker))
 
+    def test_last_turn_says_how_the_latest_turn_ended_even_once_its_thread_is_unloaded(self):
+        self.record.write_text(json.dumps(self.worker))
+        self.client.info["status"] = {"type": "notLoaded"}
+        for turns, expected in (([{"id": "new", "status": "failed"}, {"id": "old", "status": "completed"}], "failed"), ([], "none")):
+            self.client.turns = turns
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertFalse(self.worker_command("last-turn"))
+            self.assertEqual(expected, out.getvalue().strip())
+
     def test_waits_for_the_matching_direction_to_complete(self):
         self.worker["codexDirection"] = {"id": "direction-id", "previousTurn": "previous"}
         self.client.turns = [{"id": "new", "status": "inProgress"}]

@@ -1942,16 +1942,16 @@ cleanup_anderton_locks() {
 # A process killed outright leaves its lock behind. Like take_repository_lock's directory, a dead holder's is named, never
 # removed: that would race a process that has just taken it.
 lock_worker() {
-  local owner
+  local owner="" start=""
   codex_worker_lock="$1.lock"
   if ! mkdir -- "$codex_worker_lock" 2>/dev/null; then
-    owner=$(cat "$codex_worker_lock/pid" 2>/dev/null || true)
+    { read -r owner start < "$codex_worker_lock/pid"; } 2>/dev/null || true
     if [ -z "$owner" ]; then
       echo "A worker operation already holds $codex_worker_lock. If none is running, remove it and rerun." >&2
-    elif [ -z "$(proc_age "$owner")" ]; then
-      echo "$codex_worker_lock was left by process $owner, which is gone. Remove it and rerun." >&2
-    else
+    elif process_start_matches "$owner" "$start"; then
       echo "A worker operation already holds $codex_worker_lock (process $owner). Rerun once it ends." >&2
+    else
+      echo "$codex_worker_lock was left by process $owner, which is gone. Remove it and rerun." >&2
     fi
     return 1
   fi
@@ -1959,7 +1959,7 @@ lock_worker() {
   trap 'cleanup_anderton_locks' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  echo $$ > "$worker_lock/pid"
+  echo "$$ $(proc_start $$)" > "$worker_lock/pid"
 }
 
 # The claim lock is flock where the system has it: the kernel releases it when the claim exits, so it
