@@ -219,6 +219,9 @@ EOF
     echo "Codex worker '$name' may still be running or have an undelivered direction. Check its status before retiring." >&2
     exit 1
   fi
+  if [ -n "$id" ] && "$scripts/codex-worker.py" state "$record" 2>/dev/null | jq -e '.type == "systemError"' >/dev/null 2>&1; then
+    echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user."
+  fi
 elif [ "$provider" != agy ] && ! command -v claude >/dev/null 2>&1; then
   echo "retire.sh needs the claude CLI to stop '$name' first." >&2
   exit 1
@@ -394,7 +397,7 @@ if [ "$launcher" = bg ] && ! claude rm "$id" >/dev/null 2>&1; then
   exit 1
 fi
 emit_worker_done "$record"
-rm -f "$record" "${record%.json}.agy-config" "$hold_file"
+rm -f "$record" "${record%.json}.agy-config" "${record%.json}.brief" "$hold_file"
 # Earlier versions kept a last-report file beside each worker record.
 find "$holders/workers" -maxdepth 1 -name '*.last-report' -exec rm -f {} + 2>/dev/null || true
 echo "Retired '$name'.${ended:+ Open items: $ended}"

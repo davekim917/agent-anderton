@@ -322,7 +322,7 @@ def is_inactive(client, worker, directions_only=False, reconcile=True):
         return True
     if client.call("thread/queue/list", {"threadId": worker["id"], "limit": 1})["data"]:
         return False
-    return read_thread(client, worker)["status"]["type"] in {"idle", "notLoaded"}
+    return read_thread(client, worker)["status"]["type"] in QUIET_AFTER_FAILURE
 
 
 def pending_directions(worker):

@@ -495,6 +495,12 @@ class WorkerTest(unittest.TestCase):
         with patch.object(self.client, "call", side_effect=starts_between_queue_and_status):
             self.assertFalse(worker_api.is_inactive(self.client, self.worker))
 
+    def test_a_registered_worker_whose_last_turn_failed_is_inactive_like_an_idle_one(self):
+        self.client.info["status"] = {"type": "systemError"}
+        self.assertTrue(worker_api.is_inactive(self.client, self.worker))
+        self.client.queue = [{"id": "next"}]
+        self.assertFalse(worker_api.is_inactive(self.client, self.worker))
+
     def test_waits_for_the_matching_direction_to_complete(self):
         self.worker["codexDirection"] = {"id": "direction-id", "previousTurn": "previous"}
         self.client.turns = [{"id": "new", "status": "inProgress"}]
