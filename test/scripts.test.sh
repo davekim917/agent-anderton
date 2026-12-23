@@ -2094,6 +2094,11 @@ printf '{"pid":' > "$CLAUDE_CONFIG_DIR/sessions/9000000.json"
 printf '{"pid":' > "$CLAUDE_CONFIG_DIR/anderton/crowd-0.json"
 gate eew-1 "$epsilon" epsilon-fleet-a '"Still waiting on CI."'
 check "with a registry entry and a holder record cut short, a worker's acknowledgement is still held" [ "$status" -eq 2 ]
+# A holder record that is broken after a valid start makes no one an Anderton.
+{ jq -c --arg root "$epsilon" '{pid, startedAt, sessionId, root: $root, scope: "crowd-0"}' "$CLAUDE_CONFIG_DIR/sessions/$p_eo.json"; printf '{'; } \
+  > "$CLAUDE_CONFIG_DIR/anderton/crowd-0.json"
+gate eeo-1 "$epsilon" epsilon-host '"Still waiting on CI."'
+check "and one broken after a valid start gives its session no role: its acknowledgement is held" [ "$status" -eq 2 ]
 rm -f "$CLAUDE_CONFIG_DIR"/sessions/90000??.json "$CLAUDE_CONFIG_DIR"/anderton/crowd-*.json
 mv "$work/eps-worker.bak" "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json"
 
