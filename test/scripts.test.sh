@@ -1191,6 +1191,18 @@ check "so does a RESULT: that arrives then with an item open, though it also say
   eval '[ "$status" -eq 4 ] && contains "  - the logout path" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-late" ]'
 rm -f "$work/late-message" "$work/late-message.done" "$work/late-line"
 hc_retire hc-late --ended "logout path: dropped, not ours" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+hc_spawn hc-long
+long_item=$(printf 'x%.0s' {1..210})
+hc_report false "\\nOpen: ${long_item}one"
+jq -nc --arg sid "$hc_sid" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" --arg item "${long_item}two" '{type: "assistant", sessionId: $sid,
+  uuid: "hc-long-1", timestamp: $at, message: {content: [{type: "tool_use", id: "send-long", name: "SendMessage",
+    input: {to: "lead-session", message: "RESULT: done\nOpen: \($item)"}}]}}' >"$work/late-line"
+printf 'cat %q >>%q\n' "$work/late-line" "$hc_t" >"$work/late-message"
+hc_retire_late hc-long --ended "one: dropped, not ours"
+check "and one that differs from the item --ended answered for only past what is shown" \
+  eval '[ "$status" -eq 4 ] && contains "  - $(printf "x%.0s" {1..200})" && ! contains "xtwo" && [ -d "$work/wt-hc-long" ]'
+rm -f "$work/late-message" "$work/late-message.done" "$work/late-line"
+hc_retire hc-long --ended "two: dropped, not ours"
 
 hc_spawn hc-partial
 hc_report

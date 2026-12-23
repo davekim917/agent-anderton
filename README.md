@@ -793,8 +793,13 @@ line at all. `Open: none` passes. `--ended "<text>"` says how each item ended (a
 a drop with the reason), and `retire.sh` prints it back. Every brief asks for that line; a worker started before it did
 needs `--ended` once. Releasing an adopted session checks the same, but is not held when its conversation cannot be read,
 since it keeps running. A worker with no `RESULT:` passes, and so does one whose conversation cannot be read once
-`--reviewed-through` covers it. `waiting.sh` lists a worker held for this under
-`Finished, open items` instead of `Ready to retire`.
+`--reviewed-through` covers it. When only the last `RESULT:` cannot be read, the worker is held and `--ended` clears it. `waiting.sh` lists a worker held for this under
+`Finished, open items` instead of `Ready to retire`. Known limits:
+- The last `Open:` line in a `RESULT:` counts, so an old status quoted after it replaces it. A numbered `3. Open:` line
+  is not read as one.
+- An adopted session's release right after its `/clear` may read the conversation before it.
+- A worker without commits, such as an audit, is in none of `waiting.sh`'s retirement lists. `retire.sh` still holds it.
+- Two `RESULT:`s without an `Open:` line, the second arriving while `retire.sh --ended` works, count as one.
 
 **Known limits, the held check:** it guards oversight, not an adversarial worker. A Codex worker's ledger of the
 Anderton's directions lives in its record, which a worker with write access to the worker registry can edit. The

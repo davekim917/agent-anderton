@@ -457,8 +457,8 @@ def open_items(text):
     first, after = lines[starts[-1]].partition(":")[2].strip(), range(starts[-1] + 1, len(lines))
     if re.fullmatch(r"none\.?", first, re.IGNORECASE):
         # A closing line may follow; a list item says otherwise.
-        return [lines[number][:200] for number in after if re.match(r"\s*([-+*•]|\d+[.)])\s", raw[number])]
-    items = [line[:200] for line in [first, *(lines[number] for number in after)] if line]
+        return [lines[number] for number in after if re.match(r"\s*([-+*•]|\d+[.)])\s", raw[number])]
+    items = [line for line in [first, *(lines[number] for number in after)] if line]
     return [] if len(items) == 1 and re.fullmatch(r"none\.?", items[0], re.IGNORECASE) else items or None
 
 

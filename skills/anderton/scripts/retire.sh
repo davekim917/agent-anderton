@@ -86,7 +86,7 @@ open_gate() {
   [ -n "$open" ] || return 0
   {
     echo "Not retiring '$name'. Open:"
-    printf '%s\n' "$open" | sed 's/^/  - /'
+    printf '%s\n' "$open" | open_item_lines '  '
     echo "Run: retire.sh $name${reviewed:+ --reviewed-through $reviewed} --ended \"<each one: the worker on it, the question asked, or dropped and why>\""
   } >&2
   exit 4

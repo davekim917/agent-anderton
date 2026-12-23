@@ -319,7 +319,7 @@ EOF
     left=$(worker_open_items "$r") || left="its last RESULT: could not be read"
     if [ -n "$left" ]; then
       open_lines="$open_lines- $name: $why
-$(printf '%s\n' "$left" | sed 's/^/    - /')
+$(printf '%s\n' "$left" | open_item_lines '    ')
 "
     else
       lines="$lines- $name: $why

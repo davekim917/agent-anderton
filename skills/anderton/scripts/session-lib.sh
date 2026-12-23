@@ -1824,7 +1824,9 @@ worker_gone() { # worker_gone <launcher> <socket> <tab> <name> [server] [label]:
 }
 
 # What the last RESULT: of worker $1 leaves open, one item a line, or that it does not say; nothing when it says none, when
-# there is no RESULT:, or for agy, which keeps no transcript to read. Fails when the conversation cannot be read.
+# there is no RESULT:, or for agy, which keeps no transcript to read. Fails when the conversation cannot be read. Items
+# are whole, so two are never taken for one: open_item_lines shortens them to show.
+open_item_lines() { sed 's/^\(.\{200\}\).*/\1/; s/^/'"$1"'- /'; } # open_item_lines <indent>
 worker_open_items() {
   local result
   case $(record_provider "$1") in
