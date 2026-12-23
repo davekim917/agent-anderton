@@ -143,8 +143,9 @@ codex_last_turn() {
   "$anderton_scripts/codex-worker.py" last-turn "$record" 2>/dev/null || echo "- unread"
 }
 # True while the Codex worker is inactive and no turn has come since conversation_gate last read its conversation: one can
-# start and end, or fail, between two looks.
+# start and end, or fail, between two looks, and one that cannot be read may have.
 codex_quiet() {
+  case $read_turn in *" unread") return 1 ;; esac
   "$anderton_scripts/codex-worker.py" inactive "$record" && [ "$(codex_last_turn)" = "$read_turn" ]
 }
 # conversation_gate: holds the retirement when the worker's conversation has a message since its last report from anyone
@@ -273,10 +274,7 @@ if [ "$launcher" != bg ] && [ "$provider" = codex ]; then
     echo "Could not confirm '$name' stopped ($launcher pane ${pane:-(none recorded)} in ${socket:-(no server recorded)}); kept its worktree and record." >&2
     exit 1
   fi
-  case $read_turn in
-    *" failed") echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user." ;;
-    *" unread") echo "Whether the last turn of '$name' failed could not be read. Tell the user." ;;
-  esac
+  case $read_turn in *" failed") echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user." ;; esac
   # The record names one home's daemon; the thread may have been opened on another account's since.
   if [ -n "$id" ] && held=$(codex_thread_home "$id") && [ "$held" != "$(cd "$(jq -r .codexHome "$record")" 2>/dev/null && pwd -P)" ]; then
     echo "'$name' (Codex $id) is open on $held's daemon, not the home its record names; kept its worktree and record." >&2

@@ -4347,6 +4347,7 @@ if [ "$1" = message ]; then
 fi
 # Its latest turn; with $FAKE_TURN_AFTER_SCAN, another that came and failed just after the second read.
 if [ "$1" = last-turn ]; then
+  [ -z "${FAKE_TURN_UNREAD:-}" ] || exit 1
   if [ -n "${FAKE_TURN_AFTER_SCAN:-}" ] && [ "$(cat "$FAKE_LOG.inbound" 2>/dev/null || echo 0)" -ge 2 ]; then echo "turn-2 failed"; exit 0; fi
   echo "turn-1 ${FAKE_LAST_TURN:-completed}"
   exit 0
@@ -4429,6 +4430,13 @@ check "and so is one whose process id another process has taken since" eval '[ "
 echo $$ >"$cx_lock/pid"
 cx_retire cx-tab
 check "but not a running process whose start was not recorded" eval '[ "$status" -eq 1 ] && contains "may still hold $cx_lock (process $$)" && ! contains "is gone"'
+spawn; p_holder=$pid
+echo "$p_holder" >"$cx_lock/pid"
+mkdir -p "$work/blind-ps"
+printf '#!/bin/sh\ncase "$*" in *"-p %s"*) exit 1 ;; esac\nexec /bin/ps "$@"\n' "$p_holder" >"$work/blind-ps/ps"
+chmod +x "$work/blind-ps/ps"
+cx_retire cx-tab PATH="$work/blind-ps:$PATH"
+check "nor one ps fails to show" eval '[ "$status" -eq 1 ] && contains "may still hold $cx_lock (process $p_holder)" && ! contains "is gone"'
 echo "$$ $(proc_start $$)" >"$cx_lock/pid"
 cx_retire cx-tab
 check "and one a running process holds names that process" eval '[ "$status" -eq 1 ] && contains "(process $$). Rerun once it ends."'
@@ -4475,6 +4483,9 @@ check "or one whose thread starts a turn after that read: the thread is checked 
 cx_retire cx-tab FAKE_TURN_AFTER_SCAN=1
 check "or one whose thread was sent a turn after that read that has failed since: its message is unread" \
   eval '[ "$status" -eq 1 ] && contains "became active while retiring" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
+cx_retire cx-tab FAKE_TURN_UNREAD=1
+check "or one whose latest turn cannot be read, since one may have come" \
+  eval '[ "$status" -eq 1 ] && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
 # The home its record names, which the account helper also finds its thread open on.
 cx_home=$(cd "$(mktemp -d /tmp/anderton-cxhome.XXXXXX)" && pwd -P)
 printf '#!/usr/bin/env bash\n[ "$1" = --locate-thread ] && [ "$2" = %s ] && { echo %s; exit 0; }\nexit 7\n' "$cx_thread" "$cx_home" >"$work/locate-same"

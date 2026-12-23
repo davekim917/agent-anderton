@@ -1948,7 +1948,8 @@ lock_worker() {
     { read -r owner start < "$codex_worker_lock/pid"; } 2>/dev/null || true
     if [ -z "$owner" ]; then
       echo "A worker operation already holds $codex_worker_lock. If none is running, remove it and rerun." >&2
-    elif now=$(proc_start "$owner"); [ -z "$(proc_age "$owner")" ] || { [ -n "$start" ] && [ -n "$now" ] && [ "$now" != "$start" ]; }; then
+    # kill, not ps: a ps that fails shows no process either.
+    elif now=$(proc_start "$owner"); case $(LC_ALL=C /bin/kill -0 "$owner" 2>&1) in *"No such process"*) true ;; *) false ;; esac || { [ -n "$start" ] && [ -n "$now" ] && [ "$now" != "$start" ]; }; then
       echo "$codex_worker_lock was left by process $owner, which is gone. Remove it and rerun." >&2
     else
       echo "A worker operation may still hold $codex_worker_lock (process $owner). Rerun once it ends." >&2
