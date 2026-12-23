@@ -314,7 +314,9 @@ EOF
         unreadable) why="$why, but git could not read its worktree, so retire.sh will keep it" ;;
       esac
     fi
-    left=$(worker_open_items "$r")
+    # The probe prints neither list.
+    [ -z "$finished_probe" ] || continue
+    left=$(worker_open_items "$r") || left="its last RESULT: could not be read"
     if [ -n "$left" ]; then
       open_lines="$open_lines- $name: $why
 $(printf '%s\n' "$left" | sed 's/^/    - /')

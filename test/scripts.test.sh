@@ -1010,6 +1010,8 @@ check "  naming each item and the flag" \
   eval 'contains "  - the export still times out" && contains "  - docs: one page is stale" && contains "retire.sh hc-open --ended"'
 hc_retire hc-open --ended " "
 check "  which takes no empty answer" eval '[ "$status" -eq 2 ] && [ -d "$work/wt-hc-open" ]'
+hc_retire hc-open --ended --reviewed-through
+check "  nor another flag as one" eval '[ "$status" -eq 2 ] && [ -d "$work/wt-hc-open" ]'
 hc_retire hc-open --ended "export: worker export-fix is on it; docs: dropped, the page goes away"
 check "  and retires it once each has an ending, saying so" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-open" ] &&
   contains "Open items: export: worker export-fix is on it; docs: dropped, the page goes away"'
@@ -1179,8 +1181,14 @@ hc_retire_late() { : >"$FAKE_LOG.killed"; run env FAKE_TMUX_KILL_ENDS=1 FAKE_TMU
 hc_retire_late hc-late
 check "a message that arrives after the first read, before the window closes, holds it: it is read again just before" \
   eval '[ "$status" -eq 4 ] && contains "the user: Hold on, one more thing." && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-late" ]'
+rm -f "$work/late-message.done"
+jq -nc --arg sid "$hc_sid" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" '{type: "assistant", sessionId: $sid, uuid: "hc-late-2", timestamp: $at,
+  message: {content: [{type: "tool_use", id: "send-late", name: "SendMessage", input: {to: "lead-session", message: "RESULT: done\nOpen: none\n- the logout path"}}]}}' >"$work/late-line"
+hc_retire_late hc-late --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+check "so does a RESULT: that arrives then with an item open, though it also says none" \
+  eval '[ "$status" -eq 4 ] && contains "  - the logout path" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-late" ]'
 rm -f "$work/late-message" "$work/late-message.done" "$work/late-line"
-hc_retire hc-late --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+hc_retire hc-late --ended "logout path: dropped, not ours" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 hc_spawn hc-partial
 hc_report
@@ -4130,7 +4138,7 @@ rm -f "$cx_record"
 # the title check and the worktree checks are retire.sh's own.
 codexdir="$work/codex-scripts"
 mkdir -p "$codexdir"
-cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$codexdir/"
+cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$scripts/claude-worker.py" "$codexdir/"
 cat >"$codexdir/waiting.sh" <<FAKE
 #!/usr/bin/env bash
 # The owned record first and another after a pause, as the real lister writes them one by one.
@@ -4153,6 +4161,8 @@ if [ "$1" = inbound-since-report ]; then
   echo '{"messages":[]}'
   exit 0
 fi
+# Its last RESULT:, none unless $FAKE_LAST_RESULT holds one.
+if [ "$1" = last-result ]; then printf '%s\n' "${FAKE_LAST_RESULT:-}"; exit "${FAKE_LAST_RESULT_EXIT:-0}"; fi
 if [ "$1" = message ]; then
   printf '%s\n' "$@" >>"$FAKE_LOG.direction"
   exit "${FAKE_DIRECTION_EXIT:-0}"
@@ -4204,6 +4214,13 @@ tmux_pane %21 "${cx_title}x"
 cx_retire cx-tab
 check "or one titled with a longer id that merely starts the same" eval '[ "$status" -eq 1 ] && contains "does not show thread" && [ ! -s "$FAKE_LOG.killed" ]'
 tmux_pane %21 "$cx_title"
+cx_retire cx-tab FAKE_LAST_RESULT="RESULT: PR ready
+Open:
+- the login page is slow"
+check "a Codex worker whose last RESULT: leaves an item open is held, naming it" \
+  eval '[ "$status" -eq 4 ] && contains "  - the login page is slow" && [ ! -s "$FAKE_LOG.killed" ]'
+cx_retire cx-tab FAKE_LAST_RESULT_EXIT=1
+check "and so is one whose last RESULT: cannot be read" eval '[ "$status" -eq 4 ] && contains "could not be read" && [ ! -s "$FAKE_LOG.killed" ]'
 for entrypoint in worker.sh codex-workers.sh; do
   (cd "$rho" && env CLAUDE_PID="$p_rl" CLAUDE_CODE_SESSION_ID=rl-1 FAKE_DIRECTION_EXIT=4 "$codexdir/$entrypoint" \
     message cx-tab '--literal direction') >"$work/direction.out" 2>&1 && status=0 || status=$?

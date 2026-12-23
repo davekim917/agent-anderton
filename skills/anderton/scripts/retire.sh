@@ -26,7 +26,7 @@ reviewed="" ended=""
 while [ $# -gt 0 ]; do
   case $1 in
     --reviewed-through) [ $# -ge 2 ] || usage; reviewed=$2; shift 2 ;;
-    --ended) case ${2:-} in *[![:space:]]*) ended=$2; shift 2 ;; *) usage ;; esac ;;
+    --ended) case ${2:-} in --*) usage ;; *[![:space:]]*) ended=$2; shift 2 ;; *) usage ;; esac ;;
     *) usage ;;
   esac
 done
@@ -74,10 +74,11 @@ if { [ -n "$mixed" ] || [ "$provider" = agy ]; } && ! worker_belongs "$record" "
   exit 1
 fi
 # Each open item ends in the turn its worker is retired: with a worker on it, a question to the user, or a drop with why.
+# $1 is what holds it when the conversation cannot be read; without it, that holds nothing.
 open_gate() {
   local open
   [ -z "$ended" ] || return 0
-  open=$(worker_open_items "$record")
+  open=$(worker_open_items "$record") || open=${1:-}
   [ -n "$open" ] || return 0
   {
     echo "Not retiring '$name'. Open:"
@@ -151,7 +152,7 @@ conversation_gate() {
   error=$(head -c 400 "$errors")
   rm -f "$errors"
   case $status in
-    0) rm -f "$hold_file" ;;
+    0) rm -f "$hold_file"; open_gate "its last RESULT: could not be read" ;;
     4) hold "it has messages since its last RESULT: to its Anderton, from someone other than that Anderton:" "$(printf '%s' "$found" | jq -c '.messages')" ;;
     *)
       [ -n "$reviewed" ] || hold "its conversation could not be read (${error:-no reason given}), so nothing shows it has no messages since its last report." "[]" "Read its conversation yourself"
@@ -164,7 +165,6 @@ conversation_gate() {
 }
 unread_noted=""
 conversation_gate
-open_gate
 
 mixed_claude_pane() {
   local registry sid pid
