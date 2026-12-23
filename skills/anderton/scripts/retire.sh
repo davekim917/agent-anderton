@@ -6,24 +6,27 @@
 # Before closing anything it reads the worker's conversation: a message there since its last RESULT: to its Anderton, from
 # anyone but that Anderton (the user in its tab, a voice relay, another session), holds the retirement, and so does a
 # conversation it cannot read. The hold is written beside the record for waiting.sh to list until it is cleared.
-# usage: retire.sh <name> [--reviewed-through <ISO time>]   Exit 0: retired. Exit 3: stopped, worktree kept.
-# Exit 4: held for messages since the last RESULT:; --reviewed-through clears those up to that time.
+# It holds too while that RESULT: leaves items open, or doesn't say: each needs an ending first.
+# usage: retire.sh <name> [--reviewed-through <ISO time>] [--ended <text>]   Exit 0: retired. Exit 3: stopped, worktree
+# kept. Exit 4: held, for messages since the last RESULT:, which --reviewed-through clears up to that time, or for open
+# items, which --ended clears by saying how each one ended.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools retire.sh
-usage() { echo "usage: retire.sh <name> [--reviewed-through <ISO time>]" >&2; exit 2; }
+usage() { echo "usage: retire.sh <name> [--reviewed-through <ISO time>] [--ended <how each open item ended>]" >&2; exit 2; }
 name="${1:-}"
 case $name in
   '' | -* | *[!a-z0-9-]*) usage ;;
 esac
 shift
-reviewed=""
+reviewed="" ended=""
 while [ $# -gt 0 ]; do
   case $1 in
     --reviewed-through) [ $# -ge 2 ] || usage; reviewed=$2; shift 2 ;;
+    --ended) case ${2:-} in --*) usage ;; *[![:space:]]*) ended=$2; shift 2 ;; *) usage ;; esac ;;
     *) usage ;;
   esac
 done
@@ -70,7 +73,26 @@ if { [ -n "$mixed" ] || [ "$provider" = agy ]; } && ! worker_belongs "$record" "
   echo "This Anderton does not own worker '$name'." >&2
   exit 1
 fi
+# Each open item ends in the turn its worker is retired: with a worker on it, a question to the user, or a drop with why.
+# $1 is what holds it when the conversation cannot be read; without it, that holds nothing. --ended answers for what was
+# open at the first look: a report that arrives while this works is held for again.
+open_gate() {
+  local open
+  open=$(worker_open_items "$record") || open=${1:-}
+  if [ -n "$ended" ] && [ "${answered-$open}" = "$open" ]; then
+    answered=$open
+    return 0
+  fi
+  [ -n "$open" ] || return 0
+  {
+    echo "Not retiring '$name'. Open:"
+    printf '%s\n' "$open" | open_item_lines '  '
+    echo "Run: retire.sh $name${reviewed:+ --reviewed-through $reviewed} --ended \"<each one: the worker on it, the question asked, or dropped and why>\""
+  } >&2
+  exit 4
+}
 if [ "$(jq -r '.adopted // false' "$record")" = true ]; then
+  open_gate
   if [ "$provider" = codex ]; then
     if ! worker_belongs "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")"; then
       echo "This Anderton does not own worker '$name'." >&2
@@ -92,7 +114,7 @@ if [ "$(jq -r '.adopted // false' "$record")" = true ]; then
   fi
   emit_worker_done "$record"
   rm -f "$record"
-  echo "Released '$name': it keeps running and no longer reports to $spawner."
+  echo "Released '$name': it keeps running and no longer reports to $spawner.${ended:+ Open items: $ended}"
   exit 0
 fi
 
@@ -122,7 +144,7 @@ conversation_gate() {
   local check errors status=0 found error
   case $provider in
     agy)
-      [ -n "$reviewed" ] || hold "agy keeps no transcript these scripts read, so nothing shows what it was told since its last report." "[]" "Read its pane"
+      [ -n "$reviewed" ] || hold "agy keeps no transcript these scripts read, so nothing shows what it was told since its last report." "[]" "Read its pane for those and for open items"
       return 0
       ;;
     codex) check=("$anderton_scripts/codex-worker.py" inbound-since-report "$record") ;;
@@ -134,7 +156,7 @@ conversation_gate() {
   error=$(head -c 400 "$errors")
   rm -f "$errors"
   case $status in
-    0) rm -f "$hold_file" ;;
+    0) rm -f "$hold_file"; open_gate "its last RESULT: could not be read" ;;
     4) hold "it has messages since its last RESULT: to its Anderton, from someone other than that Anderton:" "$(printf '%s' "$found" | jq -c '.messages')" ;;
     *)
       [ -n "$reviewed" ] || hold "its conversation could not be read (${error:-no reason given}), so nothing shows it has no messages since its last report." "[]" "Read its conversation yourself"
@@ -142,6 +164,7 @@ conversation_gate() {
         echo "Its conversation could not be read (${error:-no reason given}); retiring on your review through $reviewed alone." >&2
         unread_noted=1
       fi
+      open_gate
       ;;
   esac
 }
@@ -374,4 +397,4 @@ emit_worker_done "$record"
 rm -f "$record" "${record%.json}.agy-config" "$hold_file"
 # Earlier versions kept a last-report file beside each worker record.
 find "$holders/workers" -maxdepth 1 -name '*.last-report' -exec rm -f {} + 2>/dev/null || true
-echo "Retired '$name'."
+echo "Retired '$name'.${ended:+ Open items: $ended}"

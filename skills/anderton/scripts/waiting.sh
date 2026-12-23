@@ -202,7 +202,7 @@ never_began() { # never_began <record>: prints "<start time><TAB><seconds since>
 }
 ready_to_retire() {
   local r f name dir why at pid start pstart bname bcwd provider lines="" claude_ready=1 state idle line pr told key notice
-  local finished_lines="" unbegun_lines="" notices=""
+  local finished_lines="" unbegun_lines="" open_lines="" notices="" left
   # Without the list of background sessions, which have no registry entry, a busy one would read as idle.
   if ! agents_json=$(claude agents --json 2>/dev/null) || ! printf '%s' "$agents_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
     claude_ready=""
@@ -314,14 +314,26 @@ EOF
         unreadable) why="$why, but git could not read its worktree, so retire.sh will keep it" ;;
       esac
     fi
-    lines="$lines- $name: $why
+    # The probe prints neither list.
+    [ -z "$finished_probe" ] || continue
+    left=$(worker_open_items "$r") || left="its last RESULT: could not be read"
+    if [ -n "$left" ]; then
+      open_lines="$open_lines- $name: $why
+$(printf '%s\n' "$left" | open_item_lines '    ')
 "
+    else
+      lines="$lines- $name: $why
+"
+    fi
   done
   if [ -n "$finished_probe" ]; then
     printf '%s' "$notices"
     return
   fi
   if [ -n "$lines" ]; then printf '=== Ready to retire (run retire.sh <name>)\n%s' "$lines"; fi
+  if [ -n "$open_lines" ]; then
+    printf '=== Finished, open items (end each one, then retire.sh <name> --ended "<how each ended>")\n%s' "$open_lines"
+  fi
   if [ -n "$unbegun_lines" ]; then
     printf '=== Never began its brief (press Enter in its tab if the brief is in the input box, else retire.sh <name> and start it again)\n%s' "$unbegun_lines"
   fi

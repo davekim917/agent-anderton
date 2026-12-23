@@ -516,6 +516,16 @@ def record_sent_direction(worker, client_id):
     ledger["ids"] = [*ledger["ids"], client_id][-DIRECTION_LEDGER_SIZE:]
 
 
+def last_result(client, worker):
+    """The worker's last RESULT:, whole, or an empty string."""
+    read_thread(client, worker)
+    for turn in client.pages("thread/turns/list", threadId=worker["id"], sortDirection="desc", limit=20, itemsView="notLoaded"):
+        report = (final_report(client, worker["id"], turn["id"]) or "") if turn["status"] == "completed" else ""
+        if report.startswith("RESULT:"):
+            return report
+    return ""
+
+
 def inbound_since_report(client, worker, through_ms=None):
     """The user messages in the worker's thread since its last RESULT: that its Anderton did not send, oldest first:
     a completed turn whose final message is a RESULT: ends the scan; a question, a block or an answer does not. The Anderton's are its launch brief and the
@@ -750,6 +760,7 @@ def main():
     inbound = commands.add_parser("inbound-since-report")
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--reviewed-through")
+    commands.add_parser("last-result").add_argument("record", type=Path)
     for command in ("state", "inactive", "output", "message"):
         action = commands.add_parser(command)
         action.add_argument("record", type=Path)
@@ -853,6 +864,10 @@ def main():
             held = inbound_since_report(client, worker, through)
         print(json.dumps({"messages": held}))
         return 4 if held else 0
+    elif args.command == "last-result":
+        worker = json.loads(args.record.read_text())
+        with Codex(Path(worker["codexHome"])) as client:
+            print(last_result(client, worker))
     elif args.command == "resume-on":
         resume_on(json.loads(args.record.read_text()), args.home)
     elif args.command == "blocker-during-notice":

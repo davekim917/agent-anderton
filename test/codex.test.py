@@ -839,6 +839,21 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(4, self.inbound("--reviewed-through", "2026-11-18T11:06:40Z")[0])
         self.assertEqual((0, []), self.inbound("--reviewed-through", "2026-11-18T11:06:41Z"))
 
+    def test_the_last_result_is_read_whole_past_later_turns(self):
+        def last_result():
+            self.record.write_text(json.dumps(self.worker))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertFalse(self.worker_command("last-result"))
+            return out.getvalue().strip()
+
+        self.reported_launch()
+        self.client.items[self.worker["id"]][-1] = message("RESULT: PR ready\nOpen:\n- the login page is slow")
+        self.typed_turn("follow-up", "Anything else?", 1795000000250)
+        self.client.items["follow-up"][-1] = message("ANSWER: no")
+        self.assertEqual("RESULT: PR ready\nOpen:\n- the login page is slow", last_result())
+        self.client.items[self.worker["id"]][-1] = message("ANSWER: started")
+        self.assertEqual("", last_result())
+
     def test_a_typed_turn_still_running_holds_retirement(self):
         self.reported_launch()
         self.typed_turn("running", "Wait, check the staging logs first.", 1795000000250, status="inProgress")

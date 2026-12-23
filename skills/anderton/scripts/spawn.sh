@@ -304,7 +304,8 @@ brief="$brief
 ---
 You are a worker the Anderton session \"$me\" started for the task above, in $dir.
 $report_instructions only when it changes what they do, one message per milestone, the kind as its first word:
-  RESULT: a milestone done (PR ready, task finished), with its link and what you verified.
+  RESULT: a milestone done (PR ready, task finished), with its link and what you verified. Its last lines
+    list what you found and leave open, under \"Open:\", or say \"Open: none\".
   QUESTION: a decision you need, with your recommendation.
   BLOCKED: what stops you and what would unblock it.
   ANSWER: a reply to something \"$me\" asked you.

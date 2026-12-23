@@ -1846,6 +1846,23 @@ worker_gone() { # worker_gone <launcher> <socket> <tab> <name> [server] [label]:
   [ "$(place_state "$1" "$2" "$3" "$label" "${5:-}")" = absent ] && session_gone "$4"
 }
 
+# What the last RESULT: of worker $1 leaves open, one item a line, or that it does not say; nothing when it says none, when
+# there is no RESULT:, or for agy, which keeps no transcript to read. Fails when the conversation cannot be read. Items
+# are whole, so two are never taken for one: open_item_lines shortens them to show.
+open_item_lines() { sed 's/^\(.\{200\}\).*/\1/; s/^/'"$1"'- /'; } # open_item_lines <indent>
+worker_open_items() {
+  local result
+  case $(record_provider "$1") in
+    claude) result=$("$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" 2>/dev/null) || return 1
+      result=$(printf '%s' "$result" | jq -c .open) ;;
+    codex) result=$("$anderton_scripts/codex-worker.py" last-result "$1" 2>/dev/null) || return 1
+      result=$(printf '%s' "$result" | "$anderton_scripts/claude-worker.py" open-items) ;;
+    agy) return 0 ;;
+    *) return 1 ;;
+  esac || return 1
+  printf '%s' "$result" | jq -r 'if . == null then empty elif .items == null then "its last RESULT: has no Open: line" else .items[] end'
+}
+
 # Native identity survives display renames. A launch without an identity can only be found by its old name
 # and directory, which lets its Stop hook recheck the original pane before assigning identity.
 worker_record() {
