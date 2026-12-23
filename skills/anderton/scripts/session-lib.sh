@@ -420,7 +420,9 @@ record_provider() {
 
 caller_matches_claim() {
   local p codex start
-  [ -f "$1" ] && [ "$(record_provider "$1")" = "$(invoking_provider)" ] || return 1
+  [ -f "$1" ] || return 1
+  # is_holder reads a Claude claim's provider itself: this runs for each claim in the repository.
+  [ "$(invoking_provider)" = claude ] || [ "$(record_provider "$1")" = "$(invoking_provider)" ] || return 1
   if [ "$(invoking_provider)" = agy ]; then
     # The role's watch reads and sweeps for it, and only where a script says it may (anderton_watch_reads).
     if [ -n "${anderton_watch_reads:-}" ] && agy_watch_bound "$1"; then return 0; fi
