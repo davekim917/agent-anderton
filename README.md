@@ -805,8 +805,8 @@ since it keeps running. A worker with no `RESULT:` passes, and so does one whose
   list. It is still the worker's own last word.
 - Two `RESULT:`s without an `Open:` line, the second arriving while `retire.sh --ended` works, count as one.
 
-A retirement also clears what killed processes left in `~/.claude/anderton`, and a session's recorded sends once Claude
-Code has removed its transcript.
+A retirement also clears what killed processes left in `~/.claude/anderton`: `waiting.sh`'s folders and agy listeners'
+files, once a day old. It never clears a session's recorded sends, which can hold a retirement back.
 
 **Known limits, the held check:** it guards oversight, not an adversarial worker. A Codex worker's ledger of the
 Anderton's directions lives in its record, which a worker with write access to the worker registry can edit. The
@@ -966,7 +966,8 @@ word triggers an answer is an instruction to the Anderton, not something the scr
 `test/live-prompt.test.sh` answers real prompts through the hook in a private tmux server, with sessions that load
 none of your settings, hooks or plugins.
 
-Every script honours `CLAUDE_CONFIG_DIR` and needs `jq`, `git` and a POSIX `ps`.
+Every script honours `CLAUDE_CONFIG_DIR` except `agy-hooks.sh`, which works in `~/.gemini`. They need `jq`, `git` and a
+POSIX `ps`.
 
 **Tests.** [AGENTS.md](AGENTS.md) says what to run before a push. The suites drive the scripts against a throwaway
 Claude Code home, with fake `claude`, `herdr` and `tmux` commands. CI runs them on Linux and on macOS's own

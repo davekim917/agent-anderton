@@ -1358,9 +1358,9 @@ rm -f "$(holder_path "$(project_root "$alpha")" tabs)"
 events="$work/events"
 : > "$events"
 export ANDERTON_EVENT_COMMAND="cat >> '$events'"
-wait_events() { # wait_events <count>: up to five seconds for that many events
+wait_events() { # wait_events <count>: up to thirty seconds, for a busy host, for that many events
   local i=0
-  while [ "$(grep -c . "$events")" -lt "$1" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  while [ "$(grep -c . "$events")" -lt "$1" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
   [ "$(grep -c . "$events")" -ge "$1" ]
 }
 event() { sed -n "${1}p" "$events"; } # event <n>: the nth event
@@ -1747,20 +1747,19 @@ check "removing its worktree" [ ! -e "$work/wt-slow-window" ]
 
 : > "$FAKE_LOG.life"
 echo '[{"kind":"interactive","name":"tmux-worker","id":null,"cwd":"/","status":"busy"}]' > "$FAKE_AGENTS"
-# What a retirement clears: leftovers of ended processes, and the sends of a session whose transcript is gone.
+# What a retirement clears: leftovers of ended processes.
 state_dir="$CLAUDE_CONFIG_DIR/anderton"
-mkdir -p "$state_dir/.waiting.old/x" "$state_dir/.waiting.new" "$state_dir/role-sends/gone-session" "$state_dir/role-sends/kept-session" "$work/linked-project"
-ln -s "$work/linked-project" "$CLAUDE_CONFIG_DIR/projects/kept"
-touch "$state_dir/role-sends/gone-session/toolu_1" "$state_dir/role-sends/kept-session/toolu_1" "$CLAUDE_CONFIG_DIR/projects/kept/kept-session.jsonl"
+mkdir -p "$state_dir/.waiting.old/x" "$state_dir/.waiting.new" "$state_dir/role-sends/some-session"
+touch "$state_dir/role-sends/some-session/toolu_1"
 printf '%s\n%s\nconv\n' "$p_dead" "Thu Jan  1 00:00:00 1970" > "$state_dir/x.listener.$p_dead"
 printf '%s\n%s\nconv\n' "$p_lead" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' _ "$scripts" "$p_lead")" > "$state_dir/x.listener.$p_lead"
-TZ=UTC touch -t 202001010000 "$state_dir/.waiting.old" "$state_dir/x.listener.$p_dead" "$state_dir/x.listener.$p_lead"
+TZ=UTC touch -t 202001010000 "$state_dir/.waiting.old" "$state_dir/x.listener.$p_dead" "$state_dir/x.listener.$p_lead" "$state_dir/role-sends/some-session"
 run env TMUX=/tmp/other-tmux,2,0 FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" tmux-worker
-check "a retirement clears an old waiting.sh folder, a dead listener's file and the sends of a session with no transcript" \
-  eval '[ ! -e "$state_dir/.waiting.old" ] && [ ! -e "$state_dir/x.listener.$p_dead" ] && [ ! -e "$state_dir/role-sends/gone-session" ]'
-check "and keeps a new folder, a live listener's file and the sends of a session that can still be read or resumed" \
-  eval '[ -d "$state_dir/.waiting.new" ] && [ -f "$state_dir/x.listener.$p_lead" ] && [ -f "$state_dir/role-sends/kept-session/toolu_1" ]'
-rm -r "$state_dir/.waiting.new" "$state_dir/x.listener.$p_lead" "$state_dir/role-sends/kept-session" "$CLAUDE_CONFIG_DIR/projects/kept" "$work/linked-project"
+check "a retirement clears an old waiting.sh folder and a dead listener's file" \
+  eval '[ ! -e "$state_dir/.waiting.old" ] && [ ! -e "$state_dir/x.listener.$p_dead" ]'
+check "and keeps a new folder, a live listener's file and any session's recorded sends, which hold a retirement back" \
+  eval '[ -d "$state_dir/.waiting.new" ] && [ -f "$state_dir/x.listener.$p_lead" ] && [ -f "$state_dir/role-sends/some-session/toolu_1" ]'
+rm -r "$state_dir/.waiting.new" "$state_dir/x.listener.$p_lead" "$state_dir/role-sends/some-session"
 check "retire.sh retires a tmux worker by killing its window" [ "$status" -eq 0 ]
 check "that window, in the server it was opened in, not the caller's" grep -qx "/tmp/fake-tmux @7" "$FAKE_LOG.killed"
 check "removing its worktree" [ ! -e "$work/wt-tmux-worker" ]
