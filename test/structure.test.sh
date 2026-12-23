@@ -109,12 +109,15 @@ else
 fi
 [ "$actual" = "$expected" ] || fail "LICENSE-PSTACK must be pstack/LICENSE verbatim"
 
-# shellcheck disable=SC2016 # the shell started here expands it
 # A suite run from a git hook or an Anderton's session must not act on that repository or that session.
-left=$(env GIT_DIR=/x GIT_WORK_TREE=/x ANDERTON_EVENT_COMMAND=x ANDERTON_HANDOFF_DIR=/x HERDR_SOCKET_PATH=/x TMUX=x TMUX_PANE=x \
-  ANTIGRAVITY_CONVERSATION_ID=x CLAUDE_PID=1 CLAUDE_CODE_SESSION_ID=x CODEX_THREAD_ID=x "$BASH" -euc '. "$1"; env' _ "$root/test/env.sh" |
-  grep -E '^(GIT_|ANDERTON_|HERDR_|TMUX|ANTIGRAVITY_|CLAUDE_PID=|CLAUDE_CODE_SESSION_ID=|CODEX_THREAD_ID=)') || true
-[ -z "$left" ] || fail "test/env.sh leaves the caller's variables set: $left"
+# shellcheck disable=SC2016 # the shell started here expands it
+if left=$(env GIT_DIR=/x GIT_WORK_TREE=/x GIT_INDEX_FILE=/x ANDERTON_EVENT_COMMAND=x ANDERTON_HANDOFF_DIR=/x HERDR_SOCKET_PATH=/x TMUX=x \
+  TMUX_PANE=x ANTIGRAVITY_CONVERSATION_ID=x CLAUDE_PID=1 CLAUDE_CODE_SESSION_ID=x CODEX_THREAD_ID=x "$BASH" -euc '. "$1"; env' _ "$root/test/env.sh"); then
+  left=$(printf '%s\n' "$left" | grep -E '^(GIT_(DIR|WORK_TREE|INDEX_FILE)|ANDERTON_|HERDR_|TMUX|ANTIGRAVITY_|CLAUDE_PID=|CLAUDE_CODE_SESSION_ID=|CODEX_THREAD_ID=)') || true
+  [ -z "$left" ] || fail "test/env.sh leaves the caller's variables set: $left"
+else
+  fail "test/env.sh does not run"
+fi
 for suite in "$root"/test/*.test.sh; do
   # Before the suite's first command on anything of its own, which mktemp or git starts.
   awk '/^\. "\$\(dirname "\$0"\)\/env\.sh"$/ { found = 1; exit } /mktemp|git / && !/^ *#/ { exit } END { exit !found }' "$suite" ||
