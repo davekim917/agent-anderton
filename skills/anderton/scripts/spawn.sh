@@ -319,14 +319,14 @@ agy_pid_in() { # agy_pid_in <pane>: the agy process herdr shows there, or nothin
 
 # True once the brief sent to the Claude worker in $pane is in its transcript. herdr writes the brief and Enter without
 # knowing whether a turn began, and on a loaded host the Enter can be lost, so it is pressed again every five seconds:
-# only while herdr shows this session idle, since Enter in one waiting on a person would answer its prompt.
+# only while herdr names this session and shows it idle, since Enter in one waiting on a person would answer its prompt.
 brief_begun() {
   local end=$((SECONDS + ${ANDERTON_START_WAIT:-90})) press=$((SECONDS + 5))
   until "$anderton_scripts/claude-worker.py" brief-taken "$record" --home "$home" >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$end" ] || return 1
     if [ "$SECONDS" -ge "$press" ]; then
       if herdr agent get "$pane" 2>/dev/null | jq -e --arg id "$claude_launch" '.result.agent
-        | .agent_status == "idle" and (.agent_session.value // $id) == $id' >/dev/null 2>&1; then
+        | .agent_status == "idle" and .agent_session.value == $id' >/dev/null 2>&1; then
         herdr agent send-keys "$pane" enter >/dev/null 2>&1 || true
       fi
       press=$((SECONDS + 5))

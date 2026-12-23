@@ -701,8 +701,15 @@ startup details for the operator. Existing background sessions use `claude attac
   lowercase letters, digits and hyphens. If Claude Code stops at a startup prompt, the spawn shows
   the screen, closes the tab and fails. herdr reports the brief sent without knowing whether a turn began, so for a
   Claude worker the spawn waits up to `$ANDERTON_START_WAIT` seconds (default 90 here) for the brief to appear in its transcript,
-  pressing Enter again every 5 seconds while herdr shows it idle. If it never does, the spawn fails and keeps the tab,
-  worktree and record. If it cannot confirm the session stopped, it keeps the
+  pressing Enter again every 5 seconds while herdr names that session in the pane and shows it idle. If it never does,
+  the spawn fails and keeps the tab, worktree and record. Known limits:
+  - Text a person types in the new tab while the spawn still waits is submitted by that Enter.
+  - A permission prompt that opens between the check and the key gets the Enter.
+  - A message that quotes the brief's closing line word for word counts as the brief.
+  - `/clear` during the start can hide the brief until the session is recorded, so the spawn may fail.
+  - The watch is silent about an unsent brief while the worker is busy with another message.
+
+  If the spawn cannot confirm a session it closed has stopped, it keeps the
   worktree and record for `retire.sh`. On a Codex startup issue, the spawn keeps the tab for
   inspection. Worker names in herdr start with a letter and use at most 32 characters.
 - With tmux context and no usable herdr context, it opens a new detached tmux window with that same label. The spawn
