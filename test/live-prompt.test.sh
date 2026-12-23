@@ -12,6 +12,8 @@
 # prompt.sh takes its caller from the process tree and a model in the middle would only add noise.
 # Bash 3.2 and BSD userland, like the scripts it drives.
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 scripts="$here/../skills/anderton/scripts"

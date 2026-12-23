@@ -4,6 +4,8 @@
 # herdr's antigravity-cli integration, and what check refuses.
 # Runs under macOS's bash 3.2 as well as Linux: bash test/agy-hooks.test.sh
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/agy-hooks-test.XXXXXX")
