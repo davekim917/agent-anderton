@@ -102,7 +102,16 @@ case "$1 $2" in
   "tab create") echo '{"result":{"root_pane":{"pane_id":"w9:p5","tab_id":"w9:t5"},"tab":{"tab_id":"w9:t5"}}}' ;;
   "agent start") printf '%s\n' "$@" > "$FAKE/start" ;;
   "agent read") printf 'Antigravity CLI example\n? for shortcuts\n' ;;
-  "agent prompt") printf '%s %s\n' "$3" "$(printf '%s' "$4" | tr '\n' ' ')" >> "$FAKE/prompts" ;;
+  "agent prompt")
+    printf '%s %s\n' "$3" "$(printf '%s' "$4" | tr '\n' ' ')" >> "$FAKE/prompts"
+    # The turn a Claude worker's brief begins, in the transcript of the session started there.
+    sid=$(grep -A1 -x -- --session-id "$FAKE/start" 2>/dev/null | tail -n 1)
+    if [ -n "$sid" ]; then
+      mkdir -p "$CLAUDE_CONFIG_DIR/projects/herdr"
+      jq -nc --arg sid "$sid" --arg text "$4" '{type: "user", sessionId: $sid, message: {role: "user", content: $text}}' \
+        > "$CLAUDE_CONFIG_DIR/projects/herdr/$sid.jsonl"
+    fi
+    ;;
   "pane read")
     cat "$FAKE/screen.$3" 2>/dev/null ||
       printf '%s\n' "  Example reply." "" "────────────────────" ">" "────────────────────" "? for shortcuts"

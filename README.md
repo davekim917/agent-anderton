@@ -671,7 +671,9 @@ worker is judged ready. After those reasons, a worker found none of them for, an
 `idle Nd, no finished work found — check its PR`, since one whose work sits in another repository's
 worktree leaves its own at its base. Idle time runs from the newest transcript entry of any session
 that may be it, else from when it was started. A line notes uncommitted work, or commits no remote branch has, which `retire.sh`
-would keep. `--blocked` leaves this section out. `--handoff` prints only the caller's role's handoff file and when it last
+would keep. A Claude worker whose brief is still not in its transcript 5 minutes after it started
+(`ANDERTON_UNBEGUN_AFTER`, in seconds) is listed under `Never began its brief`, and the watch tells its Anderton once, then
+each hour it stays so, for up to a week. `--blocked` leaves these sections out. `--handoff` prints only the caller's role's handoff file and when it last
 changed.
 
 **`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
@@ -697,7 +699,17 @@ startup details for the operator. Existing background sessions use `claude attac
 - Inside herdr, the worker opens in a new tab of the caller's workspace, labelled
   `<name>`, or `<caller>/<name>` when the caller is a named project's Anderton, its name folded to
   lowercase letters, digits and hyphens. If Claude Code stops at a startup prompt, the spawn shows
-  the screen, closes the tab and fails. If it cannot confirm the session stopped, it keeps the
+  the screen, closes the tab and fails. herdr reports the brief sent without knowing whether a turn began, so for a
+  Claude worker the spawn waits up to `$ANDERTON_START_WAIT` seconds (default 90 here) for the brief to appear in its transcript,
+  pressing Enter again every 5 seconds while herdr names that session in the pane and shows it idle. If it never does,
+  the spawn fails and keeps the tab, worktree and record. Known limits:
+  - Text a person types in the new tab while the spawn still waits is submitted by that Enter.
+  - A permission prompt that opens between the check and the key gets the Enter.
+  - A message that quotes the brief's closing line word for word counts as the brief.
+  - `/clear` during the start can hide the brief until the session is recorded, so the spawn may fail.
+  - The watch is silent about an unsent brief while the worker is busy with another message.
+
+  If the spawn cannot confirm a session it closed has stopped, it keeps the
   worktree and record for `retire.sh`. On a Codex startup issue, the spawn keeps the tab for
   inspection. Worker names in herdr start with a letter and use at most 32 characters.
 - With tmux context and no usable herdr context, it opens a new detached tmux window with that same label. The spawn

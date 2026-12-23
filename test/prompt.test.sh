@@ -289,10 +289,15 @@ rm -f "$work/lock-held" "$work/lock-release"
 locker=$!
 for _ in $(seq 1 100); do [ -e "$work/lock-held" ] && break; sleep 0.1; done
 offer "$req_locked" allow 0a2d "$claim_lead"
-# The tab answers only once the hook is waiting for the lock: its flock, or on BSD its retry between mkdirs, is running.
+# The tab answers only once the hook is waiting for the lock: its flock, or on BSD its sleep between two tries, is running.
+# Seen once is enough: a second look can fall between two sleeps.
 hook_locked=$(jq -r .hookPid "$req_locked")
-for _ in $(seq 1 150); do pgrep -P "$hook_locked" -f 'flock -w|sleep 0.2' >/dev/null 2>&1 && break; sleep 0.1; done
-check "fixture: the hook waits for the repository lock" eval 'pgrep -P "$hook_locked" -f "flock -w|sleep 0.2" >/dev/null 2>&1'
+lock_wait=""
+for _ in $(seq 1 250); do
+  if pgrep -P "$hook_locked" -f 'flock -w|sleep 0.2' >/dev/null 2>&1; then lock_wait=seen; break; fi
+  sleep 0.1
+done
+check "fixture: the hook waits for the repository lock" [ "$lock_wait" = seen ]
 blocked lead-worker idle
 sleep 1
 : > "$work/lock-release"

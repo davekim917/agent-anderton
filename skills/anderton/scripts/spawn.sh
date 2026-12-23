@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start a full worker in its own worktree of the caller's repository, in a herdr tab or tmux window.
-# $ANDERTON_START_WAIT (seconds, default 30) bounds the wait for a tmux worker to register; $ANDERTON_AGY_READY_WAIT
-# (half-seconds, default 60) the wait for an agy worker's prompt before its brief is sent.
+# $ANDERTON_START_WAIT (seconds) bounds the wait for a tmux worker to register (default 30) and for a Claude worker in
+# herdr to begin its brief (default 90); $ANDERTON_AGY_READY_WAIT (half-seconds, default 60) the wait for an agy worker's
+# prompt before its brief is sent.
 # --model (for this release, a warning and the earlier default when omitted) must be on the allowlist for the worker's runtime: $CLAUDE_CONFIG_DIR/anderton/models.json (default
 # ~/.claude/anderton/models.json), or, for a runtime the file does not name, the built-in list (worker_models). The id
 # "default" runs the runtime's own configured model and passes it no model flag.
@@ -316,6 +317,24 @@ agy_pid_in() { # agy_pid_in <pane>: the agy process herdr shows there, or nothin
     jq -r 'first(.result.process_info.foreground_processes[]? | select(.name == "agy") | .pid) // empty' 2>/dev/null || true
 }
 
+# True once the brief sent to the Claude worker in $pane is in its transcript. herdr writes the brief and Enter without
+# knowing whether a turn began, and on a loaded host the Enter can be lost, so it is pressed again every five seconds:
+# only while herdr names this session and shows it idle, since Enter in one waiting on a person would answer its prompt.
+brief_begun() {
+  local end=$((SECONDS + ${ANDERTON_START_WAIT:-90})) press=$((SECONDS + 5))
+  until "$anderton_scripts/claude-worker.py" brief-taken "$record" --home "$home" >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    if [ "$SECONDS" -ge "$press" ]; then
+      if herdr agent get "$pane" 2>/dev/null | jq -e --arg id "$claude_launch" '.result.agent
+        | .agent_status == "idle" and .agent_session.value == $id' >/dev/null 2>&1; then
+        herdr agent send-keys "$pane" enter >/dev/null 2>&1 || true
+      fi
+      press=$((SECONDS + 5))
+    fi
+    sleep 1
+  done
+}
+
 write_record() {
   if (write_launch_record); then reserved=""; else return 1; fi
 }
@@ -520,6 +539,12 @@ It is not confirmed stopped, so $dir and its record are kept: close tab $tab, th
     fi
     failed "$provider_name in herdr tab '$name' did not take the brief: $out
 $screen"
+  fi
+  if [ "$provider" = claude ] && ! brief_begun; then
+    echo "Worker '$name' is open in herdr tab '$label' ($tab) but has not begun its brief, so it is not working:
+$(herdr agent read "$pane" 2>/dev/null | tail -n 20 || true)
+The tab, $dir and its record are kept. If the brief is in its input box, press Enter there; otherwise run retire.sh $name and start it again." >&2
+    exit 1
   fi
   # herdr learns an agy's session from its first prompt, when herdr's antigravity-cli integration is installed. Once
   # recorded, later steps act only on that session; without it, on the agy herdr shows in this pane and worktree.

@@ -190,9 +190,19 @@ finished_not_closed() { # finished_not_closed <record>: prints "<report time><TA
       | select($idle >= $after)
       | [.report.at, ($idle | tostring), .report.line] | join("\t")' 2>/dev/null || true
 }
+# A Claude worker whose brief is still not in its transcript ANDERTON_UNBEGUN_AFTER seconds (5 minutes) after its start is
+# open but not working, and nothing it does will say so. Not past a week: Claude Code deletes old transcripts.
+never_began() { # never_began <record>: prints "<start time><TAB><seconds since>", or nothing
+  local since
+  since=$(jq -r --argjson after "${ANDERTON_UNBEGUN_AFTER:-300}" 'select(.claudeLaunchId != null and .dir != null)
+    | (now - (.startedAt | fromdateiso8601) | floor) as $s | select($s >= $after and $s < 604800)
+    | [.startedAt, ($s | tostring)] | join("\t")' "$1" 2>/dev/null) || return 0
+  [ -n "$since" ] || return 0
+  "$anderton_scripts/claude-worker.py" brief-taken "$1" --home "$home" >/dev/null 2>&1 || [ $? -ne 3 ] || printf '%s\n' "$since"
+}
 ready_to_retire() {
   local r f name dir why at pid start pstart bname bcwd provider lines="" claude_ready=1 state idle line pr told key notice
-  local finished_lines="" notices=""
+  local finished_lines="" unbegun_lines="" notices=""
   # Without the list of background sessions, which have no registry entry, a busy one would read as idle.
   if ! agents_json=$(claude agents --json 2>/dev/null) || ! printf '%s' "$agents_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
     claude_ready=""
@@ -242,26 +252,26 @@ EOF
     elif [ -z "$claude_ready" ] || worker_busy "$r"; then
       continue
     fi
-    # The probe asks GitHub only of a worker it may tell of.
-    if [ -n "$finished_probe" ]; then
-      state=""
-      worker_waiting "$r" || state=$(finished_not_closed "$r")
-      [ -n "$state" ] || continue
-    fi
-    why=$(finished "$r" || true)
     # Finished by its own last report, though nothing else says so: its watch told until it is closed, and listed here
     # unless Ready to retire already lists it. Not one waiting on a person: that is a block, told as one.
-    if [ -z "$finished_probe" ]; then
-      state=""
-      if [ "$provider" = claude ] && ! worker_waiting "$r"; then state=$(finished_not_closed "$r"); fi
+    state=""
+    if [ "$provider" = claude ] && ! worker_waiting "$r"; then
+      state=$(finished_not_closed "$r")
+      [ -n "$state" ] || state=$(never_began "$r")
     fi
+    # The probe asks GitHub only of a worker it may tell of.
+    if [ -n "$finished_probe" ] && [ -z "$state" ]; then continue; fi
+    why=$(finished "$r" || true)
     if [ -n "$state" ]; then
       IFS=$'\t' read -r at idle line <<EOF
 $state
 EOF
       pr=""
       if [ "$why" = open ]; then pr=", PR open"; fi
-      if [ -z "$why" ] || [ "$why" = open ]; then
+      if [ -z "$line" ]; then
+        unbegun_lines="$unbegun_lines- $name: started $(span "$idle") ago
+"
+      elif [ -z "$why" ] || [ "$why" = open ]; then
         finished_lines="$finished_lines- finished, not closed: $name ($(span "$idle")$pr), last line: $line
 "
       fi
@@ -272,6 +282,9 @@ EOF
         { read -r f told < "$ANDERTON_PROBE_STATE/finished-$key"; } 2>/dev/null || true
         case $told in '' | *[!0-9]*) told=0 ;; esac
         notice="Worker $name has been idle $(span "$idle") since its last report and is not closed$pr. Its last line: $line Retire it (retire.sh $name) once its work is done, or send it its next task."
+        if [ -z "$line" ]; then
+          notice="Worker $name was started $(span "$idle") ago and has not begun its brief. Look in its tab: if the brief is still in the input box, press Enter there; otherwise retire it (retire.sh $name) and start it again."
+        fi
         # Only what fits the watch's wake is told, and bookmarked; the rest is told on a later run.
         if { [ "$f" != "$at" ] || [ $(( $(date +%s) - told )) -ge 3600 ]; } &&
           [ "$(printf '%s%s\n' "$notices" "$notice" | wc -c)" -le 5000 ]; then
@@ -309,6 +322,9 @@ EOF
     return
   fi
   if [ -n "$lines" ]; then printf '=== Ready to retire (run retire.sh <name>)\n%s' "$lines"; fi
+  if [ -n "$unbegun_lines" ]; then
+    printf '=== Never began its brief (press Enter in its tab if the brief is in the input box, else retire.sh <name> and start it again)\n%s' "$unbegun_lines"
+  fi
   if [ -n "$finished_lines" ]; then
     printf '=== Finished, not closed (retire.sh <name> once its work is done, or send it its next task)\n%s' "$finished_lines"
   fi
