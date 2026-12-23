@@ -19,13 +19,13 @@ EOF
 # where /proc exists, else ps lstart in the C locale and UTC. Nothing when it is gone.
 proc_start() {
   local t
-  local -a fields
+  local -a stat
   if [ -r "/proc/$1/stat" ]; then
     { t=$(< "/proc/$1/stat"); } 2>/dev/null || return 0
     [ -n "$t" ] || return 0
     # The command name in field 2 can hold spaces and parentheses; field 3 follows its last ")".
-    IFS=' ' read -r -a fields <<< "${t##*) }"
-    printf '%s\n' "${fields[19]:-}"
+    IFS=' ' read -r -a stat <<< "${t##*) }"
+    printf '%s\n' "${stat[19]:-}"
     return 0
   fi
   t=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null) || return 0
