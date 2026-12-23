@@ -759,7 +759,10 @@ class WorkerTest(unittest.TestCase):
         with patch.object(worker_api.time, "time", return_value=1000):
             self.assertIn("waiting on approval", self.scan()[0])
             self.delivered()
-        with patch.object(worker_api.time, "time", return_value=1000 + worker_api.BLOCK_REMINDER_SECONDS):
+        # Each reminder costs the Anderton a full turn, so an unanswered prompt is repeated hourly, not sooner.
+        with patch.object(worker_api.time, "time", return_value=1000 + 3599):
+            self.assertEqual([], self.scan())
+        with patch.object(worker_api.time, "time", return_value=1000 + 3600):
             self.assertIn("still waiting on approval", self.scan()[0])
 
     def test_verifies_a_full_codex_thread_at_its_original_directory(self):

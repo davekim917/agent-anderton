@@ -3166,6 +3166,39 @@ resume_run rs-1
 check "a restarted holder's watch takes its role back" [ "$(jq -r .startedAt "$resumed_record")" = $((now_ms + 4000)) ]
 check "and wakes it" eval '[ "$status" -eq 2 ] && contains "=== asker (worker)  $resumed"'
 
+# A restart leaves the holder idle, with its watch gone. The resume hook starts one, though Claude Code may register the
+# session only after it has run the hook.
+registry "$p_rb" idle
+registry "$p_new" idle
+unwatched="is idle and has no running watch"
+out=$(cd "$resumed" && env CLAUDE_PID="$p_rx" "$scripts/waiting.sh")
+check "waiting.sh says a live, idle holder has no running watch" contains "=== Anderton resumer in $(project_root "$resumed") $unwatched"
+out=$(cd "$resumed" && env CLAUDE_PID="$p_rx" "$scripts/waiting.sh" --blocked)
+check "but wakes no watch for it" eval '! contains "$unwatched"'
+registry "$p_new" busy
+out=$(cd "$resumed" && env CLAUDE_PID="$p_rx" "$scripts/waiting.sh")
+check "and says nothing of a busy one, whose turn will start a watch as it ends" eval '! contains "Anderton resumer in $(project_root "$resumed") $unwatched"'
+registry "$p_new" idle
+mv "$CLAUDE_CONFIG_DIR/sessions/$p_new.json" "$work/late-entry.json"
+watch_in rs-1 "$resumed" | env CLAUDE_PID="$p_new" "$scripts/watch.sh" --claude-resume > "$work/resume-watch.out" 2>&1 &
+resume_watch=$!
+sleepers="$sleepers $resume_watch"
+sleep 1
+mv "$work/late-entry.json" "$CLAUDE_CONFIG_DIR/sessions/$p_new.json"
+for _ in $(seq 1 100); do [ ! -s "${resumed_record%.json}.watch" ] || break; sleep 0.1; done
+check "the resume hook starts a restarted holder's watch without a turn, once the session is registered" [ -s "${resumed_record%.json}.watch" ]
+out=$(cd "$resumed" && env CLAUDE_PID="$p_rx" "$scripts/waiting.sh")
+check "which waiting.sh then counts" eval '! contains "Anderton resumer in $(project_root "$resumed") $unwatched"'
+registry "$p_rb" waiting "tool approval"
+set +e; wait "$resume_watch"; status=$?; set -e
+out=$(cat "$work/resume-watch.out")
+check "and that watch wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== asker (worker)  $resumed"'
+set +e
+out=$(watch_in rx-1 "$resumed" | env CLAUDE_PID="$p_rx" "$scripts/watch.sh" --claude-resume 2>&1)
+status=$?
+set -e
+check "a resumed session with no role starts none" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
+
 session "$p_new" rs-2 "$resumed" resumer $((now_ms + 4000))
 now_ms=$((now_ms + 1000))
 registry "$p_rb" waiting "permission prompt"

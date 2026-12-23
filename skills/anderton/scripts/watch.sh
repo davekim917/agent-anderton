@@ -6,6 +6,8 @@
 # for it, and nothing here can answer a prompt. When the role's claim names a probe (claim.sh --probe), it also runs
 # that probe on its interval and wakes the holder with whatever it prints, or after ANDERTON_PROBE_FAILURES (default
 # 3) failed runs in a row with "probe failing". Anywhere else, and on any failure, it exits 0 and prints nothing.
+# --claude-resume is the same watch, run by the SessionStart hook of a resumed or restarted session, so an idle holder
+# is watched again without waiting for its next turn to end.
 # UserPromptSubmit: the turn starts. Every prompt waits on this hook, so with no event command it returns before
 # reading anything, and with one it hands the payload to a detached job. It prints nothing: what it prints joins the
 # prompt.
@@ -314,6 +316,8 @@ elif [ "${1:-}" = --agy ]; then
   pid=$sid
   reg=""
 else
+  resumed=""
+  [ "${1:-}" != --claude-resume ] || resumed=1
   input=$(cat)
   # The Claude Code process this Stop hook runs under, before the watch sets CLAUDE_PID to the holder's.
   hook_pid=${CLAUDE_PID:-}
@@ -321,6 +325,13 @@ else
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || exit 0
   claude_transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
   if [ -z "$sid" ] || [ -z "$cwd" ]; then exit 0; fi
+  # A resume's hook can run before Claude Code registers the session, which is all that says who holds a role.
+  if [ -n "$resumed" ]; then
+    for _ in $(seq 1 60); do
+      [ "$(jq -r '.sessionId // empty' "$sessions/${hook_pid:-0}.json" 2>/dev/null)" != "$sid" ] || break
+      sleep 0.5
+    done
+  fi
 
   # The registry, not the record, says which session the holder's process runs now: /clear gives it a new id.
   record="" pid="" reg=""
@@ -360,6 +371,7 @@ EOF
   fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then
+    [ -z "$resumed" ] || exit 0
     watch_claude_worker
     exit $?
   fi
