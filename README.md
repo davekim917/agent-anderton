@@ -903,7 +903,8 @@ sender's last message to that recipient within 30 minutes (`ANDERTON_REPEAT_WIND
 only once the send succeeds, so a failed or denied send can be retried. The repository's Anderton's messages
 to anyone but another Anderton, messages to anyone else, and sessions in other repositories that hold no role
 pass untouched, and the repository is the one the session started in. It only blocks: it prints no decision, so it can't approve a call, and it
-allows whenever it can't tell, a crash included.
+allows whenever it can't tell, a crash included. A gate that has not finished in 30 seconds is stopped: Claude Code then
+refuses the send in a session that has run code, and lets it through in any other.
 
 **`subagent-gate.sh`** is a hook on `Agent`. In a session that holds an Anderton role, the repository's or a
 project's (`claim.sh`'s claim, checked against the live process as every script checks it), it refuses a named

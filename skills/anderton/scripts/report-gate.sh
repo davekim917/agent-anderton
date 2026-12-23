@@ -12,7 +12,8 @@
 # warranted message from chatter.
 # It blocks (exit 2, the reason on stderr) and never prints a decision, so it cannot approve anything. The body runs in
 # a subshell that reports a block as 10, so a crash, which bash may report as 2, is read as allow. On any failure it
-# exits 0 and prints nothing.
+# exits 0 and prints nothing. Its timeout is not its own to answer: Claude Code then refuses the send in a session that
+# has run code, and lets it through in any other.
 
 input=$(cat)
 
@@ -62,14 +63,18 @@ EOF
 
   # Who the sender is comes first. A role holder writing to another live role holder, in any repository, is held only
   # for a kind with nothing after it or a word-for-word repeat; the repository's Anderton is held nowhere else.
-  local own="" kind="" kinds="ANSWER" report="" required=""
+  local own="" kind="" kinds="ANSWER" report="" required="" mine=()
   root=$(project_root "$cwd")
   project=$(holder_record "$root")
-  if [ -n "$project" ] && names_sender "$project"; then own=$project; fi
-  while IFS= read -r r; do
-    if [ -n "$r" ] && [ "$r" != "$project" ] && names_sender "$r"; then scope=1 own=$r; fi
-  done <<EOF
+  while IFS= read -r r; do mine+=("$r"); done <<EOF
 $(project_holders "$root")
+EOF
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    own=$r
+    if [ "$r" != "$project" ]; then scope=1; fi
+  done <<EOF
+$(names_sender "${mine[@]}")
 EOF
   # A send made while the sender holds a role is one Anderton's message to another, never a worker's report, whatever
   # the sender holds by the time the retirement scan reads it (claude-worker.py scan_inbound). It is recorded before the
@@ -125,9 +130,9 @@ worker_gate() {
   # The project's holder, only while it is the live process its record names; when that is uncertain, allow.
   if [ -n "$project" ]; then
     hpid=$(jq -r '.pid // empty' "$project" 2>/dev/null)
-    if [ -n "$hpid" ] && is_holder "$sessions/$hpid.json" "$project"; then
+    if [ -n "$hpid" ]; then
       hname=$(jq -r '.name // empty' "$sessions/$hpid.json" 2>/dev/null)
-      if addresses "$hpid" "$hname"; then
+      if addresses "$hpid" "$hname" && is_holder "$sessions/$hpid.json" "$project"; then
         recipient=${hname:-the Anderton}
         rkey="session:$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null)"
         to_repo=1
@@ -174,16 +179,20 @@ worker_gate() {
 # True when $to addresses the live holder of a role, in any repository on this host, other than holder record $1. Sets
 # peer_pid and peer_name to that holder's.
 to_role_holder() {
-  local r
-  for r in "$holders"/*.json "$legacy_holder"; do
-    if [ ! -f "$r" ] || [ "$r" = "$1" ]; then continue; fi
-    peer_pid=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+  local r held
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  held='(.pid // "" | tostring) as $p | select($p != "" and ($pids | contains(" \($p) "))) | [$p, input_filename] | join("\u001f")'
+  # Whom $to can address is read from the files at once; only that holder's process is looked up.
+  while IFS=$'\x1f' read -r peer_pid r; do
+    if [ -z "$peer_pid" ] || [ "$r" = "$1" ]; then continue; fi
     peer_name=$(jq -r '.name // empty' "$sessions/$peer_pid.json" 2>/dev/null)
-    if [ -n "$peer_pid" ] && is_holder "$sessions/$peer_pid.json" "$r" && addresses "$peer_pid" "$peer_name"; then
+    if addresses "$peer_pid" "$peer_name" && is_holder "$sessions/$peer_pid.json" "$r"; then
       peer_name=${peer_name:-the Anderton}
       return 0
     fi
-  done
+  done <<EOF
+$(jq_files -r --arg pids " $(addressed_pids) " "$held" -- "$holders"/*.json "$legacy_holder")
+EOF
   return 1
 }
 
@@ -300,55 +309,70 @@ gate_stale_worker_report() {
 }
 
 original_report_target() {
-  local name=$1 original_pid=$2 original_sid=$3 file other
+  local name=$1 original_pid=$2 original_sid=$3 file other started start sid_now name_now
   file="$sessions/$original_pid.json"
-  [ "$(jq -r '.sessionId // empty' "$file" 2>/dev/null)" = "$original_sid" ] &&
-    registered_alive "$original_pid" "$(jq -r '.startedAt // empty | floor' "$file")" "$(jq -r '.procStart // empty' "$file")" ||
-    return 1
+  IFS=$'\x1f' read -r sid_now started start name_now <<EOF
+$(jq -r '[.sessionId // "", (.startedAt | if type == "number" then floor else "" end), .procStart // "", .name // ""]
+  | map(tostring) | join("\u001f")' "$file" 2>/dev/null)
+EOF
+  [ "$sid_now" = "$original_sid" ] && registered_alive "$original_pid" "$started" "$start" || return 1
   case $to in uds:*.sock) return 0 ;; esac
-  [ "$(jq -r '.name // empty' "$file")" = "$name" ] || return 1
-  for file in "$sessions"/*.json; do
-    [ -f "$file" ] && [ "$file" != "$sessions/$original_pid.json" ] || continue
-    [ "$(jq -r '.name // empty' "$file" 2>/dev/null)" = "$name" ] || continue
-    other=$(jq -r '.pid // empty' "$file")
-    if [ -n "$other" ] &&
-      registered_alive "$other" "$(jq -r '.startedAt // empty | floor' "$file")" "$(jq -r '.procStart // empty' "$file")"; then
-      return 1
-    fi
-  done
+  [ "$name_now" = "$name" ] || return 1
+  while IFS=$'\x1f' read -r other started start; do
+    if [ -n "$other" ] && [ "$other" != "$original_pid" ] && registered_alive "$other" "$started" "$start"; then return 1; fi
+  done <<EOF
+$(registered_sessions name "$name")
+EOF
   return 0
 }
 
 # The pid of the session running this hook. Its registry entry names its session id; when two entries name it, the
 # one this hook runs under.
 sender_pid() {
-  local f p first="" a n
-  for f in "$sessions"/*.json; do
-    [ -e "$f" ] || continue
-    [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ] || continue
-    p=$(jq -r '.pid // empty' "$f" 2>/dev/null)
+  local p first="" others="" a=$$ n=0
+  while IFS=$'\x1f' read -r p _; do
     [ -n "$p" ] || continue
-    [ -n "$first" ] || first=$p
-    a=$$ n=0
-    while [ -n "$a" ] && [ "$a" -gt 1 ] 2>/dev/null && [ "$n" -lt 20 ]; do
-      if [ "$a" = "$p" ]; then
-        printf '%s\n' "$p"
-        return
-      fi
-      a=$(ps -o ppid= -p "$a" 2>/dev/null | tr -d ' ')
-      n=$((n + 1))
-    done
+    if [ -z "$first" ]; then first=$p; else others="$others $p "; fi
+  done <<EOF
+$(registered_sessions sessionId "$sid")
+EOF
+  while [ -n "$others" ] && [ -n "$a" ] && [ "$a" -gt 1 ] 2>/dev/null && [ "$n" -lt 20 ]; do
+    case " $first $others" in *" $a "*)
+      printf '%s\n' "$a"
+      return
+      ;;
+    esac
+    a=$(ps -o ppid= -p "$a" 2>/dev/null | tr -d ' ')
+    n=$((n + 1))
   done
   printf '%s\n' "$first"
 }
 
-# True when holder record $1 names the sender's registry entry. The sender is the live process running this hook, so
-# only its pid and its session or start time are compared (an exec keeps the session and writes a new start time); a
-# record or entry without a start time counts as a match.
+# Those of the holder records given that name the sender's registry entry, one path per line. The sender is the live
+# process running this hook, so only its pid and its session or start time are compared (an exec keeps the session and
+# writes a new start time); a record or entry without a start time counts as a match.
 names_sender() {
-  [ -f "$1" ] && jq -en --slurpfile s "$reg" --slurpfile r "$1" '$s[0] as $s | $r[0] as $r | $s.pid == $r.pid
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  jq_files -r --slurpfile s "$reg" '. as $r | $s[0] as $s | select($s.pid == $r.pid
     and (($r.sessionId // "") != "" and $s.sessionId == $r.sessionId
-      or $s.startedAt == null or $r.startedAt == null or ($s.startedAt | floor) == ($r.startedAt | floor))' >/dev/null 2>&1
+      or $s.startedAt == null or $r.startedAt == null or ($s.startedAt | floor) == ($r.startedAt | floor)))
+    | input_filename' -- "$@"
+}
+
+# The pids of the sessions $to can address, space-separated. addresses() then judges the one a holder record names.
+addressed_pids() {
+  local sock
+  case $to in
+    uds:*.sock)
+      sock=${to##*/}
+      printf '%s' "${sock%.sock}"
+      ;;
+    *)
+      # shellcheck disable=SC2016 # jq expands the filter variables.
+      jq_files -r --arg to "$to" '(.name // "") as $n | select($n != "" and ($to == $n or ($to | startswith($n + " ["))))
+        | .pid // empty' -- "$sessions"/*.json | tr '\n' ' '
+      ;;
+  esac
 }
 
 # True when $to addresses the session with pid $1 or, when no pid is given, the one named $2: by name, by name with

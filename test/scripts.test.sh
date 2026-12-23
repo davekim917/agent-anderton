@@ -320,6 +320,13 @@ spawn() {
   fi
 }
 
+# hold_up <pid>: stops it, until a CONT. A stopped process cannot see its parent end, so a run cut short, by a KILL too,
+# would leave it on the machine for good: this continues it once the run has ended, even by a signal to its whole group.
+hold_up() {
+  (trap '' TERM INT HUP; while kill -0 "$$" 2>/dev/null && kill -0 "$1" 2>/dev/null; do sleep 2; done; kill -CONT "$1") >/dev/null 2>&1 &
+  kill -STOP "$1"
+}
+
 iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 now_s=$(date +%s)
 recent=$(iso "$now_s")
@@ -1883,14 +1890,12 @@ check "and its worktree" [ -d "$work/wt-cut-short" ]
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" cut-short
 check "which retire.sh then stops" [ "$status" -eq 0 ]
 
-# The sections above take over a minute; sessions from here on start now, or their start time would
-# drift past registered_alive's window.
-now_ms="$(date +%s)000"
-
 # herdr reports the brief sent even when a slow session took the Enter after it as pasted text, leaving it in the input box.
 agent_status() { # agent_status <status> [agent_session JSON, default the session started there]
-  printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":%s}}}\n' "$work/herdr.sock" "$1" \
-    "${2-{\"value\":\"@session@\"\}}" > "$FAKE_LOG.agent-get.w9:p5"
+  local shown=${2:-}
+  [ -n "$shown" ] || shown='{"value":"@session@"}'
+  printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":%s}}}\n' "$work/herdr.sock" "$1" "$shown" \
+    > "$FAKE_LOG.agent-get.w9:p5"
 }
 : > "$FAKE_LOG.keys"
 agent_status idle
@@ -1919,6 +1924,10 @@ check "nor is Enter pressed in an idle pane herdr names no session for: the spaw
   eval '[ "$status" -eq 1 ] && contains "has not begun its brief" && [ ! -s "$FAKE_LOG.keys" ] && [ ! -e "$FAKE_LOG.agent-get.w9:p5.then" ]'
 rm -f "$FAKE_LOG.agent-get.w9:p5" "$FAKE_LOG.input-box" "$FAKE_LOG.keys"
 for n in slow-start never-begins unnamed-pane; do run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" "$n"; done
+
+# The sections above take over a minute; sessions from here on start now, or their start time would
+# drift past registered_alive's window.
+now_ms="$(date +%s)000"
 
 # /restart keeps the process but rewrites its registry entry with a new startedAt; procStart still names the process.
 # claude_proc_start <pid>: the procStart Claude Code records, /proc/<pid>/stat field 22 on Linux, else ps lstart in UTC.
@@ -2138,6 +2147,56 @@ session "$p_wg" ewg-2 "$eta" eta-ops "$wg_at"
 send eea-1 "$epsilon" eta-ops '"RESULT: the export fix is merged, https://example.invalid/pr/11"'
 check "though not to the same process once it runs a new session, after /clear" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/epsilon-fleet-a.json"
+
+# A busy host has dozens of sessions and holders. The gate must not start a process for each: under load that ran it past
+# its timeout, and Claude Code refused the sends.
+mkdir -p "$work/counted"
+real_jq=$(command -v jq) real_ps=$(command -v ps)
+printf '#!/bin/sh\necho jq >> "%s"\nexec "%s" "$@"\n' "$work/counted/log" "$real_jq" > "$work/counted/jq"
+printf '#!/bin/sh\necho ps >> "%s"\nexec "%s" "$@"\n' "$work/counted/log" "$real_ps" > "$work/counted/ps"
+chmod +x "$work/counted/jq" "$work/counted/ps"
+starts() { # starts <gate arguments>: the gate's verdict in $status, and the jq and ps processes it started in $started
+  : > "$work/counted/log"
+  gate_input=$("$real_jq" -nc --arg sid "$1" --arg cwd "$2" --arg to "$3" --arg msg "$4" \
+    '{session_id: $sid, cwd: $cwd, hook_event_name: "PreToolUse", tool_input: {to: $to, message: $msg}}')
+  set +e
+  out=$(printf '%s' "$gate_input" | PATH="$work/counted:$PATH" "$scripts/report-gate.sh" 2>&1)
+  status=$?
+  set -e
+  started=$(grep -c . "$work/counted/log")
+}
+# As spawn.sh records a worker now; a record without the scope reads each holder before its spawner's.
+cp "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json" "$work/eps-worker.bak"
+jq -c '.spawnerScope = "fleet-a" | .spawnerSession = "eea-1"' "$work/eps-worker.bak" > "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json"
+starts eea-1 "$epsilon" eta-ops "The export moved to Friday."
+peer_few=$started
+starts eew-1 "$epsilon" epsilon-fleet-a "Still waiting on CI."
+worker_few=$started
+for n in $(seq 1 20); do
+  # Above any pid Linux or macOS gives a process.
+  session "$((9000000 + n))" "crowd-$n" "$epsilon" "crowd-$n"
+  "$real_jq" -nc --argjson pid "$((9000000 + n))" --arg root "$epsilon" --arg n "$n" \
+    '{pid: $pid, sessionId: "crowd-\($n)", root: $root, scope: "crowd-\($n)", name: "crowd-\($n)"}' \
+    > "$CLAUDE_CONFIG_DIR/anderton/crowd-$n.json"
+done
+starts eea-1 "$epsilon" eta-ops "The export moved to Friday."
+check "an Anderton's message to another starts no more processes with 20 more sessions and holders ($peer_few, $started)" \
+  eval '[ "$status" -eq 0 ] && [ "$peer_few" -gt 0 ] && [ "$started" -eq "$peer_few" ]'
+starts eew-1 "$epsilon" epsilon-fleet-a "Still waiting on CI."
+check "nor does a worker's, still held without its kind ($worker_few, $started)" \
+  eval '[ "$status" -eq 2 ] && [ "$worker_few" -gt 0 ] && [ "$started" -eq "$worker_few" ]'
+# One unreadable file among them hides none of the others.
+printf '{"pid":' > "$CLAUDE_CONFIG_DIR/sessions/9000000.json"
+printf '{"pid":' > "$CLAUDE_CONFIG_DIR/anderton/crowd-0.json"
+gate eew-1 "$epsilon" epsilon-fleet-a '"Still waiting on CI."'
+check "with a registry entry and a holder record cut short, a worker's acknowledgement is still held" [ "$status" -eq 2 ]
+# A holder record that is broken after a valid start makes no one an Anderton.
+{ jq -c --arg root "$epsilon" '{pid, startedAt, sessionId, root: $root, scope: "crowd-0"}' "$CLAUDE_CONFIG_DIR/sessions/$p_eo.json"; printf '{'; } \
+  > "$CLAUDE_CONFIG_DIR/anderton/crowd-0.json"
+gate eeo-1 "$epsilon" epsilon-host '"Still waiting on CI."'
+check "and one broken after a valid start gives its session no role: its acknowledgement is held" [ "$status" -eq 2 ]
+rm -f "$CLAUDE_CONFIG_DIR"/sessions/90000??.json "$CLAUDE_CONFIG_DIR"/anderton/crowd-*.json
+mv "$work/eps-worker.bak" "$CLAUDE_CONFIG_DIR/anderton/workers/eps-worker.json"
 
 # Without ps, a holder cannot be proven live, so nothing is held, a scope's holder's repeat included.
 send eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
@@ -3278,7 +3337,7 @@ done
 old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch, asleep between scans" \
   eval '[ -n "$old_watch" ] && [ -n "$old_helper" ] && pgrep -P "$old_watch" -x sleep >/dev/null'
-kill -STOP "$old_helper"
+hold_up "$old_helper"
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 registry "$p_ea" waiting "permission prompt"
@@ -3323,7 +3382,7 @@ for _ in $(seq 1 100); do
 done
 old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch" eval '[ -n "$old_helper" ]'
-kill -STOP "$old_helper"
+hold_up "$old_helper"
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 kill "$channel_end"
@@ -3332,7 +3391,7 @@ older=$!
 sleepers="$sleepers $older"
 older_helper=$(helper_of "$older")
 check "fixture: the older Stop's watch waits" eval '[ -n "$older_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
-kill -STOP "$older_helper"
+hold_up "$older_helper"
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-newer.out" 2>&1 &
 newer=$!
 sleepers="$sleepers $newer"
@@ -3371,7 +3430,7 @@ for _ in $(seq 1 100); do
 done
 old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch, again" eval '[ -n "$old_helper" ]'
-kill -STOP "$old_helper"
+hold_up "$old_helper"
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 kill "$channel_end"
@@ -3380,7 +3439,7 @@ older=$!
 sleepers="$sleepers $older"
 older_helper=$(helper_of "$older")
 check "fixture: the older Stop's watch waits, again" eval '[ -n "$older_helper" ]'
-kill -STOP "$older_helper"
+hold_up "$older_helper"
 python3 -c 'import subprocess, sys, time
 p = subprocess.Popen(sys.argv[3:], stdin=open(sys.argv[1]), stdout=open(sys.argv[2], "w"), stderr=subprocess.STDOUT)
 print(p.pid, flush=True)
