@@ -321,7 +321,8 @@ skill_text() { # skill_text <this checkout's skill folder>
 skill_lock() {
   local lock="$config/skills/.anderton-skill.lock" owner tries=0
   until mkdir "$lock" 2>/dev/null; do
-    [ -d "$lock" ] || die "could not make $lock."
+    # Not there: its holder let go of it since, unless it cannot be made at all.
+    [ -d "$lock" ] || [ -w "${lock%/*}" ] || die "could not make $lock."
     owner=$(cat "$lock/pid" 2>/dev/null || true)
     if [ -n "$owner" ] && ! ps -p "$owner" >/dev/null 2>&1; then
       rm -rf "$lock"

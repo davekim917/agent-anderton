@@ -440,7 +440,13 @@ wait
 check "an installer that waited on the lock sees the other's registration and leaves it" eval '[ "$status" -ne 0 ] &&
   contains "names another checkout (/racing/skills/anderton)" && grep -q "/racing/skills/anderton" "$wrapper"'
 rm -r "$config/skills/anderton"
+# The lock is let go of between the failed mkdir and the look at it: this mkdir fails once with no lock left there.
+printf '#!/bin/sh\ncase "$*" in *.anderton-skill.lock) [ -e %q ] || { : > %q; exit 1; } ;; esac\nexec /bin/mkdir "$@"\n' \
+  "$work/let-go" "$work/let-go" > "$work/bin/mkdir"
+chmod +x "$work/bin/mkdir"
 hooks skill
+check "one that finds the lock let go of at that moment tries again" eval '[ "$status" -eq 0 ] && [ -e "$work/let-go" ] && [ -f "$wrapper" ]'
+rm "$work/bin/mkdir"
 hooks skill --remove
 check "--remove takes out its own registration" eval '[ "$status" -eq 0 ] && [ ! -e "$config/skills/anderton" ]'
 mkdir -p "$home/.gemini/copy/skills"

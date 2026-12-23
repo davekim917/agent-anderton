@@ -3254,7 +3254,7 @@ check "after /clear the holder's watch still wakes it" [ "$status" -eq 2 ]
 check "and the record takes the new session id" [ "$(jq -r .sessionId "$resumed_record")" = rs-2 ]
 kill "$p_new" 2>/dev/null || true
 wait "$p_new" 2>/dev/null || true
-spawn; p_new2=$pid; session "$p_new2" rs-2 "$resumed" resumer
+spawn; p_new2=$pid; session "$p_new2" rs-2 "$resumed" resumer "$(date +%s)000"
 now_ms=$((now_ms + 1000))
 registry "$p_rb" waiting "input needed"
 resume_run rs-2
