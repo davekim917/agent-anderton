@@ -2306,9 +2306,10 @@ check "it is an ordinary session to a caller holding no role" contains "=== hand
 kill "$p_im" 2>/dev/null || true
 wait "$p_im" 2>/dev/null || true
 registry "$p_wt" waiting "permission prompt"
-adopted_t="$CLAUDE_CONFIG_DIR/projects/p/$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/anderton/workers/hand-tab.json").jsonl"
+adopted_sid=$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/anderton/workers/hand-tab.json")
+adopted_t="$CLAUDE_CONFIG_DIR/projects/p/$adopted_sid.jsonl"
 [ ! -e "$adopted_t" ] || cp "$adopted_t" "$work/adopted.bak"
-jq -nc --arg sid "$(basename "$adopted_t" .jsonl)" '{type: "assistant", sessionId: $sid, uuid: "adopted-1", timestamp: "2026-01-01T00:00:00Z",
+jq -nc --arg sid "$adopted_sid" '{type: "assistant", sessionId: $sid, uuid: "adopted-1", timestamp: "2026-01-01T00:00:00Z",
   message: {stop_reason: "end_turn", content: [{type: "text", text: "RESULT: the page is done.\nOpen: the footer link is dead"}]}}' > "$adopted_t"
 set +e
 out=$(env CLAUDE_CODE_SESSION_ID=wh-1 CLAUDE_PID="$p_wh" "$scripts/retire.sh" hand-tab 2>&1)
