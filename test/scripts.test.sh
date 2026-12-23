@@ -312,6 +312,13 @@ spawn() {
   fi
 }
 
+# hold_up <pid>: stops it, until a CONT. A stopped process cannot see its parent end, so a run cut short, by a KILL too,
+# would leave it on the machine for good: this continues it once the run has ended, even by a signal to its whole group.
+hold_up() {
+  (trap '' TERM INT HUP; while kill -0 "$$" 2>/dev/null && kill -0 "$1" 2>/dev/null; do sleep 2; done; kill -CONT "$1") >/dev/null 2>&1 &
+  kill -STOP "$1"
+}
+
 iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 now_s=$(date +%s)
 recent=$(iso "$now_s")
@@ -3229,7 +3236,7 @@ done
 old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch, asleep between scans" \
   eval '[ -n "$old_watch" ] && [ -n "$old_helper" ] && pgrep -P "$old_watch" -x sleep >/dev/null'
-kill -STOP "$old_helper"
+hold_up "$old_helper"
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 registry "$p_ea" waiting "permission prompt"
@@ -3274,7 +3281,7 @@ for _ in $(seq 1 100); do
 done
 old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch" eval '[ -n "$old_helper" ]'
-kill -STOP "$old_helper"
+hold_up "$old_helper"
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 kill "$channel_end"
@@ -3283,7 +3290,7 @@ older=$!
 sleepers="$sleepers $older"
 older_helper=$(helper_of "$older")
 check "fixture: the older Stop's watch waits" eval '[ -n "$older_helper" ] && [ "$(cut -d" " -f1 "${execd_record%.json}.watch.next")" = "$older" ]'
-kill -STOP "$older_helper"
+hold_up "$older_helper"
 watch_in ex-1 "$execd" | "$scripts/watch.sh" > "$work/seq-newer.out" 2>&1 &
 newer=$!
 sleepers="$sleepers $newer"
@@ -3322,7 +3329,7 @@ for _ in $(seq 1 100); do
 done
 old_helper=$(pgrep -P "${old_watch:-0}" -f fcntl | head -n 1 || true)
 check "fixture: the watch from before the exec holds the role's watch, again" eval '[ -n "$old_helper" ]'
-kill -STOP "$old_helper"
+hold_up "$old_helper"
 export ANDERTON_WATCH_TICK=0.05
 execd_as ex-1 "$exec_ms"
 kill "$channel_end"
@@ -3331,7 +3338,7 @@ older=$!
 sleepers="$sleepers $older"
 older_helper=$(helper_of "$older")
 check "fixture: the older Stop's watch waits, again" eval '[ -n "$older_helper" ]'
-kill -STOP "$older_helper"
+hold_up "$older_helper"
 python3 -c 'import subprocess, sys, time
 p = subprocess.Popen(sys.argv[3:], stdin=open(sys.argv[1]), stdout=open(sys.argv[2], "w"), stderr=subprocess.STDOUT)
 print(p.pid, flush=True)
