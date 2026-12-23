@@ -349,9 +349,9 @@ EOF
   # The record follows the session, not only its process: after /clear the process has a new session id,
   # and after a resume or restart the session has a new process or start time. claim.sh --rebind brings
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
-  rebind() { # rebind <record>: as this session; true once this session's process holds it
+  rebind() { # rebind <record> [pid]: as this session, run by that process; true once it holds the role
     local p scope args
-    p=$(session_pid "$sid")
+    p=${2:-$(session_pid "$sid")}
     [ -n "$p" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
@@ -360,7 +360,7 @@ EOF
       is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   if [ -n "$record" ]; then
-    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" || true; fi
+    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" "$pid" || true; fi
   else
     while IFS= read -r r; do
       [ -n "$r" ] || continue
@@ -369,14 +369,14 @@ EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
   fi
+  # The same session resumed twice runs as two processes, and only one of them holds the role.
+  if [ -n "$resumed" ] && [ -n "$record" ] && [ "$pid" != "$hook_pid" ]; then exit 0; fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then
     [ -z "$resumed" ] || exit 0
     watch_claude_worker
     exit $?
   fi
-  # The same session resumed twice runs as two processes, and only one of them holds the role.
-  [ -z "$resumed" ] || [ "$pid" = "$hook_pid" ] || exit 0
 fi
 still_holds_role() {
   case $runtime in
@@ -1250,7 +1250,7 @@ emit_statuses() {
 while still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
   # A restart in place can write its new start time after this watch began.
-  if [ "$runtime" = claude ] && claim_restarted "$record"; then rebind "$record" || true; fi
+  if [ "$runtime" = claude ] && claim_restarted "$record"; then rebind "$record" "$pid" || true; fi
   if [ "$runtime" != claude ] && [ "$(( $(date +%s) - last_liveness_check ))" -ge 60 ]; then
     last_liveness_check=$(date +%s)
     if [ "$(claim_state "$record")" = gone ]; then exit 0; fi

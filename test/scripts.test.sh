@@ -1454,6 +1454,11 @@ check "and when it goes back to work" eval 'wait_events 8 && [ "$(event 8)" = "$
 check "once per change" eval 'sleep 0.5; [ "$(grep -c . "$events")" -eq 8 ]'
 kill "$ev_watch" 2>/dev/null || true
 wait "$ev_watch" 2>/dev/null || true
+spawn; p_lead_twin=$pid; session "$p_lead_twin" lead-1 "$alpha" lead-session
+printf '{"session_id":"lead-1","cwd":"%s","hook_event_name":"SessionStart"}' "$alpha" |
+  env CLAUDE_PID="$p_lead_twin" "$scripts/watch.sh" --claude-resume
+check "the same session resumed as a second process does not report its busy holder as idle" eval 'sleep 0.5; [ "$(grep -c . "$events")" -eq 8 ]'
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_lead_twin.json"
 
 agents_before=$(cat "$FAKE_AGENTS")
 echo '[]' > "$FAKE_AGENTS"
