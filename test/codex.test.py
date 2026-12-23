@@ -164,7 +164,7 @@ class WorkerTest(unittest.TestCase):
 
     def test_a_report_is_told_however_its_kind_is_formatted(self):
         for number, (text, told) in enumerate((("**RESULT:** PR ready", True), ("**RESULT**: PR ready", True), ("RESULT:\nPR ready", True), ("---\nRESULT: PR ready", True),
-                                               ("## BLOCKED: PR ready", True), ("RESULT:", False), ("**RESULT:**", False),
+                                               ("## BLOCKED: PR ready", True), ("> RESULT: PR ready", False), ("RESULT:", False), ("**RESULT:**", False),
                                                ("```\nRESULT: PR ready\n```", False), ("PR ready", False))):
             with self.subTest(text=text):
                 self.client.turns.insert(0, {"id": f"turn-{number}", "status": "completed"})
@@ -174,11 +174,13 @@ class WorkerTest(unittest.TestCase):
                 self.assertEqual(told, bool(events))
                 self.delivered()
 
-    def test_a_long_report_reaches_the_watch_and_output_whole(self):
-        whole = "RESULT: " + "x" * 2100 + " the end"
-        self.client.turns = [{"id": "long", "status": "completed"}]
-        self.client.items = {"long": [message(whole)]}
-        self.assertTrue(self.scan()[0].endswith(whole))
+    def test_a_20_kb_report_leaves_room_for_the_next_and_output_prints_it_whole(self):
+        whole = "RESULT: " + "x" * 20000 + " the end"
+        self.client.turns = [{"id": "next", "status": "completed"}, {"id": "long", "status": "completed"}]
+        self.client.items = {"long": [message(whole)], "next": [message("BLOCKED: no access")]}
+        cut, following = self.scan()
+        self.assertTrue(cut.endswith(whole[:4000] + "\n(cut; worker.sh output fixture prints all of it)"))
+        self.assertTrue(following.endswith("BLOCKED: no access"))
         self.record.write_text(json.dumps(self.worker))
         self.client.latest = [message(whole)]
         with contextlib.redirect_stdout(io.StringIO()) as out:

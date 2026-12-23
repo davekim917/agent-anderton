@@ -1165,13 +1165,14 @@ grep -qx 'RESULT: formatted lone milestone' "$tmp/native-output"
 # A fenced block whose first line reads like a report is output shown, not a report.
 if grep -q 'fenced output example' "$tmp/native-output"; then exit 1; fi
 [ "$(grep -c 'RESULT: formatted milestone' "$tmp/native-output")" = 1 ]
-# A long report reaches the watch whole, which marks what it cuts and keeps the rest, and worker.sh output prints it whole.
-long_report="RESULT: $(head -c 2100 /dev/zero | tr '\0' x) the end"
+# A 20 KB report is cut in the sweep, which says so, and worker.sh output prints it whole.
+long_report="RESULT: $(head -c 20000 /dev/zero | tr '\0' x) the end"
 jq -c --arg text "$long_report" 'select(.uuid == "lone-formatted-final") | .uuid = "long-final" | .message.content[0].text = $text' \
   "$fallback_transcript" > "$tmp/long-final"
 cat "$tmp/long-final" >> "$fallback_transcript"
 codex_role env ANDERTON_PROBE_STATE="$tmp/native-state" ANDERTON_PROBE_STAGE="$tmp/native-stage" "$script/worker.sh" sweep > "$tmp/native-output"
-grep -qxF "$long_report" "$tmp/native-output"
+grep -A1 -xF "$(printf '%s' "$long_report" | head -c 4000)" "$tmp/native-output" |
+  grep -qxF "(cut; worker.sh output fallback-fixture prints all of it)"
 "$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
 grep -qxF "$long_report" "$tmp/native-output"
 # A Codex Anderton's sweep tells the turn an agy worker of its ended, once.

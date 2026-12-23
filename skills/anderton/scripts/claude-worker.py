@@ -11,7 +11,7 @@ import re
 import sys
 import tempfile
 
-from worker_reports import REPORT_KINDS, kind_of, report_kind, report_text
+from worker_reports import REPORT_KINDS, kind_of, report_kind, report_text, shown_report
 
 NON_CLAUDE = ("codex", "agy")
 
@@ -209,7 +209,7 @@ def sweep_transcript(worker, claim, routes):
             continue
         latest = event_id
         if kind_of(text) and not duplicate:
-            print(f"{worker['name']} (Claude {identity['id']}) report:\n{text}")
+            print(f"{worker['name']} (Claude {identity['id']}) report:\n{shown_report(text, worker['name'])}")
     if not passed_checkpoint:
         raise ValueError("Claude transcript no longer contains its report bookmark")
     if latest is not None and latest != checkpoint:

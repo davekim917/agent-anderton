@@ -3,12 +3,15 @@
 import re
 
 REPORT_KINDS = ("RESULT", "QUESTION", "BLOCKED", "ANSWER")
+# What one report may take of a wake, which several can share.
+SHOWN_CHARACTERS = 4000
 
 
 def report_text(text):
     # A rule line opening the message is formatting; any other line break ends what the kind can open with, so a fenced
-    # block's first line is never one. "**RESULT**: x" reads as "**RESULT:** x" does.
-    text = re.sub(r"\A-{3,}[ \t]*\r?\n\s*", "", text.strip()).lstrip(" \t*_#>`-")
+    # block's first line is never one. "**RESULT**: x" reads as "**RESULT:** x" does. A quote ("> RESULT: x") is someone
+    # else's report, not one.
+    text = re.sub(r"\A-{3,}[ \t]*\r?\n\s*", "", text.strip()).lstrip(" \t*_#`-")
     return re.sub(r"\A([A-Z]+)([*_`]+):", r"\1:\2", text)
 
 
@@ -21,3 +24,9 @@ def kind_of(text, kinds=REPORT_KINDS):
 def report_kind(text, kinds=REPORT_KINDS):
     """The kind a message opens with, normalized once: the parser report-gate.sh, the sweeps and the scans share."""
     return kind_of(report_text(text), kinds)
+
+
+def shown_report(text, worker):
+    if len(text) <= SHOWN_CHARACTERS:
+        return text
+    return f"{text[:SHOWN_CHARACTERS]}\n(cut; worker.sh output {worker} prints all of it)"
