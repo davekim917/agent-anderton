@@ -15,7 +15,7 @@ name=$2
 shift 2
 case $name in '' | -* | *[!A-Za-z0-9._-]*) echo "$usage" >&2; exit 2 ;; esac
 if [ "${HERDR_ENV:-}" != 1 ] || [ -z "${HERDR_PANE_ID:-}" ] || [ -z "${HERDR_SOCKET_PATH:-}" ]; then
-  echo "Open an agy Anderton from a herdr pane: its watch tells it what it hears by prompting that pane." >&2
+  echo "Open an agy Anderton from a herdr pane: its claim names that pane, and its workers open beside it." >&2
   exit 2
 fi
 require_registered_agy_copy

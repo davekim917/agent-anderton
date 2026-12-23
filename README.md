@@ -508,7 +508,9 @@ it yourself.
 Nothing changes unless you install a Codex account helper: an executable named by `ANDERTON_CODEX_ACCOUNTS`, or
 `codex-accounts` on `PATH`. Anderton asks it, with `CODEX_HOME` set to the home in question:
 
-- `--start-home [-- <codex options>]` prints the home a new session starts on.
+- `--start-home --same-store [-- <codex options>]` prints the home a new session starts on: only one that reads the
+  same conversation store, since the session may move later. When it fails, a warning says so and the session starts on
+  `CODEX_HOME`.
 - `--move-thread <id> [--message <text>] [-- <codex options>]` marks the account limited and prints the next home,
   which must read the same conversation store, so the thread resumes there as it is. It exits non-zero, marking
   nothing, when a codex still has the thread open, and exits non-zero when no account may take it.
@@ -804,6 +806,9 @@ since it keeps running. A worker with no `RESULT:` passes, and so does one whose
   list. It is still the worker's own last word.
 - Two `RESULT:`s without an `Open:` line, the second arriving while `retire.sh --ended` works, count as one.
 
+A retirement also clears what killed processes left in `~/.claude/anderton`: `waiting.sh`'s folders and agy listeners'
+files, once a day old. It never clears a session's recorded sends, which can hold a retirement back.
+
 **Known limits, the held check:** it guards oversight, not an adversarial worker. A Codex worker's ledger of the
 Anderton's directions lives in its record, which a worker with write access to the worker registry can edit. The
 ledger keeps the last 500 directions: after 501 with no report between them, the oldest, once its pending entry is
@@ -962,12 +967,12 @@ word triggers an answer is an instruction to the Anderton, not something the scr
 `test/live-prompt.test.sh` answers real prompts through the hook in a private tmux server, with sessions that load
 none of your settings, hooks or plugins.
 
-All seven honour `CLAUDE_CONFIG_DIR` and need `jq`, `git` and a POSIX `ps`.
+Every script honours `CLAUDE_CONFIG_DIR` except `agy-hooks.sh`, which works in `~/.gemini`. They need `jq`, `git` and a
+POSIX `ps`.
 
-**Tests.** `bash test/structure.test.sh` and `bash test/scripts.test.sh`. The second drives the
-scripts against a throwaway Claude Code home, with fake `claude`, `herdr` and `tmux` commands and
-sessions in several repositories. CI runs both on Linux and on macOS's own `/bin/bash`, and runs
-shellcheck.
+**Tests.** [AGENTS.md](AGENTS.md) says what to run before a push. The suites drive the scripts against a throwaway
+Claude Code home, with fake `claude`, `herdr` and `tmux` commands. CI runs them on Linux and on macOS's own
+`/bin/bash`, and runs shellcheck.
 
 </details>
 

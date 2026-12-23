@@ -294,8 +294,8 @@ if [ "${1:-}" = --codex ]; then
   pid=$sid
   reg=""
 elif [ "${1:-}" = --agy ]; then
-  # claim.sh starts this for an agy Anderton, which has no Stop hook: it runs as long as the role, and tells the holder
-  # by prompting its herdr pane.
+  # claim.sh starts this for an agy Anderton: it runs as long as the role, and tells the holder through its inbox
+  # listener (agy_listen).
   runtime=agy
   record=$2
   [ -f "$record" ] && [ "$(record_provider "$record")" = agy ] || exit 0
@@ -1232,7 +1232,7 @@ emit_statuses() {
     [ -f "$w" ] || continue
     [ "$(jq -r '.spawnerClaimId // empty' "$w" 2>/dev/null)" = "$claim" ] || continue
     name=$(jq -r '.name // empty' "$w")
-    wsid=$(jq -r '.claudeSession.id // .claudeLaunchId // empty' "$w")
+    wsid=$(jq -r '.claudeSession.id // .claudeLaunchId // .sessionId // empty' "$w")
     [ -n "$name" ] && [ -n "$wsid" ] || continue
     st=$(registry_status "$(session_pid "$wsid")")
     last=$(awk -v n="$name" '$1 == n { print $2 }' "$status_seen" 2>/dev/null)
