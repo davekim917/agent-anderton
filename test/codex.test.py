@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 
 path = Path(__file__).resolve().parents[1] / "skills/anderton/scripts/codex-worker.py"
+sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location("codex_worker", path)
 worker_api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker_api)
@@ -155,6 +157,33 @@ class WorkerTest(unittest.TestCase):
         self.client.turns[0]["status"] = "completed"
         self.client.items["third"] = [message("Done", None), message("RESULT: earlier", None)]
         self.assertEqual([], self.scan())
+
+    def test_a_report_is_told_however_its_kind_is_formatted(self):
+        for number, (text, told) in enumerate((("**RESULT:** PR ready", True), ("RESULT:\nPR ready", True), ("---\nRESULT: PR ready", True),
+                                               ("## BLOCKED: PR ready", True), ("RESULT:", False), ("**RESULT:**", False),
+                                               ("```\nRESULT: PR ready\n```", False), ("PR ready", False))):
+            with self.subTest(text=text):
+                self.client.turns.insert(0, {"id": f"turn-{number}", "status": "completed"})
+                self.client.items[f"turn-{number}"] = [message(text)]
+                events = self.scan()
+                self.assertEqual(told, len(events) == 1 and events[0].endswith("PR ready"))
+                self.assertEqual(told, bool(events))
+                self.delivered()
+
+    def test_a_long_report_says_it_is_cut_and_output_prints_it_whole(self):
+        whole = "RESULT: " + "x" * 1992
+        self.client.turns = [{"id": "long", "status": "completed"}]
+        self.client.items = {"long": [message(whole)]}
+        self.assertTrue(self.scan()[0].endswith(whole))
+        self.client.items = {"long": [message(whole + "the end")]}
+        [event] = self.scan()
+        self.assertNotIn("the end", event)
+        self.assertIn("(cut: 7 more characters; worker.sh output fixture prints", event)
+        self.record.write_text(json.dumps(self.worker))
+        self.client.latest = [message(whole + "the end")]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(self.worker_command("output"))
+        self.assertIn(whole + "the end\n", out.getvalue())
 
     def test_reports_new_blockers_only(self):
         self.client.turns = [{"id": "first", "status": "inProgress"}]

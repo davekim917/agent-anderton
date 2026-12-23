@@ -11,24 +11,9 @@ import re
 import sys
 import tempfile
 
-REPORT_KINDS = ("RESULT", "QUESTION", "BLOCKED", "ANSWER")
+from worker_reports import REPORT_KINDS, kind_of, report_kind, report_text, shown_report
+
 NON_CLAUDE = ("codex", "agy")
-
-def report_text(text):
-    # A rule line opening the message is formatting; any other line break ends what the kind can open with, so a fenced
-    # block's first line is never one.
-    return re.sub(r"\A-{3,}[ \t]*\r?\n\s*", "", text.strip()).lstrip(" \t*_#>`-")
-
-
-def kind_of(text, kinds=REPORT_KINDS):
-    """The kind report_text's output opens with, when text follows it (formatting alone is none), else None."""
-    match = re.match(rf"({'|'.join(kinds)}):[\s*_#>`~-]*[^\s*_#>`~-]", text)
-    return match.group(1) if match else None
-
-
-def report_kind(text, kinds=REPORT_KINDS):
-    """The kind a message opens with, normalized once: the parser report-gate.sh, the sweep and the scans share."""
-    return kind_of(report_text(text), kinds)
 
 
 def transcript_events(worker, strict=False):
@@ -224,7 +209,7 @@ def sweep_transcript(worker, claim, routes):
             continue
         latest = event_id
         if kind_of(text) and not duplicate:
-            print(f"{worker['name']} (Claude {identity['id']}) report:\n{text[:2000]}")
+            print(f"{worker['name']} (Claude {identity['id']}) report:\n{shown_report(text, worker['name'])}")
     if not passed_checkpoint:
         raise ValueError("Claude transcript no longer contains its report bookmark")
     if latest is not None and latest != checkpoint:
@@ -841,13 +826,18 @@ def main():
             worker["claudeSession"] = identity
         sweep(worker, claim, args.claim.parent / "reports/routes" if args.claim else None)
     else:
-        last = None
+        last = report = None
         for _, _, text, sent, _, _ in reports_and_replies(worker):
             if not sent:
                 last = text
-        if last is None:
+            elif report_kind(text):
+                report = text
+        if last is None and report is None:
             raise ValueError("No verified final reply for this Claude worker")
-        print(f"Claude session {worker['claudeSession']['id']} final reply:\n{last[:2000]}")
+        if report is not None:
+            print(f"Claude session {worker['claudeSession']['id']} last report sent:\n{report}")
+        if last is not None:
+            print(f"Claude session {worker['claudeSession']['id']} final reply:\n{last}")
 
 
 if __name__ == "__main__":
