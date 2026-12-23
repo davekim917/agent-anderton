@@ -702,17 +702,23 @@ def long_subagents(directory, limit, state, stage, now=None):
 
 
 def brief_taken(worker, home):
-    """Whether the brief spawn.sh sent is a prompt in the transcript of the session it started, whatever arrived before
-    it. The Anderton's name in the brief is not compared: another can take the worker over."""
-    launch = worker["claudeLaunchId"]
-    if not re.fullmatch(r"[a-zA-Z0-9-]+", launch):
-        raise ValueError("the record's launch id is not a session id")
+    """Whether the brief spawn.sh sent is a prompt in a transcript of the session it started or one that followed it
+    (/clear), whatever arrived before it. The Anderton's name in the brief is not compared: another can take the worker
+    over."""
+    recorded = [*(worker.get("claudePreviousSessions") or []), worker.get("claudeSession") or {}]
+    # The launch first: nearly every brief is there, near the top.
+    ids = dict.fromkeys([worker["claudeLaunchId"], *(session["id"] for session in recorded if session.get("id"))])
+    if not all(re.fullmatch(r"[a-zA-Z0-9-]+", name) for name in ids):
+        raise ValueError("the record names something that is not a session id")
     opens, ends = 'You are a worker the Anderton session "', f'" started for the task above, in {worker["dir"]}.'
-    for path in (home / "projects").glob(f"*/{launch}.jsonl"):
-        for event in transcript_events({"claudeSession": {"id": launch, "transcript": str(path)}}):
-            if event.get("type") == "user" and any(line.startswith(opens) and line.endswith(ends) for line in
-                                                   entry_text((event.get("message") or {}).get("content")).splitlines()):
-                return True
+    for name in ids:
+        for path in (home / "projects").glob(f"*/{name}.jsonl"):
+            for event in transcript_events({"claudeSession": {"id": name, "transcript": str(path)}}):
+                # A prompt sent while a turn ran is an attachment.
+                content = {"user": (event.get("message") or {}).get("content"),
+                           "attachment": (event.get("attachment") or {}).get("prompt")}.get(event.get("type"))
+                if any(line.startswith(opens) and line.endswith(ends) for line in entry_text(content).splitlines()):
+                    return True
     return False
 
 

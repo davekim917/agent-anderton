@@ -1270,27 +1270,6 @@ check "recording its tab and herdr server, which retire.sh closes it in" [ "$(jq
 check "sending the brief to its pane, not to a name another agent can take" [ "$(cat "$FAKE_LOG.prompt-target")" = w9:p5 ]
 check "and recording that pane, whose title retire.sh reads for a Codex worker" [ "$(jq -r .pane "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")" = w9:p5 ]
 
-# herdr reports the brief sent even when a slow session took the Enter after it as pasted text, leaving it in the input box.
-agent_status() { printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s"}}}\n' "$work/herdr.sock" "$1" > "$FAKE_LOG.agent-get.w9:p5"; }
-: > "$FAKE_LOG.keys"
-agent_status idle
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t20 FAKE_HERDR_ENTER_LOST=1 "$scripts/spawn.sh" --model opus --effort high slow-start <<'BRIEF'
-Task.
-BRIEF
-check "a brief left in the input box gets Enter again, and the spawn then says it started" \
-  eval '[ "$status" -eq 0 ] && contains "Started worker" && [ "$(cat "$FAKE_LOG.keys")" = "w9:p5 enter" ]'
-: > "$FAKE_LOG.keys"
-agent_status blocked
-run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t21 FAKE_HERDR_ENTER_LOST=1 ANDERTON_START_WAIT=7 "$scripts/spawn.sh" --model opus --effort high never-begins <<'BRIEF'
-Task.
-BRIEF
-check "one that never begins fails the spawn, which says so" \
-  eval '[ "$status" -eq 1 ] && contains "has not begun its brief" && ! contains "Started worker"'
-check "with no Enter pressed while the session waits on a person" [ ! -s "$FAKE_LOG.keys" ]
-check "keeping its worktree and record" eval '[ -d "$work/wt-never-begins" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/never-begins.json" ]'
-rm -f "$FAKE_LOG.agent-get.w9:p5" "$FAKE_LOG.input-box" "$FAKE_LOG.keys"
-for n in slow-start never-begins; do run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" "$n"; done
-
 # A named project's Anderton puts its own name on its workers' tabs, and retire.sh still finds and closes them.
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project tabs >/dev/null)
 lead_reg="$CLAUDE_CONFIG_DIR/sessions/$p_lead.json"
@@ -1860,6 +1839,30 @@ check "which retire.sh then stops" [ "$status" -eq 0 ]
 # The sections above take over a minute; sessions from here on start now, or their start time would
 # drift past registered_alive's window.
 now_ms="$(date +%s)000"
+
+# herdr reports the brief sent even when a slow session took the Enter after it as pasted text, leaving it in the input box.
+agent_status() { printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s"}}}\n' "$work/herdr.sock" "$1" > "$FAKE_LOG.agent-get.w9:p5"; }
+: > "$FAKE_LOG.keys"
+agent_status idle
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t20 FAKE_HERDR_ENTER_LOST=1 "$scripts/spawn.sh" --model opus --effort high slow-start <<'BRIEF'
+Task.
+BRIEF
+check "a brief left in the input box gets Enter again, and the spawn then says it started" \
+  eval '[ "$status" -eq 0 ] && contains "Started worker" && [ "$(cat "$FAKE_LOG.keys")" = "w9:p5 enter" ]'
+: > "$FAKE_LOG.keys"
+agent_status blocked
+cp "$FAKE_LOG.agent-get.w9:p5" "$FAKE_LOG.agent-get.w9:p5.then"
+run env "${herdr_env[@]}" FAKE_HERDR_TAB=w9:t21 FAKE_HERDR_ENTER_LOST=1 ANDERTON_START_WAIT=15 "$scripts/spawn.sh" --model opus --effort high never-begins <<'BRIEF'
+Task.
+BRIEF
+check "one that never begins fails the spawn, which says so" \
+  eval '[ "$status" -eq 1 ] && contains "has not begun its brief" && ! contains "Started worker"'
+check "with no Enter pressed, having read that the session waits on a person" \
+  eval '[ ! -s "$FAKE_LOG.keys" ] && [ ! -e "$FAKE_LOG.agent-get.w9:p5.then" ]'
+check "keeping its tab, worktree and record" eval 'grep -q "w9:t21 never-begins" "$FAKE_LOG.tabs-open" && [ -d "$work/wt-never-begins" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/workers/never-begins.json" ]'
+rm -f "$FAKE_LOG.agent-get.w9:p5" "$FAKE_LOG.input-box" "$FAKE_LOG.keys"
+for n in slow-start never-begins; do run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" "$n"; done
+
 # /restart keeps the process but rewrites its registry entry with a new startedAt; procStart still names the process.
 # claude_proc_start <pid>: the procStart Claude Code records, /proc/<pid>/stat field 22 on Linux, else ps lstart in UTC.
 claude_proc_start() {
@@ -3759,6 +3762,10 @@ launched_worker() { # launched_worker <name> <session id>: a worker started 10m 
 }
 launched_worker unbegun ub-1
 launched_worker begun-late bl-1
+launched_worker begun-queued bq-1
+jq -nc --arg text "Task.
+You are a worker the Anderton session \"rho-lead\" started for the task above, in $work/wt-begun-queued." \
+  '{type: "attachment", sessionId: "bq-1", attachment: {type: "queued_command", prompt: $text}}' >> "$CLAUDE_CONFIG_DIR/projects/p/bq-1.jsonl"
 fake-prompt-transcript bl-1 "$work/wt-begun-late" "Task.
 You are a worker the Anderton session \"earlier-lead\" started for the task above, in $work/wt-begun-late."
 finished_worker fin-nopr fn-1
@@ -3911,7 +3918,7 @@ check "the watch's probe tells the Anderton of each finished worker" \
   eval 'contains "Worker fin-nopr has been idle 3" && contains "since its last report and is not closed. Its last line:" && contains "since its last report and is not closed, PR open." && ! contains "fin-told"'
 check "  ready to retire or not" contains "Worker fin-merged has been idle"
 check "  and of one that has not begun its brief, though it took another message, but not of one that has" \
-  eval 'contains "Worker unbegun was started 1" && contains "m ago and has not begun its brief." && ! contains "begun-late"'
+  eval 'contains "Worker unbegun was started 1" && contains "m ago and has not begun its brief." && ! contains "begun-late" && ! contains "begun-queued"'
 check "  but not one waiting on a person" eval '! contains "fin-blocked"'
 mv "$probe_stage"/* "$probe_state"/
 finished_probe

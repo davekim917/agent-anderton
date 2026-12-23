@@ -673,7 +673,7 @@ worktree leaves its own at its base. Idle time runs from the newest transcript e
 that may be it, else from when it was started. A line notes uncommitted work, or commits no remote branch has, which `retire.sh`
 would keep. A Claude worker whose brief is still not in its transcript 5 minutes after it started
 (`ANDERTON_UNBEGUN_AFTER`, in seconds) is listed under `Never began its brief`, and the watch tells its Anderton once, then
-each hour it stays so. `--blocked` leaves these sections out. `--handoff` prints only the caller's role's handoff file and when it last
+each hour it stays so, for up to a week. `--blocked` leaves these sections out. `--handoff` prints only the caller's role's handoff file and when it last
 changed.
 
 **`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
