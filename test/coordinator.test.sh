@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d /tmp/adtn-coord.XXXXXX)
 tmp=$(cd "$tmp" && pwd -P)
@@ -23,7 +25,6 @@ export ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_START_WAIT=1
 export ANDERTON_CODEX_ACCOUNTS="$tmp/no-codex-accounts"
 export FIXTURE_TMUX_LOG="$tmp/tmux.log"
 export FIXTURE_NOTICE_HOME="$tmp/notices"
-unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
 export PATH="$tmp/bin:$PATH"
 mkdir -p "$HOME" "$tmp/bin" "$CLAUDE_CONFIG_DIR/sessions" "$CODEX_HOME/app-server-control" "$tmp/scripts" "$tmp/repo"
 cp "$repo"/skills/anderton/scripts/*.sh "$tmp/scripts/"

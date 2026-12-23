@@ -2,6 +2,8 @@
 # Both plugin manifests share one invoke-only skill. Claude hooks cannot approve anything.
 # Runs under macOS's bash 3.2 as well as Linux: bash test/structure.test.sh
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 failures=0
@@ -106,6 +108,21 @@ else
   actual=$(shasum -a 256 "$root/LICENSE-PSTACK" | cut -d' ' -f1)
 fi
 [ "$actual" = "$expected" ] || fail "LICENSE-PSTACK must be pstack/LICENSE verbatim"
+
+# A suite run from a git hook or an Anderton's session must not act on that repository or that session.
+# shellcheck disable=SC2016 # the shell started here expands it
+if left=$(env GIT_DIR=/x GIT_WORK_TREE=/x GIT_INDEX_FILE=/x ANDERTON_EVENT_COMMAND=x ANDERTON_HANDOFF_DIR=/x HERDR_SOCKET_PATH=/x TMUX=x \
+  TMUX_PANE=x ANTIGRAVITY_CONVERSATION_ID=x CLAUDE_PID=1 CLAUDE_CODE_SESSION_ID=x CODEX_THREAD_ID=x "$BASH" -euc '. "$1"; env' _ "$root/test/env.sh"); then
+  left=$(printf '%s\n' "$left" | grep -E '^(GIT_(DIR|WORK_TREE|INDEX_FILE)|ANDERTON_|HERDR_|TMUX|ANTIGRAVITY_|CLAUDE_PID=|CLAUDE_CODE_SESSION_ID=|CODEX_THREAD_ID=)') || true
+  [ -z "$left" ] || fail "test/env.sh leaves the caller's variables set: $left"
+else
+  fail "test/env.sh does not run"
+fi
+for suite in "$root"/test/*.test.sh; do
+  # Before the suite's first command on anything of its own, which mktemp or git starts.
+  awk '/^\. "\$\(dirname "\$0"\)\/env\.sh"$/ { found = 1; exit } /mktemp|git / && !/^ *#/ { exit } END { exit !found }' "$suite" ||
+    fail "${suite##*/} must source env.sh before it makes or runs anything"
+done
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures structure check(s) failed"
