@@ -599,7 +599,16 @@ other=(ANTIGRAVITY_CONVERSATION_ID=conv-other ANDERTON_AGY_NAME=agy-other "${her
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
 check "another agy session claims a role whose holder's pane is gone" eval '[ "$status" -eq 0 ] && contains "claimed by agy session agy-$other_agy-"'
 # A re-claim behind the holder's live watch starts another watch, which waits for it, and ends once the role moves.
-agy_watches() { pgrep -f "watch.sh --agy $record\$" | sort; }
+# What a watch forks shows the watch's own command line until it runs something else, so only one whose parent is no such
+# process counts.
+agy_watches() {
+  local found p parent
+  found=$(pgrep -f "watch.sh --agy $record\$" | tr '\n' ' ') || true
+  for p in $found; do
+    parent=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || continue
+    case " $found" in *" $parent "*) ;; *) [ -z "$parent" ] || printf '%s\n' "$p" ;; esac
+  done | sort
+}
 check "fixture: its watch runs" eventually eval '[ -n "$(agy_watches)" ] && [ -s "${record%.json}.watch" ]'
 first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
