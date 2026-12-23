@@ -313,9 +313,9 @@ spawn() {
 }
 
 # hold_up <pid>: stops it, until a CONT. A stopped process cannot see its parent end, so a run cut short, by a KILL too,
-# would leave it on the machine for good: this continues it once the run has ended.
+# would leave it on the machine for good: this continues it once the run has ended, even by a signal to its whole group.
 hold_up() {
-  (while kill -0 "$$" 2>/dev/null && kill -0 "$1" 2>/dev/null; do sleep 2; done; kill -CONT "$1") >/dev/null 2>&1 &
+  (trap '' TERM INT HUP; while kill -0 "$$" 2>/dev/null && kill -0 "$1" 2>/dev/null; do sleep 2; done; kill -CONT "$1") >/dev/null 2>&1 &
   kill -STOP "$1"
 }
 
