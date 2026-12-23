@@ -315,8 +315,8 @@ spawn() {
 # hold_up <pid>: stops it, until a CONT. A stopped process cannot see its parent end, so a run cut short, by a KILL too,
 # would leave it on the machine for good: this continues it once the run has ended.
 hold_up() {
-  kill -STOP "$1"
   (while kill -0 "$$" 2>/dev/null && kill -0 "$1" 2>/dev/null; do sleep 2; done; kill -CONT "$1") >/dev/null 2>&1 &
+  kill -STOP "$1"
 }
 
 iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
