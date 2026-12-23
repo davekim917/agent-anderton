@@ -43,7 +43,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/report-gate.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },
@@ -65,7 +65,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/report-gate.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
