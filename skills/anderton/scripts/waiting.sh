@@ -440,6 +440,11 @@ if [ -z "$blocked" ]; then
     if [ "$waiting_mail" -gt 0 ]; then printf '%s message(s) to it wait in its mailbox for its next holder.\n' "$waiting_mail"; fi
     printf 'Or retire it on purpose: %s\n' "$(role_release_command "$r")"
   done
+  for r in "$holders"/*.json; do
+    if [ ! -f "$r" ] || { [ -n "$mine" ] && [ "$r" -ef "$mine" ]; } || ! unwatched_role "$r"; then continue; fi
+    printf '=== Anderton %s in %s is idle and has no running watch: messages, its probe and its workers do not reach it until its next turn. Any prompt in its tab starts one.\n' \
+      "$(claim_name "$r")" "$(jq -r '.root // empty' "$r")"
+  done
 fi
 
 # agy reloads hook and agent configuration mid-session, so a change to any of it since an agy worker started can turn its

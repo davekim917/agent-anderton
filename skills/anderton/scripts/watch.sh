@@ -6,6 +6,8 @@
 # for it, and nothing here can answer a prompt. When the role's claim names a probe (claim.sh --probe), it also runs
 # that probe on its interval and wakes the holder with whatever it prints, or after ANDERTON_PROBE_FAILURES (default
 # 3) failed runs in a row with "probe failing". Anywhere else, and on any failure, it exits 0 and prints nothing.
+# --claude-resume is the same watch, run by the SessionStart hook of a resumed or restarted session, so an idle holder
+# is watched again without waiting for its next turn to end.
 # UserPromptSubmit: the turn starts. Every prompt waits on this hook, so with no event command it returns before
 # reading anything, and with one it hands the payload to a detached job. It prints nothing: what it prints joins the
 # prompt.
@@ -314,6 +316,8 @@ elif [ "${1:-}" = --agy ]; then
   pid=$sid
   reg=""
 else
+  resumed=""
+  [ "${1:-}" != --claude-resume ] || resumed=1
   input=$(cat)
   # The Claude Code process this Stop hook runs under, before the watch sets CLAUDE_PID to the holder's.
   hook_pid=${CLAUDE_PID:-}
@@ -321,6 +325,13 @@ else
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || exit 0
   claude_transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
   if [ -z "$sid" ] || [ -z "$cwd" ]; then exit 0; fi
+  # A resume's hook can run before Claude Code registers the session, which is all that says who holds a role.
+  if [ -n "$resumed" ]; then
+    for _ in $(seq 1 60); do
+      [ "$(jq -r '.sessionId // empty' "$sessions/${hook_pid:-0}.json" 2>/dev/null)" != "$sid" ] || break
+      sleep 0.5
+    done
+  fi
 
   # The registry, not the record, says which session the holder's process runs now: /clear gives it a new id.
   record="" pid="" reg=""
@@ -338,9 +349,9 @@ EOF
   # The record follows the session, not only its process: after /clear the process has a new session id,
   # and after a resume or restart the session has a new process or start time. claim.sh --rebind brings
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
-  rebind() { # rebind <record>: as this session; true once this session's process holds it
+  rebind() { # rebind <record> [pid]: as this session, run by that process; true once it holds the role
     local p scope args
-    p=$(session_pid "$sid")
+    p=${2:-$(session_pid "$sid")}
     [ -n "$p" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
@@ -349,7 +360,7 @@ EOF
       is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   if [ -n "$record" ]; then
-    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" || true; fi
+    if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" "$pid" || true; fi
   else
     while IFS= read -r r; do
       [ -n "$r" ] || continue
@@ -358,8 +369,11 @@ EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
   fi
+  # The same session resumed twice runs as two processes, and only one of them holds the role.
+  if [ -n "$resumed" ] && [ -n "$record" ] && [ "$pid" != "$hook_pid" ]; then exit 0; fi
   emit_turn idle "$sid" "$cwd" >/dev/null 2>&1
   if [ -z "$record" ]; then
+    [ -z "$resumed" ] || exit 0
     watch_claude_worker
     exit $?
   fi
@@ -1235,6 +1249,8 @@ emit_statuses() {
 
 while still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
+  # A restart in place can write its new start time after this watch began.
+  if [ "$runtime" = claude ] && claim_restarted "$record"; then rebind "$record" "$pid" || true; fi
   if [ "$runtime" != claude ] && [ "$(( $(date +%s) - last_liveness_check ))" -ge 60 ]; then
     last_liveness_check=$(date +%s)
     if [ "$(claim_state "$record")" = gone ]; then exit 0; fi

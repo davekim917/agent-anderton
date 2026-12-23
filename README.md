@@ -829,7 +829,8 @@ repository's or a project's, it keeps running and checks `waiting.sh --blocked` 
 about 0.8 seconds of work on a repository of a dozen sessions. When a session it answers for newly
 blocks on a permission prompt or `AskUserQuestion`,
 sub-agents included, it exits 2 and Claude Code's `asyncRewake` wakes the holder with the session's
-name, even when the holder is idle. The next `Stop` starts it again. The alert carries none of the
+name, even when the holder is idle. The next `Stop` starts it again. So does a resume or a restart in place, through
+a `SessionStart` hook, so an idle holder isn't left unwatched; `waiting.sh` names a live, idle one that is. The alert carries none of the
 blocked session's text. The hook can't answer a prompt: a background hook can't return a decision.
 While a woken holder is mid-turn no watch runs, so a block in that turn is reported when the turn ends.
 A Claude holder's watch also reads its own sub-agents' transcripts, beside the holder's, once a minute: a sub-agent

@@ -23,7 +23,7 @@ REQUEST_SECONDS = 5
 DIRECTORY_LIST_SECONDS = 60
 # A launch's thread counts from this long before the recorded launch time, so a clock stepped back cannot hide it.
 LAUNCH_MARGIN_SECONDS = 300
-BLOCK_REMINDER_SECONDS = 300
+BLOCK_REMINDER_SECONDS = 3600
 # Longer than any request a lost connection can leave in flight: Codex.call waits REQUEST_SECONDS for a send's answer.
 DIRECTION_LOST_AFTER_SECONDS = 60
 # After dispatch removes a submission, give the new turn time to become visible.

@@ -1767,6 +1767,25 @@ vacant_role_line() {
   printf '\n'
 }
 
+# True when Claude claim $1's live holder sits idle with no watch running or starting: nothing sent to it, and nothing
+# its probe or workers have to say, reaches it before its next turn. A busy one starts a watch as its turn ends.
+unwatched_role() {
+  local p wpid wfor wstart
+  [ "$(record_provider "$1")" = claude ] && [ "$(role_liveness "$1")" = live ] || return 1
+  p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
+  # Resumed as another process, whose watch has not yet brought the claim up to date.
+  is_holder "$sessions/$p.json" "$1" || p=$(session_pid "$(jq -r '.sessionId // empty' "$1" 2>/dev/null)")
+  [ -n "$p" ] && [ "$(jq -r '.status // empty' "$sessions/$p.json" 2>/dev/null)" = idle ] || return 1
+  if { read -r wpid wfor _ wstart < "${1%.json}.watch"; } 2>/dev/null; then
+    # An earlier version's watch names no start, so whether it still runs cannot be told.
+    [ -n "$wstart" ] || return 1
+    ! process_start_matches "$wpid" "$wstart" || [ "$wfor" != "$p" ] || return 1
+  fi
+  # A watch names itself here before it has the role's lock.
+  { read -r wpid wstart < "${1%.json}.watch.next"; } 2>/dev/null || return 0
+  ! process_start_matches "$wpid" "$wstart"
+}
+
 # The settings for an agy session that trusts folder $1: agy asks whether to trust each new folder, and extends the
 # trust saved for a parent no further than home. --settings is never saved, but it replaces what settings.json says
 # for each key it names, so this is the saved settings with $1 added to their trust. Prints why when it cannot.

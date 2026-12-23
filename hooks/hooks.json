@@ -11,6 +11,17 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/watch.sh\" --claude-resume",
+            "asyncRewake": true,
+            "timeout": 1209600
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

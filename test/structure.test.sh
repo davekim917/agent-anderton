@@ -45,7 +45,7 @@ grep -qx '  allow_implicit_invocation: false' "$root/skills/anderton/agents/open
 hooks="$root/hooks/hooks.json"
 [ "$(jq -c '.hooks | keys' "$hooks")" = '["PermissionRequest","PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
   fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse, PostToolUse and PermissionRequest"
-[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 7 ] || fail "hooks.json must have seven handlers"
+[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 8 ] || fail "hooks.json must have eight handlers"
 jq -e '.hooks.PermissionRequest | length == 1 and (.[0].hooks | length == 1) and (.[0].hooks[0] | .type == "command"
   and (.asyncRewake | not) and (.async | not) and .timeout == 600
   and (.command | endswith("/skills/anderton/scripts/permission-relay.sh\"")))' "$hooks" >/dev/null ||
@@ -60,6 +60,11 @@ jq -e '.hooks.UserPromptSubmit | length == 1 and (.[0].hooks[0] | .type == "comm
 jq -e '.hooks.SessionStart[0] | .matcher == "startup" and
   (.hooks[0].command | endswith("/skills/anderton/scripts/watch.sh\" --claude-start"))' "$hooks" >/dev/null ||
   fail "the startup hook must register the Claude launch"
+# A resumed or restarted holder is idle until someone prompts it, so its watch starts with the session, as a Stop's does.
+jq -e '(.hooks.SessionStart | length) == 2 and (.hooks.Stop[0].hooks[0].timeout as $limit | .hooks.SessionStart[1] | .matcher == "resume" and
+  (.hooks | length == 1) and (.hooks[0] | .asyncRewake == true and .timeout == $limit and
+  (.command | endswith("/skills/anderton/scripts/watch.sh\" --claude-resume"))))' "$hooks" >/dev/null ||
+  fail "the resume hook must run watch.sh --claude-resume in the background with asyncRewake, for as long as the Stop hook"
 jq -e '.hooks.PostToolUse | length == 1 and .[0].matcher == "SendMessage"
   and (.[0].hooks | length == 1) and (.[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))' "$hooks" >/dev/null ||
   fail "the PostToolUse hook must run report-gate.sh on SendMessage only"
