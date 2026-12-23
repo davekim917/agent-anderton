@@ -1823,6 +1823,15 @@ worker_gone() { # worker_gone <launcher> <socket> <tab> <name> [server] [label]:
   [ "$(place_state "$1" "$2" "$3" "$label" "${5:-}")" = absent ] && session_gone "$4"
 }
 
+# What the last RESULT: of worker $1 leaves open, one item a line, or that it does not say. Nothing when it says none,
+# when there is no RESULT:, or when the conversation cannot be read (as for agy), which retire.sh holds for on its own.
+worker_open_items() {
+  case $(record_provider "$1") in
+    claude) "$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" | jq -c .open ;;
+    codex) "$anderton_scripts/codex-worker.py" last-result "$1" | "$anderton_scripts/claude-worker.py" open-items ;;
+  esac 2>/dev/null | jq -r 'if . == null then empty elif .items == null then "its last RESULT: has no Open: line" else .items[] end' 2>/dev/null || true
+}
+
 # Native identity survives display renames. A launch without an identity can only be found by its old name
 # and directory, which lets its Stop hook recheck the original pane before assigning identity.
 worker_record() {

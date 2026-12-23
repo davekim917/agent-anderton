@@ -927,8 +927,8 @@ hc_add() { # hc_add <entry JSON>: appends it to the worker's transcript as its s
   jq -c --arg sid "$hc_sid" --arg uuid "hc-$hc_n" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" \
     '{sessionId: $sid, uuid: $uuid, timestamp: $at, cwd: "/"} + .' <<<"$1" >>"$hc_t"
 }
-hc_report() { # hc_report [is_error]: a RESULT the worker sent its Anderton, and SendMessage's answer
-  hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-'"$hc_n"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"}}]}}'
+hc_report() { # hc_report [is_error] [last lines, JSON-escaped]: a RESULT the worker sent its Anderton, and SendMessage's answer
+  hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-'"$hc_n"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes'"${2-\\nOpen: none}"'"}}]}}'
   hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-'"$((hc_n - 1))"'","is_error":'"${1:-false}"',"content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
 }
 hc_typed() { hc_add "$(jq -nc --arg text "$1" '{type: "user", origin: {kind: "human"}, promptSource: "typed", message: {role: "user", content: $text}}')"; }
@@ -999,6 +999,31 @@ hc_report
 hc_retire hc-answered
 check "a user's message the worker reported on afterwards does not hold it" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-answered" ]'
 
+# Nothing a worker found is left without an ending: its last RESULT: says what is open, and each item is ended first.
+hc_spawn hc-open
+hc_report false '\nOpen:\n- the export still times out\n- **docs**: one page is stale'
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-ask","name":"SendMessage","input":{"to":"lead-session","message":"QUESTION: shall I look at the export?"}}]}}'
+hc_retire hc-open
+check "a worker whose last RESULT: leaves items open is held, a later question or not, and nothing is closed" \
+  eval '[ "$status" -eq 4 ] && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-open" ]'
+check "  naming each item and the flag" \
+  eval 'contains "  - the export still times out" && contains "  - docs: one page is stale" && contains "retire.sh hc-open --ended"'
+hc_retire hc-open --ended " "
+check "  which takes no empty answer" eval '[ "$status" -eq 2 ] && [ -d "$work/wt-hc-open" ]'
+hc_retire hc-open --ended "export: worker export-fix is on it; docs: dropped, the page goes away"
+check "  and retires it once each has an ending, saying so" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-open" ] &&
+  contains "Open items: export: worker export-fix is on it; docs: dropped, the page goes away"'
+hc_spawn hc-unsaid
+hc_report false ''
+hc_retire hc-unsaid
+check "one whose RESULT: does not say what is open is held too" eval '[ "$status" -eq 4 ] && contains "has no Open: line"'
+hc_report
+hc_retire hc-unsaid
+check "  until a later one says none" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-unsaid" ]'
+hc_spawn hc-no-result
+hc_retire hc-no-result
+check "one that never sent a RESULT: is retired as before" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-hc-no-result" ]'
+
 hc_spawn hc-voice
 hc_report
 hc_add '{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"Voice relay","verifiedPeerPid":"4242","verifiedPeerProcStart":"77","msg_id":"m-2"},"promptSource":"system","message":{"role":"user","content":"Another Claude session sent a message:\n<cross-session-message from=\"Voice relay\">\nHold on, I want a follow-up on the cookie expiry.\n</cross-session-message>"}}'
@@ -1045,11 +1070,11 @@ hc_retire hc-provenance --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 hc_spawn hc-delivery
 hc_report
 hc_typed "Please also update the changelog."
-hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-bare","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: changelog updated"}}]}}'
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-bare","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: changelog updated\nOpen: none"}}]}}'
 hc_add '{"type":"user","toolUseResult":{"success":false,"message":"No agent is named lead-session"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-bare"}]}}'
 hc_retire hc-delivery
 check "a send whose result says it failed, with nothing in the tool result, is no report" eval '[ "$status" -eq 4 ]'
-hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-silent","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: changelog updated"}}]}}'
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-silent","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: changelog updated\nOpen: none"}}]}}'
 hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-silent","content":"done"}]}}'
 hc_retire hc-delivery
 check "nor is one with no evidence it arrived" eval '[ "$status" -eq 4 ]'
@@ -1095,7 +1120,7 @@ check "report-gate records a send made while the sender holds an Anderton role b
 TZ=UTC touch -t 202001010000 "$CLAUDE_CONFIG_DIR/anderton/role-sends/$hc_sid/$call"
 find "$CLAUDE_CONFIG_DIR/anderton/reports" -name routes -type d -prune -o -type f -mmin +1440 -exec rm -f {} + 2>/dev/null || true
 check "which an earlier version's prune of reports/ leaves in place" [ -e "$CLAUDE_CONFIG_DIR/anderton/role-sends/$hc_sid/$call" ]
-hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$call"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes"}}]}}'
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$call"'","name":"SendMessage","input":{"to":"lead-session","message":"RESULT: PR ready https://example.invalid/pr/7, redirect test passes\nOpen: none"}}]}}'
 hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"'"$call"'","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
 jq '.sessionId = "successor-session"' "$hr_claim" > "$hr_claim.tmp" && mv "$hr_claim.tmp" "$hr_claim"
 hc_retire hc-role
@@ -1114,7 +1139,7 @@ rm -f "$hr_claim"
 hc_spawn hc-listing
 hc_report
 hc_typed "Check the logout path too."
-hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-listing","name":"SendMessage","input":{"to":"lead-session [zz9]","message":"RESULT: logout path checked"}}]}}'
+hc_add '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send-listing","name":"SendMessage","input":{"to":"lead-session [zz9]","message":"RESULT: logout path checked\nOpen: none"}}]}}'
 hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-listing","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
 hc_retire hc-listing
 check "a RESULT: to the Anderton's name with a listing reference is no report" \
@@ -2249,6 +2274,17 @@ check "it is an ordinary session to a caller holding no role" contains "=== hand
 kill "$p_im" 2>/dev/null || true
 wait "$p_im" 2>/dev/null || true
 registry "$p_wt" waiting "permission prompt"
+adopted_t="$CLAUDE_CONFIG_DIR/projects/p/$(jq -r .sessionId "$CLAUDE_CONFIG_DIR/anderton/workers/hand-tab.json").jsonl"
+[ ! -e "$adopted_t" ] || cp "$adopted_t" "$work/adopted.bak"
+jq -nc --arg sid "$(basename "$adopted_t" .jsonl)" '{type: "assistant", sessionId: $sid, uuid: "adopted-1", timestamp: "2026-01-01T00:00:00Z",
+  message: {stop_reason: "end_turn", content: [{type: "text", text: "RESULT: the page is done.\nOpen: the footer link is dead"}]}}' > "$adopted_t"
+set +e
+out=$(env CLAUDE_CODE_SESSION_ID=wh-1 CLAUDE_PID="$p_wh" "$scripts/retire.sh" hand-tab 2>&1)
+status=$?
+set -e
+check "retire.sh holds an adopted session's release while its last RESULT: leaves an item open" \
+  eval '[ "$status" -eq 4 ] && contains "  - the footer link is dead" && [ -e "$CLAUDE_CONFIG_DIR/anderton/workers/hand-tab.json" ]'
+if [ -e "$work/adopted.bak" ]; then mv "$work/adopted.bak" "$adopted_t"; else rm "$adopted_t"; fi
 set +e
 out=$(env CLAUDE_CODE_SESSION_ID=wh-1 CLAUDE_PID="$p_wh" "$scripts/retire.sh" hand-tab 2>&1)
 status=$?
@@ -3733,7 +3769,7 @@ check "--blocked, for watch.sh, prints no Ready to retire section" eval '! conta
 out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh")
 check "another project's Anderton is not shown them" eval '! contains "gone-wt"'
 # A worker idle since its last RESULT:, with nothing sent to it since, is finished though nothing else says so.
-finished_worker() { # finished_worker <name> <session id>: a worker whose transcript ends in a RESULT: delivered 30m ago
+finished_worker() { # finished_worker <name> <session id> [open item]: a worker whose transcript ends in a RESULT: delivered 30m ago
   local t="$CLAUDE_CONFIG_DIR/projects/p/$2.jsonl" at_s
   at_s=$(date +%s)
   rho_worker "$1"
@@ -3744,10 +3780,10 @@ finished_worker() { # finished_worker <name> <session id>: a worker whose transc
     jq -nc --arg id "$2" --arg at "$(iso $((at_s - 2400)))" --arg text "Task.
 You are a worker the Anderton session \"rho-lead\" started for the task above, in $work/wt-$1." \
       '{type: "user", sessionId: $id, uuid: ($id + "-brief"), timestamp: $at, message: {role: "user", content: $text}}'
-    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" \
+    jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" --arg open "${3:-none}" \
       '{type: "assistant", sessionId: $id, uuid: ($id + "-send"), timestamp: $at, message: {stop_reason: "tool_use",
         content: [{type: "tool_use", name: "SendMessage", id: ($id + "-tool"),
-          input: {to: "rho-lead", message: "RESULT: example change done, PR #77 open.\nDetails follow."}}]}}'
+          input: {to: "rho-lead", message: "RESULT: example change done, PR #77 open.\nDetails follow.\nOpen: \($open)"}}]}}'
     jq -nc --arg id "$2" --arg at "$(iso $((at_s - 1800)))" \
       '{type: "user", sessionId: $id, uuid: ($id + "-sent"), timestamp: $at, toolUseResult: {success: true},
         message: {role: "user", content: [{type: "tool_result", tool_use_id: ($id + "-tool"), content: "{\"success\":true}"}]}}'
@@ -3872,6 +3908,8 @@ finished_worker fin-cut fx-1
 send_report fx-1 rho-lead "RESULT: the cut-off example is done." none
 finished_worker fin-merged fm-1
 rho_commit fin-merged
+finished_worker fin-open fo-1 "the example cache is never cleared"
+git -C "$work/wt-fin-open" checkout -q --detach "$(git -C "$work/wt-fin-merged" rev-parse HEAD)"
 git -C "$work/wt-fin-merged" push -q origin HEAD:refs/heads/main 2>/dev/null
 git -C "$rho" fetch -q origin
 out=$(cd "$rho" && env CLAUDE_PID="$p_rl" "$scripts/waiting.sh")
@@ -3910,6 +3948,9 @@ check "  and one whose session ended before its send's result was recorded" \
   contains "last line: RESULT: the cut-off example is done."
 check "  while one whose work has landed stays listed ready to retire, not again here" \
   eval 'contains "- fin-merged: branch merged into origin/main" && ! contains "finished, not closed: fin-merged"'
+check "  and one that landed with an item open is listed with it, not ready to retire" \
+  eval 'printf "%s\n" "$out" | sed -n "/^=== Finished, open items/,/^===* Fin.*not closed/p" | grep -A1 "^- fin-open: branch merged" | grep -qF "    - the example cache is never cleared" &&
+    ! printf "%s\n" "$out" | sed -n "/^=== Ready to retire/,/^=== Finished, open/p" | grep -q "^- fin-open"'
 probe_state="$work/finished-state" probe_stage="$work/finished-stage"
 mkdir -p "$probe_state" "$probe_stage"
 finished_probe() { out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_PROBE_STATE="$probe_state" ANDERTON_PROBE_STAGE="$probe_stage" "$scripts/waiting.sh" --finished-probe); }
@@ -3950,7 +3991,7 @@ set -e
 echo "     (the watch woke after $(( $(date +%s) - watch_began ))s, status $status)"
 check "and its watch wakes the Anderton with it" eval '[ "$status" -eq 2 ] && contains "Worker fin-nopr has been idle 3"'
 [ "$status" -eq 2 ] || printf '%s\n' "$out" | tail -n 20
-for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-qf-last fin-bf-last fin-human fin-directed fin-merged gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
+for n in fin-nopr fin-pr fin-told fin-blocked fin-queued fin-final fin-crashed fin-takeover fin-held fin-cut fin-asked fin-blockrep fin-elsewhere fin-q-bg fin-qf-bg fin-bf-auto fin-q-repl fin-q-same fin-qf-last fin-bf-last fin-human fin-directed fin-merged fin-open gone-wt landed fresh dirty busy-done squashed reused renamed backport bg-busy open-pr side-done stale lately no-session busy-old reborn review-wait; do
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$n.json"
   [ ! -d "$work/wt-$n" ] || git -C "$rho" worktree remove --force "$work/wt-$n"
 done

@@ -447,24 +447,38 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
     return latest
 
 
+def open_items(text):
+    """What a RESULT: says is still open, from its last Open: line on, or None when it does not say."""
+    lines = [line.strip().lstrip("*_#>`- ").replace("**", "") for line in text.splitlines()]
+    starts = [number for number, line in enumerate(lines) if re.match(r"open\s*:", line, re.IGNORECASE)]
+    if not starts:
+        return None
+    items = [line[:200] for line in [lines[starts[-1]].partition(":")[2].strip(), *lines[starts[-1] + 1:]] if line]
+    return [] if items and re.fullmatch(r"none\.?", items[0], re.IGNORECASE) else items or None
+
+
 def note_report(report, event, text, kinds, held):
     """A report of one of kinds ends what held keeps, and becomes the last report; any other (a question, a block)
     leaves the worker waiting, so it has no last report until its next one."""
     kind = report_kind(text)
+    if report is not None and kind == "RESULT":
+        report["open"] = {"items": open_items(text)}
     if kind in kinds:
         held.clear()
         if report is not None:
             report.update({"at": event.get("timestamp"), "kind": kind, "line": first_line(report_text(text))})
     elif report is not None:
-        report.clear()
+        for key in ("at", "kind", "line"):
+            report.pop(key, None)
 
 
 def worker_identities(worker, home):
     identities = list(worker.get("claudePreviousSessions") or [])
     if worker.get("claudeSession"):
         identities.append(worker["claudeSession"])
-    if not identities and worker.get("claudeLaunchId"):
-        launch = worker["claudeLaunchId"]
+    # An adopted session was started by nobody here: its record names it as it was then.
+    launch = worker.get("claudeLaunchId") or (worker.get("sessionId") if worker.get("adopted") else None)
+    if not identities and launch:
         if not re.fullmatch(r"[a-zA-Z0-9-]+", launch):
             raise Unreadable("the record's launch id is not a session id")
         found = sorted((home / "projects").glob(f"*/{launch}.jsonl"))
@@ -540,8 +554,8 @@ def inbound_since_report(worker, home, through):
     return unreviewed(held, through, latest)
 
 def finished_state(worker, home):
-    """The worker's last RESULT: or ANSWER: to its Anderton, the messages anyone sent it since (its Anderton included),
-    and the time of its transcripts' newest entry."""
+    """The worker's last RESULT: or ANSWER: to its Anderton, what its last RESULT: left open (null without one), the
+    messages anyone sent it since that report (its Anderton included), and the time of its transcripts' newest entry."""
     anderton = anderton_of(worker, home)
     launch = {"brief": True, "line": f'You are a worker the Anderton session "{worker.get("spawner")}" started for the task '
                                      f'above, in {worker.get("dir")}.'}
@@ -554,7 +568,8 @@ def finished_state(worker, home):
         latest = scan_inbound(transcript_events({**worker, "claudeSession": identity}, strict=True), anderton, launch,
                               final_replies_report, held, seen, role_sends(home, identity["id"]), ("RESULT", "ANSWER"),
                               True, report, True) or latest
-    return {"report": report or None, "after": held, "latest": latest}
+    left_open = report.pop("open", None)
+    return {"report": report or None, "open": left_open, "after": held, "latest": latest}
 
 def cached_finished_state(record, home, cache_in, cache_out):
     """finished_state, reused from cache_in while the record, its transcripts and its Anderton's processes are unchanged:
@@ -571,7 +586,7 @@ def cached_finished_state(record, home, cache_in, cache_out):
     if cache_in:
         try:
             cached = json.loads(cache_in.read_text())
-            if cached.get("signature") == signature and "state" in cached:
+            if cached.get("signature") == signature and "open" in (cached.get("state") or {}):
                 return cached["state"]
         except (OSError, ValueError, AttributeError):
             pass
@@ -758,6 +773,7 @@ def main():
     long = commands.add_parser("long-subagents")
     long.add_argument("directory", type=Path)
     long.add_argument("limit", type=int)
+    commands.add_parser("open-items")
     kind = commands.add_parser("report-kind")
     kind.add_argument("kinds", nargs="?", default="|".join(REPORT_KINDS))
     args = parser.parse_args()
@@ -772,6 +788,10 @@ def main():
             return 0
         # 4: a kind with nothing after it, which is no report.
         return 4 if re.match(rf"({'|'.join(kinds)}):", text) else 3
+    if args.command == "open-items":
+        text = sys.stdin.read()
+        print(json.dumps({"items": open_items(text)} if text.strip() else None))
+        return 0
     if args.command == "long-subagents":
         state, stage = (os.environ.get(name) for name in ("ANDERTON_PROBE_STATE", "ANDERTON_PROBE_STAGE"))
         long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)

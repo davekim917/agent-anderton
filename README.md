@@ -750,7 +750,7 @@ startup details for the operator. Existing background sessions use `claude attac
   the repository's Codex Anderton inherits a scoped worker. Recovery of native sends with an unknown
   recipient requires the worker to report again in its final reply.
 
-**`retire.sh <name> [--reviewed-through <ISO time>]`** stops that worker, then removes its worktree and record. A herdr tab or tmux
+**`retire.sh <name> [--reviewed-through <ISO time>] [--ended <text>]`** stops that worker, then removes its worktree and record. A herdr tab or tmux
 window is closed only when it still carries the label it was opened with, in the server recorded at spawn, and
 the worker counts as stopped only when that tab or window is gone and its name has left
 `claude agents`; an existing background worker is stopped with `claude stop`. It exits 3 and keeps the
@@ -780,6 +780,14 @@ cannot read is held, never read as quiet, and so is every agy worker, which keep
 `--reviewed-through <ISO time>`, not in the future, clears the messages up to that time. On an unreadable
 conversation or an agy worker it is the whole evidence, and `retire.sh` says so when it retires on it. Before each close
 it reads the conversation again, so a message that arrives while it works holds it too.
+
+It also exits 4 when the worker's last `RESULT:` leaves items open: the lines from its last `Open:` line on, or no such
+line at all. `Open: none` passes. `--ended "<text>"` says how each item ended (a worker on it, a question to the user, or
+a drop with the reason), and `retire.sh` prints it back. Every brief asks for that line; a worker started before it did
+needs `--ended` once. Releasing an adopted session checks the same, but is not held when its conversation cannot be read,
+since it keeps running. A worker with no `RESULT:` passes, and so does one whose conversation cannot be read once
+`--reviewed-through` covers it. `waiting.sh` lists a worker held for this under
+`Finished, open items` instead of `Ready to retire`.
 
 **Known limits, the held check:** it guards oversight, not an adversarial worker. A Codex worker's ledger of the
 Anderton's directions lives in its record, which a worker with write access to the worker registry can edit. The

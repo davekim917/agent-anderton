@@ -116,7 +116,7 @@ there moves it to the mailbox. Between two Claude sessions, SendMessage to the o
 The user may end this session, or move the role to another runtime, at any time. The next
 holder starts from the role's handoff file, whose path and last change `claim.sh` prints: read
 it before anything else when you claim. Rewrite it whenever an item opens or closes, not at exit:
-- what is open, and who each item waits on;
+- what is open, and who each item waits on: a worker on it, or the user's answer (section 3);
 - the user's decisions and constraints still in force;
 - live workers;
 - anything running or scheduled that dies with the session, recorded when it starts: its job
@@ -408,6 +408,13 @@ After starting a worker:
   its work is merged or dropped. It stops the session and
   removes the worktree, unless the worktree holds work no remote has: a line that
   names such work is yours to push or discard first.
+- A worker is finished when nothing it found is left without an ending. In the turn you
+  retire it, each item its last `RESULT:` leaves open gets one: a worker that has started
+  on it, a question the user can answer now, or a drop, with the reason. "Later", a line in
+  the handoff file and an issue nobody works on are not endings. Tell the user what was left
+  and how each ended. `waiting.sh` lists such a worker under **Finished, open items**, and
+  `retire.sh` exits 4 until you pass `--ended "<how each one ended>"`, also when that
+  `RESULT:` has no `Open:` line. An agy worker's open items show only in its pane.
 - `retire.sh` exits 4 and closes nothing when the worker's conversation has a message
   since its last `RESULT:` to you from anyone but you: the user typing in its tab, a voice
   relay, another session. It lists each one's time and first line. Read them: if one asks
