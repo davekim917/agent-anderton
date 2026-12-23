@@ -185,10 +185,12 @@ chmod +x "$work/bin/herdr"
 cat > "$work/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
 sock=""
+if [ "$1" = -u ]; then shift; fi
 if [ "$1" = -S ]; then sock=$2; shift 2; fi
 case $1 in
   new-window)
     printf '%s\n' "$@" > "$FAKE_LOG.window"
+    printf '%s\0' "$@" > "$FAKE_LOG.window-args"
     printf '%s\n' "$sock" > "$FAKE_LOG.window-socket"
     if [ -n "${FAKE_TMUX_FAIL:-}" ]; then echo "no server" >&2; exit 1; fi
     # A Claude session started with --session-id in the window's directory writes its transcript at its first prompt,
@@ -1275,7 +1277,13 @@ check "shows the call a blocked background session waits on" contains 'Bash (pen
 jq -nc --arg w "$work/wt-legacy-bg" '[{kind: "background", name: "legacy-bg", sessionId: "bg-3", cwd: $w, state: "done"}]' > "$FAKE_AGENTS"
 out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh")
 check "leaves out a recorded background worker that is not blocked" eval '! contains "legacy-bg"'
+echo 'not signed in' > "$FAKE_AGENTS"
+out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked 2>/dev/null) || true
+check "when claude agents fails, the watch's list says background sessions could not be listed" \
+  contains "=== Background sessions could not be listed: claude agents failed"
 echo '[]' > "$FAKE_AGENTS"
+out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked)
+check "and not when it lists none" eval '! contains "could not be listed"'
 
 echo '[{"kind":"background","name":"legacy-bg","id":"a1b2c3d4","sessionId":"bg-3","cwd":"/","state":"working"}]' > "$FAKE_AGENTS"
 run env FAKE_STOP_FAIL=1 "$scripts/retire.sh" legacy-bg
@@ -1708,6 +1716,36 @@ check "a Claude Anderton's Claude home reaches the window as the path it names, 
   grep -qx -- "CLAUDE_CONFIG_DIR=$work/claude-link" "$FAKE_LOG.window"'
 git -C "$(jq -r .root "$CLAUDE_CONFIG_DIR/anderton/workers/linked-worker.json")" worktree remove --force "$work/wt-linked-worker"
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/linked-worker.json" "$work/claude-link"
+# window_runs: runs the last window's command as tmux would, with a claude that prints its arguments, one per line and
+# the last in full; sets $out.
+mkdir -p "$work/echo-claude"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@"\n' > "$work/echo-claude/claude"
+chmod +x "$work/echo-claude/claude"
+window_runs() {
+  local arg command=()
+  while IFS= read -r -d '' arg; do
+    if [ "${#command[@]}" -gt 0 ] || [ "$arg" = claude ] || [ "$arg" = sh ]; then command+=("$arg"); fi
+  done < "$FAKE_LOG.window-args"
+  out=$(PATH="$work/echo-claude:$PATH" "${command[@]}")
+}
+{ echo "- Fix the long list."; head -c 20000 /dev/zero | tr '\0' x; printf '\nThe end; %s\n' '$HOME "quoted"'; } > "$work/long-brief"
+echo "- Fix the short list." > "$work/dash-brief"
+for brief in long dash; do
+  run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high "$brief-brief" "$work/$brief-brief"
+  check "a $brief brief starting with a dash starts a worker in tmux" [ "$status" -eq 0 ]
+  check "with a command below tmux's 16 KB limit" [ "$(wc -c < "$FAKE_LOG.window-args")" -lt 16000 ]
+  window_runs
+  check "which hands claude the brief after --, so its dash is no option" \
+    [ "$(printf '%s\n' "$out" | grep -A1 -x -- -- | tail -n 1)" = "$(head -n 1 "$work/$brief-brief")" ]
+  check "whole, with its instructions" eval 'case $out in *"$(cat "$work/$brief-brief")"*"You are a worker the Anderton session"*) true ;; *) false ;; esac'
+  check "leaving no copy of it" [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/$brief-brief.brief" ]
+  git -C "$alpha" worktree remove --force "$work/wt-$brief-brief"
+  rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$brief-brief.json"
+done
+head -c 120001 /dev/zero | tr '\0' x > "$work/huge-brief"
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high huge-brief "$work/huge-brief"
+check "a brief too long for one argument is refused with its size, before anything is made" eval '[ "$status" -eq 2 ] &&
+  contains "the brief is 120001 bytes" && [ ! -e "$work/wt-huge-brief" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/huge-brief.json" ]'
 check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
 check "recording its pane, by which retire.sh finds a Codex worker" [ "$(jq -r .pane "$CLAUDE_CONFIG_DIR/anderton/workers/tmux-worker.json")" = %70 ]
 check "recording its window and tmux server, which retire.sh kills it in" [ "$(jq -r '"\(.launcher) \(.tab) \(.socket)"' "$CLAUDE_CONFIG_DIR/anderton/workers/tmux-worker.json")" = "tmux @7 /tmp/fake-tmux" ]
@@ -4309,7 +4347,7 @@ rm -f "$cx_record"
 # the title check and the worktree checks are retire.sh's own.
 codexdir="$work/codex-scripts"
 mkdir -p "$codexdir"
-cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$scripts/claude-worker.py" "$codexdir/"
+cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$scripts/claude-worker.py" "$scripts/worker_reports.py" "$codexdir/"
 cat >"$codexdir/waiting.sh" <<FAKE
 #!/usr/bin/env bash
 # The owned record first and another after a pause, as the real lister writes them one by one.
@@ -4337,6 +4375,13 @@ if [ "$1" = last-result ]; then printf '%s\n' "${FAKE_LAST_RESULT:-}"; exit "${F
 if [ "$1" = message ]; then
   printf '%s\n' "$@" >>"$FAKE_LOG.direction"
   exit "${FAKE_DIRECTION_EXIT:-0}"
+fi
+# Its latest turn; with $FAKE_TURN_AFTER_SCAN, another that came and failed just after the second read.
+if [ "$1" = last-turn ]; then
+  [ -z "${FAKE_TURN_UNREAD:-}" ] || exit 1
+  if [ -n "${FAKE_TURN_AFTER_SCAN:-}" ] && [ "$(cat "$FAKE_LOG.inbound" 2>/dev/null || echo 0)" -ge 2 ]; then echo "turn-2 failed"; exit 0; fi
+  echo "turn-1 ${FAKE_LAST_TURN:-completed}"
+  exit 0
 fi
 if [ "$1" = state ]; then
   [ -d "$2.lock" ] && [ "${3:-}" = --prune ] || exit 1
@@ -4404,6 +4449,29 @@ out=$(cd "$rho" && env CLAUDE_PID="$p_rl" CLAUDE_CODE_SESSION_ID=rl-1 "$codexdir
 check "worker status reconciles under the worker lock and releases it on exit" \
   eval '[ "$status" -eq 0 ] && [ "$out" = '"'"'{"type":"idle"}'"'"' ] &&
         [ ! -d "$CLAUDE_CONFIG_DIR/anderton/workers/cx-tab.json.lock" ]'
+cx_lock="$CLAUDE_CONFIG_DIR/anderton/workers/cx-tab.json.lock"
+mkdir "$cx_lock"
+echo "$p_dead" >"$cx_lock/pid"
+cx_retire cx-tab
+check "a lock whose process was killed outright is refused by name, with the way out" \
+  eval '[ "$status" -eq 1 ] && contains "$cx_lock was left by process $p_dead, which is gone. Remove it and rerun." && [ -d "$cx_lock" ]'
+echo "$$ 1" >"$cx_lock/pid"
+cx_retire cx-tab
+check "and so is one whose process id another process has taken since" eval '[ "$status" -eq 1 ] && contains "left by process $$, which is gone"'
+echo $$ >"$cx_lock/pid"
+cx_retire cx-tab
+check "but not a running process whose start was not recorded" eval '[ "$status" -eq 1 ] && contains "may still hold $cx_lock (process $$)" && ! contains "is gone"'
+spawn; p_holder=$pid
+echo "$p_holder" >"$cx_lock/pid"
+mkdir -p "$work/blind-ps"
+printf '#!/bin/sh\ncase "$*" in *"-p %s"*) exit 1 ;; esac\nexec /bin/ps "$@"\n' "$p_holder" >"$work/blind-ps/ps"
+chmod +x "$work/blind-ps/ps"
+cx_retire cx-tab PATH="$work/blind-ps:$PATH"
+check "nor one ps fails to show" eval '[ "$status" -eq 1 ] && contains "may still hold $cx_lock (process $p_holder)" && ! contains "is gone"'
+echo "$$ $(proc_start $$)" >"$cx_lock/pid"
+cx_retire cx-tab
+check "and one a running process holds names that process" eval '[ "$status" -eq 1 ] && contains "(process $$). Rerun once it ends."'
+rm -r "$cx_lock"
 cx_retire cx-tab FAKE_INACTIVE_PASSES=0
 check "retire.sh keeps a Codex worker while a direction is still pending" \
   eval '[ "$status" -eq 1 ] && contains "undelivered direction" && [ ! -s "$FAKE_LOG.killed" ] &&
@@ -4443,6 +4511,12 @@ check "or one typed while retire.sh works: its conversation is read again just b
 cx_retire cx-tab FAKE_ACTIVE_AFTER_SCAN=1
 check "or one whose thread starts a turn after that read: the thread is checked for activity after it, before the close" \
   eval '[ "$status" -eq 1 ] && contains "became active while retiring" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
+cx_retire cx-tab FAKE_TURN_AFTER_SCAN=1
+check "or one whose thread was sent a turn after that read that has failed since: its message is unread" \
+  eval '[ "$status" -eq 1 ] && contains "became active while retiring" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
+cx_retire cx-tab FAKE_TURN_UNREAD=1
+check "or one whose latest turn cannot be read, since one may have come" \
+  eval '[ "$status" -eq 1 ] && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
 # The home its record names, which the account helper also finds its thread open on.
 cx_home=$(cd "$(mktemp -d /tmp/anderton-cxhome.XXXXXX)" && pwd -P)
 printf '#!/usr/bin/env bash\n[ "$1" = --locate-thread ] && [ "$2" = %s ] && { echo %s; exit 0; }\nexit 7\n' "$cx_thread" "$cx_home" >"$work/locate-same"
@@ -4476,7 +4550,15 @@ check "or renames it, which no longer marks it the worker's" \
 awk '$3 != "@23"' "$FAKE_LOG.windows-open" >"$FAKE_LOG.windows-open.tmp"
 mv "$FAKE_LOG.windows-open.tmp" "$FAKE_LOG.windows-open"
 cx_retire cx-old
-check "and is retired once that window is gone" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-cx-old" ]'
+check "and is retired once that window is gone" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-cx-old" ] && ! contains "last turn"'
+rho_worker cx-failed
+jq -c --arg id "$cx_thread" '. + {provider: "codex", launcher: "tmux", id: $id, tab: "@24", socket: "/tmp/fake-codex-tmux", server: "4", label: "cx-failed"}' \
+  "$CLAUDE_CONFIG_DIR/anderton/workers/cx-failed.json" >"$work/cx.tmp"
+mv "$work/cx.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/cx-failed.json"
+printf '#!/usr/bin/env bash\necho "%s"\n' "$CLAUDE_CONFIG_DIR/anderton/workers/cx-failed.json" >"$codexdir/waiting.sh"
+cx_retire cx-failed FAKE_LAST_TURN=failed
+check "one whose last turn failed is retired too, saying that it failed" \
+  eval '[ "$status" -eq 0 ] && contains "The last turn of '"'"'cx-failed'"'"' failed" && [ ! -e "$work/wt-cx-failed" ]'
 cp "$work/waiting.keep" "$codexdir/waiting.sh"
 rho_worker cx-herdr
 jq -c --arg id "$cx_thread" --arg sock "$work/herdr.sock" \

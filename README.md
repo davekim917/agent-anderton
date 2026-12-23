@@ -669,7 +669,7 @@ origin's default branch as the cached remote ref has it (no fetch), with how lon
 with `gh` installed, a PR whose head is its HEAD is merged or closed and none for its branch is open.
 A worker is left out while any session that may be it is busy: one under its name or recorded id, or
 one working in its worktree, so renaming it does not hide it. When `claude agents` fails, no Claude
-worker is judged ready. After those reasons, a worker found none of them for, and idle for a day, is listed as
+worker is judged ready, and one line says that background sessions could not be listed. After those reasons, a worker found none of them for, and idle for a day, is listed as
 `idle Nd, no finished work found — check its PR`, since one whose work sits in another repository's
 worktree leaves its own at its base. Idle time runs from the newest transcript entry of any session
 that may be it, else from when it was started. A line notes uncommitted work, or commits no remote branch has, which `retire.sh`
@@ -766,6 +766,7 @@ the worker counts as stopped only when that tab or window is gone and its name h
 worktree when the worktree has uncommitted changes, or commits since it started that no remote
 branch has. Untracked files count whatever `status.showUntrackedFiles` says, and a worktree git
 cannot read or compare with its base is kept too. Gitignored files don't count as changes.
+A Codex worker whose last turn failed is retired like an idle one, and the output says that the turn failed.
 
 Before it closes anything, `retire.sh` reads the worker's conversation since its last completion report (`RESULT:`) to
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a

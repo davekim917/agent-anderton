@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -15,6 +16,7 @@ for inherited in [name for name in os.environ if name.startswith("ANDERTON_")]:
     del os.environ[inherited]
 
 path = Path(__file__).resolve().parents[1] / "skills/anderton/scripts/codex-worker.py"
+sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location("codex_worker", path)
 worker_api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker_api)
@@ -159,6 +161,34 @@ class WorkerTest(unittest.TestCase):
         self.client.turns[0]["status"] = "completed"
         self.client.items["third"] = [message("Done", None), message("RESULT: earlier", None)]
         self.assertEqual([], self.scan())
+
+    def test_a_report_is_told_however_its_kind_is_formatted(self):
+        for number, (text, told) in enumerate((("**RESULT:** PR ready", True), ("**RESULT**: PR ready", True), ("RESULT:\nPR ready", True), ("---\nRESULT: PR ready", True),
+                                               ("## BLOCKED: PR ready", True), ("> RESULT: PR ready", False), ("RESULT:", False), ("**RESULT:**", False),
+                                               ("```\nRESULT: PR ready\n```", False), ("PR ready", False))):
+            with self.subTest(text=text):
+                self.client.turns.insert(0, {"id": f"turn-{number}", "status": "completed"})
+                self.client.items[f"turn-{number}"] = [message(text)]
+                events = self.scan()
+                self.assertEqual(told, len(events) == 1 and events[0].endswith("PR ready"))
+                self.assertEqual(told, bool(events))
+                self.delivered()
+
+    def test_a_20_kb_report_leaves_room_for_the_next_and_output_prints_it_whole(self):
+        whole = "RESULT: " + "x" * 20000 + " the end"
+        self.client.turns = [{"id": "next", "status": "completed"}, {"id": "long", "status": "completed"}]
+        self.client.items = {"long": [message(whole)], "next": [message("BLOCKED: no access")]}
+        cut, following = self.scan()
+        self.assertTrue(cut.endswith(whole[:4000] + "\n(cut; worker.sh output fixture prints all of it)"))
+        self.assertTrue(following.endswith("BLOCKED: no access"))
+        # The watch's cap counts bytes, so the cut does, on a whole character.
+        self.client.items["long"] = [message("RESULT: " + "€" * 2000)]
+        self.assertTrue(self.scan()[0].endswith("report:\nRESULT: " + "€" * 1330 + "\n(cut; worker.sh output fixture prints all of it)"))
+        self.record.write_text(json.dumps(self.worker))
+        self.client.latest = [message(whole)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(self.worker_command("output"))
+        self.assertIn(whole + "\n", out.getvalue())
 
     def test_reports_new_blockers_only(self):
         self.client.turns = [{"id": "first", "status": "inProgress"}]
@@ -498,6 +528,21 @@ class WorkerTest(unittest.TestCase):
 
         with patch.object(self.client, "call", side_effect=starts_between_queue_and_status):
             self.assertFalse(worker_api.is_inactive(self.client, self.worker))
+
+    def test_a_registered_worker_whose_last_turn_failed_is_inactive_like_an_idle_one(self):
+        self.client.info["status"] = {"type": "systemError"}
+        self.assertTrue(worker_api.is_inactive(self.client, self.worker))
+        self.client.queue = [{"id": "next"}]
+        self.assertFalse(worker_api.is_inactive(self.client, self.worker))
+
+    def test_last_turn_says_how_the_latest_turn_ended_even_once_its_thread_is_unloaded(self):
+        self.record.write_text(json.dumps(self.worker))
+        self.client.info["status"] = {"type": "notLoaded"}
+        for turns, expected in (([{"id": "new", "status": "failed"}, {"id": "old", "status": "completed"}], "new failed"), ([], "- none")):
+            self.client.turns = turns
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertFalse(self.worker_command("last-turn"))
+            self.assertEqual(expected, out.getvalue().strip())
 
     def test_waits_for_the_matching_direction_to_complete(self):
         self.worker["codexDirection"] = {"id": "direction-id", "previousTurn": "previous"}
