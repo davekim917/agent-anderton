@@ -1187,6 +1187,15 @@ jq -c '.uuid = "after-long-send" | .message.content[0].text = "Sent."' "$tmp/lon
 "$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
 grep -qxF "$sent_report" "$tmp/native-output"
 grep -qx 'Sent.' "$tmp/native-output"
+# A newer turn that has only sent a message, with no kind, shows that message and no older reply.
+jq -c 'select(.uuid == "turn-six") | .uuid = "turn-seven" | .sessionId = "fallback-native-report"' "$legacy_transcript" > "$tmp/newer-turn"
+[ -s "$tmp/newer-turn" ]
+jq -c '.uuid = "plain-send" | .message.content[0].input.message = "Starting on the export."' "$tmp/long-send" >> "$tmp/newer-turn"
+cat "$tmp/newer-turn" >> "$fallback_transcript"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qx 'Starting on the export.' "$tmp/native-output"
+if grep -qxF "$sent_report" "$tmp/native-output"; then exit 1; fi
+if grep -qx 'Sent.' "$tmp/native-output"; then exit 1; fi
 # A Codex Anderton's sweep tells the turn an agy worker of its ended, once.
 mkdir -p "$tmp/agyworkerbin" "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs"
 cat > "$tmp/agyworkerbin/herdr" <<'STUB'
