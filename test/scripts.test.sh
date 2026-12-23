@@ -1838,14 +1838,12 @@ check "and its worktree" [ -d "$work/wt-cut-short" ]
 run env FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" cut-short
 check "which retire.sh then stops" [ "$status" -eq 0 ]
 
-# The sections above take over a minute; sessions from here on start now, or their start time would
-# drift past registered_alive's window.
-now_ms="$(date +%s)000"
-
 # herdr reports the brief sent even when a slow session took the Enter after it as pasted text, leaving it in the input box.
 agent_status() { # agent_status <status> [agent_session JSON, default the session started there]
-  printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":%s}}}\n' "$work/herdr.sock" "$1" \
-    "${2-{\"value\":\"@session@\"\}}" > "$FAKE_LOG.agent-get.w9:p5"
+  local shown=${2:-}
+  [ -n "$shown" ] || shown='{"value":"@session@"}'
+  printf '%s {"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":%s}}}\n' "$work/herdr.sock" "$1" "$shown" \
+    > "$FAKE_LOG.agent-get.w9:p5"
 }
 : > "$FAKE_LOG.keys"
 agent_status idle
@@ -1874,6 +1872,10 @@ check "nor is Enter pressed in an idle pane herdr names no session for: the spaw
   eval '[ "$status" -eq 1 ] && contains "has not begun its brief" && [ ! -s "$FAKE_LOG.keys" ] && [ ! -e "$FAKE_LOG.agent-get.w9:p5.then" ]'
 rm -f "$FAKE_LOG.agent-get.w9:p5" "$FAKE_LOG.input-box" "$FAKE_LOG.keys"
 for n in slow-start never-begins unnamed-pane; do run env FAKE_HERDR_CLOSE_ENDS=1 "$scripts/retire.sh" "$n"; done
+
+# The sections above take over a minute; sessions from here on start now, or their start time would
+# drift past registered_alive's window.
+now_ms="$(date +%s)000"
 
 # /restart keeps the process but rewrites its registry entry with a new startedAt; procStart still names the process.
 # claude_proc_start <pid>: the procStart Claude Code records, /proc/<pid>/stat field 22 on Linux, else ps lstart in UTC.
