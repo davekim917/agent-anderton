@@ -3,8 +3,8 @@
 import re
 
 REPORT_KINDS = ("RESULT", "QUESTION", "BLOCKED", "ANSWER")
-# What one report may take of a wake, which several can share.
-SHOWN_CHARACTERS = 4000
+# What one report may take of a wake, which several can share and watch.sh caps in bytes too.
+SHOWN_BYTES = 4000
 
 
 def report_text(text):
@@ -27,6 +27,7 @@ def report_kind(text, kinds=REPORT_KINDS):
 
 
 def shown_report(text, worker):
-    if len(text) <= SHOWN_CHARACTERS:
+    whole = text.encode("utf-8", "replace")
+    if len(whole) <= SHOWN_BYTES:
         return text
-    return f"{text[:SHOWN_CHARACTERS]}\n(cut; worker.sh output {worker} prints all of it)"
+    return f"{whole[:SHOWN_BYTES].decode('utf-8', 'ignore')}\n(cut; worker.sh output {worker} prints all of it)"

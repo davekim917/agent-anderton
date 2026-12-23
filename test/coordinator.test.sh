@@ -1175,6 +1175,18 @@ grep -A1 -xF "$(printf '%s' "$long_report" | head -c 4000)" "$tmp/native-output"
   grep -qxF "(cut; worker.sh output fallback-fixture prints all of it)"
 "$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
 grep -qxF "$long_report" "$tmp/native-output"
+# And one sent with SendMessage, whether or not the turn has ended since, never an earlier reply in its place.
+sent_report="$long_report, sent"
+jq -c --arg text "$sent_report" 'select(.uuid == "outbound-four") | .uuid = "long-send" | .message.content[0].input.message = $text' \
+  "$fallback_transcript" > "$tmp/long-send"
+cat "$tmp/long-send" >> "$fallback_transcript"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qxF "$sent_report" "$tmp/native-output"
+if grep -qxF "$long_report" "$tmp/native-output"; then exit 1; fi
+jq -c '.uuid = "after-long-send" | .message.content[0].text = "Sent."' "$tmp/long-final" >> "$fallback_transcript"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qxF "$sent_report" "$tmp/native-output"
+grep -qx 'Sent.' "$tmp/native-output"
 # A Codex Anderton's sweep tells the turn an agy worker of its ended, once.
 mkdir -p "$tmp/agyworkerbin" "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs"
 cat > "$tmp/agyworkerbin/herdr" <<'STUB'

@@ -826,13 +826,22 @@ def main():
             worker["claudeSession"] = identity
         sweep(worker, claim, args.claim.parent / "reports/routes" if args.claim else None)
     else:
-        last = None
-        for _, _, text, sent, _, _ in reports_and_replies(worker):
+        # The newest turn's reports sent with SendMessage, which its final reply need not repeat, then that reply.
+        last, reports, newest = None, [], None
+        for _, _, text, sent, turn, _ in reports_and_replies(worker):
+            if turn != newest:
+                reports, newest = [], turn
             if not sent:
                 last = text
-        if last is None:
+            elif report_kind(text):
+                reports.append(text)
+                last = None
+        if last is None and not reports:
             raise ValueError("No verified final reply for this Claude worker")
-        print(f"Claude session {worker['claudeSession']['id']} final reply:\n{last}")
+        for text in reports:
+            print(f"Claude session {worker['claudeSession']['id']} sent:\n{text}")
+        if last is not None:
+            print(f"Claude session {worker['claudeSession']['id']} final reply:\n{last}")
 
 
 if __name__ == "__main__":

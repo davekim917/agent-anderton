@@ -181,6 +181,9 @@ class WorkerTest(unittest.TestCase):
         cut, following = self.scan()
         self.assertTrue(cut.endswith(whole[:4000] + "\n(cut; worker.sh output fixture prints all of it)"))
         self.assertTrue(following.endswith("BLOCKED: no access"))
+        # The watch's cap counts bytes, so the cut does, on a whole character.
+        self.client.items["long"] = [message("RESULT: " + "€" * 2000)]
+        self.assertTrue(self.scan()[0].endswith("report:\nRESULT: " + "€" * 1330 + "\n(cut; worker.sh output fixture prints all of it)"))
         self.record.write_text(json.dumps(self.worker))
         self.client.latest = [message(whole)]
         with contextlib.redirect_stdout(io.StringIO()) as out:
