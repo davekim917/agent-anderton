@@ -899,7 +899,8 @@ sub-agent that runs in the background: a `name`, and `run_in_background` anythin
 `spawn.sh`. Unnamed one-shots, and `Explore`, `web-fetch` and `claude-code-guide` whatever their flags, start as
 before, and no other session is judged. It is a habit guard, not a boundary: an unnamed background sub-agent passes it
 (the watch's 10-minute check covers that one), and it allows whenever it can't tell the session is an Anderton, a
-crash included. Like `report-gate.sh` it only blocks and prints no decision.
+crash included. Like `report-gate.sh` it only blocks and prints no decision, and a timeout, after 30 seconds, is
+answered the same way.
 
 **`permission-relay.sh`** is a `PermissionRequest` hook. When a Claude Code session, or one of its sub-agents,
 is about to ask for a tool's permission, and an Anderton answers for that session, it records the request, with the
