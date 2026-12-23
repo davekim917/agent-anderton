@@ -74,11 +74,15 @@ if { [ -n "$mixed" ] || [ "$provider" = agy ]; } && ! worker_belongs "$record" "
   exit 1
 fi
 # Each open item ends in the turn its worker is retired: with a worker on it, a question to the user, or a drop with why.
-# $1 is what holds it when the conversation cannot be read; without it, that holds nothing.
+# $1 is what holds it when the conversation cannot be read; without it, that holds nothing. --ended answers for what was
+# open at the first look: a report that arrives while this works is held for again.
 open_gate() {
   local open
-  [ -z "$ended" ] || return 0
   open=$(worker_open_items "$record") || open=${1:-}
+  if [ -n "$ended" ] && [ "${answered-$open}" = "$open" ]; then
+    answered=$open
+    return 0
+  fi
   [ -n "$open" ] || return 0
   {
     echo "Not retiring '$name'. Open:"
@@ -160,6 +164,7 @@ conversation_gate() {
         echo "Its conversation could not be read (${error:-no reason given}); retiring on your review through $reviewed alone." >&2
         unread_noted=1
       fi
+      open_gate
       ;;
   esac
 }

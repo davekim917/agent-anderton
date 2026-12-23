@@ -450,14 +450,14 @@ def scan_inbound(events, anderton, launch, final_replies_report, held, seen, rol
 def open_items(text):
     """What a RESULT: says is still open, from its last Open: line on, or None when it does not say."""
     raw = text.splitlines()
-    lines = [line.strip().lstrip("*_#>`- ").replace("**", "") for line in raw]
+    lines = [line.strip().lstrip("*_#>`-+ ").replace("**", "") for line in raw]
     starts = [number for number, line in enumerate(lines) if re.match(r"open\s*:", line, re.IGNORECASE)]
     if not starts:
         return None
     first, after = lines[starts[-1]].partition(":")[2].strip(), range(starts[-1] + 1, len(lines))
     if re.fullmatch(r"none\.?", first, re.IGNORECASE):
         # A closing line may follow; a list item says otherwise.
-        return [lines[number][:200] for number in after if re.match(r"\s*([-*•]|\d+[.)])\s", raw[number])]
+        return [lines[number][:200] for number in after if re.match(r"\s*([-+*•]|\d+[.)])\s", raw[number])]
     items = [line[:200] for line in [first, *(lines[number] for number in after)] if line]
     return [] if len(items) == 1 and re.fullmatch(r"none\.?", items[0], re.IGNORECASE) else items or None
 

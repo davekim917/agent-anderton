@@ -1183,9 +1183,9 @@ check "a message that arrives after the first read, before the window closes, ho
   eval '[ "$status" -eq 4 ] && contains "the user: Hold on, one more thing." && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-late" ]'
 rm -f "$work/late-message.done"
 jq -nc --arg sid "$hc_sid" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" '{type: "assistant", sessionId: $sid, uuid: "hc-late-2", timestamp: $at,
-  message: {content: [{type: "tool_use", id: "send-late", name: "SendMessage", input: {to: "lead-session", message: "RESULT: done\nOpen: none\n- the logout path"}}]}}' >"$work/late-line"
-hc_retire_late hc-late --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-check "so does a RESULT: that arrives then with an item open, though it also says none" \
+  message: {content: [{type: "tool_use", id: "send-late", name: "SendMessage", input: {to: "lead-session", message: "RESULT: done\nOpen: none\n+ the logout path"}}]}}' >"$work/late-line"
+hc_retire_late hc-late --ended "nothing was open" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+check "so does a RESULT: that arrives then with an item open, though it also says none and --ended answered for before" \
   eval '[ "$status" -eq 4 ] && contains "  - the logout path" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-hc-late" ]'
 rm -f "$work/late-message" "$work/late-message.done" "$work/late-line"
 hc_retire hc-late --ended "logout path: dropped, not ours" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
