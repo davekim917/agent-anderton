@@ -1164,23 +1164,15 @@ grep -qx 'RESULT: formatted lone milestone' "$tmp/native-output"
 # A fenced block whose first line reads like a report is output shown, not a report.
 if grep -q 'fenced output example' "$tmp/native-output"; then exit 1; fi
 [ "$(grep -c 'RESULT: formatted milestone' "$tmp/native-output")" = 1 ]
-# A report longer than a wake shows says it is cut, and worker.sh's output prints it whole, sent or a final reply.
+# A long report reaches the watch whole, which marks what it cuts and keeps the rest, and worker.sh output prints it whole.
 long_report="RESULT: $(head -c 2100 /dev/zero | tr '\0' x) the end"
 jq -c --arg text "$long_report" 'select(.uuid == "lone-formatted-final") | .uuid = "long-final" | .message.content[0].text = $text' \
   "$fallback_transcript" > "$tmp/long-final"
 cat "$tmp/long-final" >> "$fallback_transcript"
 codex_role env ANDERTON_PROBE_STATE="$tmp/native-state" ANDERTON_PROBE_STAGE="$tmp/native-stage" "$script/worker.sh" sweep > "$tmp/native-output"
-grep -q '^(cut: 116 more characters; worker.sh output fallback-fixture prints' "$tmp/native-output"
-if grep -q 'the end' "$tmp/native-output"; then exit 1; fi
+grep -qxF "$long_report" "$tmp/native-output"
 "$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
 grep -qxF "$long_report" "$tmp/native-output"
-jq -c --arg text "$long_report" 'select(.uuid == "outbound-four") | .uuid = "long-send" | .message.content[0].input.message = $text' \
-  "$fallback_transcript" > "$tmp/long-send"
-jq -c '.uuid = "after-long-send" | .message.content[0].text = "Sent."' "$tmp/long-final" >> "$tmp/long-send"
-cat "$tmp/long-send" >> "$fallback_transcript"
-"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
-grep -qxF "$long_report" "$tmp/native-output"
-grep -qx 'Sent.' "$tmp/native-output"
 # A Codex Anderton's sweep tells the turn an agy worker of its ended, once.
 mkdir -p "$tmp/agyworkerbin" "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs"
 cat > "$tmp/agyworkerbin/herdr" <<'STUB'

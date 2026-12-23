@@ -17,7 +17,7 @@ import tempfile
 import time
 import uuid
 
-from worker_reports import kind_of, report_text, shown_report
+from worker_reports import kind_of, report_text
 
 MAX_MESSAGE = 16 * 1024 * 1024
 REQUEST_SECONDS = 5
@@ -698,7 +698,7 @@ def sweep_worker(worker, state_dir, stage_dir, limited=None):
             if turn["status"] == "completed":
                 text = final_report(client, thread, turn["id"])
                 if text:
-                    events.append(f"{name} (Codex {thread}) report:\n{shown_report(text, name)}")
+                    events.append(f"{name} (Codex {thread}) report:\n{text}")
             elif usage_limit(turn) and failover_due(worker, turn["id"]):
                 events.append(f"{name} (Codex {thread}) turn {turn['id']} failed at the usage limit of "
                               f"{worker['codexHome']}.")

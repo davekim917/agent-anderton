@@ -11,7 +11,7 @@ import re
 import sys
 import tempfile
 
-from worker_reports import REPORT_KINDS, kind_of, report_kind, report_text, shown_report
+from worker_reports import REPORT_KINDS, kind_of, report_kind, report_text
 
 NON_CLAUDE = ("codex", "agy")
 
@@ -209,7 +209,7 @@ def sweep_transcript(worker, claim, routes):
             continue
         latest = event_id
         if kind_of(text) and not duplicate:
-            print(f"{worker['name']} (Claude {identity['id']}) report:\n{shown_report(text, worker['name'])}")
+            print(f"{worker['name']} (Claude {identity['id']}) report:\n{text}")
     if not passed_checkpoint:
         raise ValueError("Claude transcript no longer contains its report bookmark")
     if latest is not None and latest != checkpoint:
@@ -826,18 +826,13 @@ def main():
             worker["claudeSession"] = identity
         sweep(worker, claim, args.claim.parent / "reports/routes" if args.claim else None)
     else:
-        last = report = None
+        last = None
         for _, _, text, sent, _, _ in reports_and_replies(worker):
             if not sent:
                 last = text
-            elif report_kind(text):
-                report = text
-        if last is None and report is None:
+        if last is None:
             raise ValueError("No verified final reply for this Claude worker")
-        if report is not None:
-            print(f"Claude session {worker['claudeSession']['id']} last report sent:\n{report}")
-        if last is not None:
-            print(f"Claude session {worker['claudeSession']['id']} final reply:\n{last}")
+        print(f"Claude session {worker['claudeSession']['id']} final reply:\n{last}")
 
 
 if __name__ == "__main__":

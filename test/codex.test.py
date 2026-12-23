@@ -159,7 +159,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual([], self.scan())
 
     def test_a_report_is_told_however_its_kind_is_formatted(self):
-        for number, (text, told) in enumerate((("**RESULT:** PR ready", True), ("RESULT:\nPR ready", True), ("---\nRESULT: PR ready", True),
+        for number, (text, told) in enumerate((("**RESULT:** PR ready", True), ("**RESULT**: PR ready", True), ("RESULT:\nPR ready", True), ("---\nRESULT: PR ready", True),
                                                ("## BLOCKED: PR ready", True), ("RESULT:", False), ("**RESULT:**", False),
                                                ("```\nRESULT: PR ready\n```", False), ("PR ready", False))):
             with self.subTest(text=text):
@@ -170,20 +170,16 @@ class WorkerTest(unittest.TestCase):
                 self.assertEqual(told, bool(events))
                 self.delivered()
 
-    def test_a_long_report_says_it_is_cut_and_output_prints_it_whole(self):
-        whole = "RESULT: " + "x" * 1992
+    def test_a_long_report_reaches_the_watch_and_output_whole(self):
+        whole = "RESULT: " + "x" * 2100 + " the end"
         self.client.turns = [{"id": "long", "status": "completed"}]
         self.client.items = {"long": [message(whole)]}
         self.assertTrue(self.scan()[0].endswith(whole))
-        self.client.items = {"long": [message(whole + "the end")]}
-        [event] = self.scan()
-        self.assertNotIn("the end", event)
-        self.assertIn("(cut: 7 more characters; worker.sh output fixture prints", event)
         self.record.write_text(json.dumps(self.worker))
-        self.client.latest = [message(whole + "the end")]
+        self.client.latest = [message(whole)]
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertFalse(self.worker_command("output"))
-        self.assertIn(whole + "the end\n", out.getvalue())
+        self.assertIn(whole + "\n", out.getvalue())
 
     def test_reports_new_blockers_only(self):
         self.client.turns = [{"id": "first", "status": "inProgress"}]
