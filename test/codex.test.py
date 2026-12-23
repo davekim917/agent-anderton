@@ -508,7 +508,7 @@ class WorkerTest(unittest.TestCase):
     def test_last_turn_says_how_the_latest_turn_ended_even_once_its_thread_is_unloaded(self):
         self.record.write_text(json.dumps(self.worker))
         self.client.info["status"] = {"type": "notLoaded"}
-        for turns, expected in (([{"id": "new", "status": "failed"}, {"id": "old", "status": "completed"}], "failed"), ([], "none")):
+        for turns, expected in (([{"id": "new", "status": "failed"}, {"id": "old", "status": "completed"}], "new failed"), ([], "- none")):
             self.client.turns = turns
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertFalse(self.worker_command("last-turn"))

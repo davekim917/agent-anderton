@@ -873,7 +873,7 @@ def main():
         worker = json.loads(args.record.read_text())
         with Codex(Path(worker["codexHome"])) as client:
             turns = client.call("thread/turns/list", {"threadId": worker["id"], "limit": 1, "itemsView": "notLoaded"})["data"]
-        print(turns[0]["status"] if turns else "none")
+        print(f"{turns[0]['id']} {turns[0]['status']}" if turns else "- none")
     elif args.command == "resume-on":
         resume_on(json.loads(args.record.read_text()), args.home)
     elif args.command == "blocker-during-notice":

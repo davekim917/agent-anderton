@@ -194,6 +194,12 @@ if [ "$provider" = codex ]; then
   fi
   base_home=$(cd "${codex_home:-${CODEX_HOME:-$HOME/.codex}}" && pwd -P)
 fi
+# Linux takes no single argument of 128 KB or more, which is how every runtime is handed its brief.
+brief_size=$(printf '%s' "$brief" | wc -c | tr -d ' ')
+if [ "$brief_size" -gt 120000 ]; then
+  echo "spawn.sh: the brief is $brief_size bytes, and at most 120000 can reach a worker, so none was started. Put the detail in a file and name it in the brief." >&2
+  exit 2
+fi
 if [ -z "$(printf '%s' "$brief" | tr -d '[:space:]')" ]; then
   echo "spawn.sh: the brief is empty." >&2
   exit 2

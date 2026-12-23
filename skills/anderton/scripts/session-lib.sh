@@ -1942,16 +1942,16 @@ cleanup_anderton_locks() {
 # A process killed outright leaves its lock behind. Like take_repository_lock's directory, a dead holder's is named, never
 # removed: that would race a process that has just taken it.
 lock_worker() {
-  local owner="" start=""
+  local owner="" start="" now
   codex_worker_lock="$1.lock"
   if ! mkdir -- "$codex_worker_lock" 2>/dev/null; then
     { read -r owner start < "$codex_worker_lock/pid"; } 2>/dev/null || true
     if [ -z "$owner" ]; then
       echo "A worker operation already holds $codex_worker_lock. If none is running, remove it and rerun." >&2
-    elif process_start_matches "$owner" "$start"; then
-      echo "A worker operation already holds $codex_worker_lock (process $owner). Rerun once it ends." >&2
-    else
+    elif now=$(proc_start "$owner"); [ -z "$(proc_age "$owner")" ] || { [ -n "$start" ] && [ -n "$now" ] && [ "$now" != "$start" ]; }; then
       echo "$codex_worker_lock was left by process $owner, which is gone. Remove it and rerun." >&2
+    else
+      echo "A worker operation may still hold $codex_worker_lock (process $owner). Rerun once it ends." >&2
     fi
     return 1
   fi

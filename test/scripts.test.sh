@@ -1727,6 +1727,10 @@ for brief in long dash; do
   git -C "$alpha" worktree remove --force "$work/wt-$brief-brief"
   rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/$brief-brief.json"
 done
+head -c 120001 /dev/zero | tr '\0' x > "$work/huge-brief"
+run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 "$scripts/spawn.sh" --model opus --effort high huge-brief "$work/huge-brief"
+check "a brief too long for one argument is refused with its size, before anything is made" eval '[ "$status" -eq 2 ] &&
+  contains "the brief is 120001 bytes" && [ ! -e "$work/wt-huge-brief" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/workers/huge-brief.json" ]'
 check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
 check "recording its pane, by which retire.sh finds a Codex worker" [ "$(jq -r .pane "$CLAUDE_CONFIG_DIR/anderton/workers/tmux-worker.json")" = %70 ]
 check "recording its window and tmux server, which retire.sh kills it in" [ "$(jq -r '"\(.launcher) \(.tab) \(.socket)"' "$CLAUDE_CONFIG_DIR/anderton/workers/tmux-worker.json")" = "tmux @7 /tmp/fake-tmux" ]
@@ -4341,7 +4345,12 @@ if [ "$1" = message ]; then
   printf '%s\n' "$@" >>"$FAKE_LOG.direction"
   exit "${FAKE_DIRECTION_EXIT:-0}"
 fi
-if [ "$1" = last-turn ]; then echo "${FAKE_LAST_TURN:-completed}"; exit 0; fi
+# Its latest turn; with $FAKE_TURN_AFTER_SCAN, another that came and failed just after the second read.
+if [ "$1" = last-turn ]; then
+  if [ -n "${FAKE_TURN_AFTER_SCAN:-}" ] && [ "$(cat "$FAKE_LOG.inbound" 2>/dev/null || echo 0)" -ge 2 ]; then echo "turn-2 failed"; exit 0; fi
+  echo "turn-1 ${FAKE_LAST_TURN:-completed}"
+  exit 0
+fi
 if [ "$1" = state ]; then
   [ -d "$2.lock" ] && [ "${3:-}" = --prune ] || exit 1
   echo '{"type":"idle"}'
@@ -4417,6 +4426,9 @@ check "a lock whose process was killed outright is refused by name, with the way
 echo "$$ 1" >"$cx_lock/pid"
 cx_retire cx-tab
 check "and so is one whose process id another process has taken since" eval '[ "$status" -eq 1 ] && contains "left by process $$, which is gone"'
+echo $$ >"$cx_lock/pid"
+cx_retire cx-tab
+check "but not a running process whose start was not recorded" eval '[ "$status" -eq 1 ] && contains "may still hold $cx_lock (process $$)" && ! contains "is gone"'
 echo "$$ $(proc_start $$)" >"$cx_lock/pid"
 cx_retire cx-tab
 check "and one a running process holds names that process" eval '[ "$status" -eq 1 ] && contains "(process $$). Rerun once it ends."'
@@ -4459,6 +4471,9 @@ check "or one typed while retire.sh works: its conversation is read again just b
   eval '[ "$status" -eq 4 ] && [ "$(cat "$FAKE_LOG.inbound")" -eq 2 ] && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
 cx_retire cx-tab FAKE_ACTIVE_AFTER_SCAN=1
 check "or one whose thread starts a turn after that read: the thread is checked for activity after it, before the close" \
+  eval '[ "$status" -eq 1 ] && contains "became active while retiring" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
+cx_retire cx-tab FAKE_TURN_AFTER_SCAN=1
+check "or one whose thread was sent a turn after that read that has failed since: its message is unread" \
   eval '[ "$status" -eq 1 ] && contains "became active while retiring" && [ ! -s "$FAKE_LOG.killed" ] && [ -d "$work/wt-cx-tab" ]'
 # The home its record names, which the account helper also finds its thread open on.
 cx_home=$(cd "$(mktemp -d /tmp/anderton-cxhome.XXXXXX)" && pwd -P)

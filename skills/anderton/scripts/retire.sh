@@ -137,6 +137,16 @@ hold() {
   } >&2
   exit 4
 }
+# The latest turn of a registered Codex worker, "<id> <how it stands>".
+codex_last_turn() {
+  [ -n "$id" ] || return 0
+  "$anderton_scripts/codex-worker.py" last-turn "$record" 2>/dev/null || echo "- unread"
+}
+# True while the Codex worker is inactive and no turn has come since conversation_gate last read its conversation: one can
+# start and end, or fail, between two looks.
+codex_quiet() {
+  "$anderton_scripts/codex-worker.py" inactive "$record" && [ "$(codex_last_turn)" = "$read_turn" ]
+}
 # conversation_gate: holds the retirement when the worker's conversation has a message since its last report from anyone
 # but its Anderton, or cannot be read. Run before anything is closed, and again just before the close, so a message that
 # arrives while retire.sh works holds it too.
@@ -147,7 +157,7 @@ conversation_gate() {
       [ -n "$reviewed" ] || hold "agy keeps no transcript these scripts read, so nothing shows what it was told since its last report." "[]" "Read its pane for those and for open items"
       return 0
       ;;
-    codex) check=("$anderton_scripts/codex-worker.py" inbound-since-report "$record") ;;
+    codex) read_turn=$(codex_last_turn) check=("$anderton_scripts/codex-worker.py" inbound-since-report "$record") ;;
     *) check=("$anderton_scripts/claude-worker.py" inbound-since-report "$record" --home "$home") ;;
   esac
   if [ -n "$reviewed" ]; then check+=(--reviewed-through "$reviewed"); fi
@@ -168,7 +178,7 @@ conversation_gate() {
       ;;
   esac
 }
-unread_noted=""
+unread_noted="" read_turn=""
 conversation_gate
 
 mixed_claude_pane() {
@@ -219,12 +229,6 @@ EOF
     echo "Codex worker '$name' may still be running or have an undelivered direction. Check its status before retiring." >&2
     exit 1
   fi
-  if [ -n "$id" ]; then
-    case $("$scripts/codex-worker.py" last-turn "$record" 2>/dev/null || echo unread) in
-      failed) echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user." ;;
-      unread) echo "Whether the last turn of '$name' failed could not be read. Tell the user." ;;
-    esac
-  fi
 elif [ "$provider" != agy ] && ! command -v claude >/dev/null 2>&1; then
   echo "retire.sh needs the claude CLI to stop '$name' first." >&2
   exit 1
@@ -254,7 +258,7 @@ if [ "$launcher" != bg ] && [ "$provider" = codex ]; then
     # A turn typed and finished since the first read leaves the thread inactive again: its conversation is read again.
     conversation_gate
     # Those checks took time: a direction or a turn that started since, even during that read, stops the close.
-    "$scripts/codex-worker.py" inactive "$record" || refuse_pane "thread $id became active while retiring"
+    codex_quiet || refuse_pane "thread $id became active while retiring"
     # The last read before the close, after the slow daemon call: only a change made after it goes unseen.
     now=$(codex_pane "$launcher" "$socket" "$pane" "$server")
     if [ "$now" != gone ]; then
@@ -265,10 +269,14 @@ if [ "$launcher" != bg ] && [ "$provider" = codex ]; then
       esac
     fi
   fi
-  if { [ -n "$pane" ] && [ "$(codex_pane "$launcher" "$socket" "$pane" "$server")" != gone ]; } || ! "$scripts/codex-worker.py" inactive "$record"; then
+  if { [ -n "$pane" ] && [ "$(codex_pane "$launcher" "$socket" "$pane" "$server")" != gone ]; } || ! codex_quiet; then
     echo "Could not confirm '$name' stopped ($launcher pane ${pane:-(none recorded)} in ${socket:-(no server recorded)}); kept its worktree and record." >&2
     exit 1
   fi
+  case $read_turn in
+    *" failed") echo "The last turn of '$name' failed, so its work may be unfinished. Tell the user." ;;
+    *" unread") echo "Whether the last turn of '$name' failed could not be read. Tell the user." ;;
+  esac
   # The record names one home's daemon; the thread may have been opened on another account's since.
   if [ -n "$id" ] && held=$(codex_thread_home "$id") && [ "$held" != "$(cd "$(jq -r .codexHome "$record")" 2>/dev/null && pwd -P)" ]; then
     echo "'$name' (Codex $id) is open on $held's daemon, not the home its record names; kept its worktree and record." >&2
