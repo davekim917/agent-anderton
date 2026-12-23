@@ -1054,7 +1054,7 @@ has_ancestor() {
 
 # Runs jq with the arguments before "--" over those files after it that exist, in one process: on a loaded host,
 # starting one per file is most of what a hook spends. jq stops at the first malformed file, which can be one the
-# caller has no interest in, so then each is read alone.
+# caller has no interest in, so then each is read alone, and one that is malformed after a valid start counts for nothing.
 jq_files() {
   local result file
   local -a args=() files=()
@@ -1066,7 +1066,9 @@ jq_files() {
     if [ -n "$result" ]; then printf '%s\n' "$result"; fi
     return 0
   fi
-  for file in "${files[@]}"; do jq "${args[@]}" "$file" 2>/dev/null || true; done
+  for file in "${files[@]}"; do
+    if result=$(jq "${args[@]}" "$file" 2>/dev/null) && [ -n "$result" ]; then printf '%s\n' "$result"; fi
+  done
 }
 
 # The registry entries whose field $1 (sessionId or name) is $2, one per line: pid, startedAt in whole milliseconds and
