@@ -134,6 +134,15 @@ for body in --verbose -x '' '   ' ' --help '; do
   check "role-message.sh refuses the message '$body' with its usage" eval '[ "$status" -eq 2 ] && contains "usage: role-message.sh"'
 done
 check "and none of those reached the role's mailbox" eval '! ls "$helpee_mailbox"/[0-9]*.json >/dev/null 2>&1'
+mkdir -p "$work/no-python"
+printf '#!/bin/sh\nexit 1\n' > "$work/no-python/python3"
+chmod +x "$work/no-python/python3"
+set +e
+out=$(PATH="$work/no-python:$PATH" send_as_sender --to helpee 'QUESTION: Example sent while python3 fails.' 2>&1)
+status=$?
+set -e
+check "role-message.sh says a message it cannot stamp was not sent" eval '[ "$status" -eq 1 ] && contains "Not sent: python3 failed" && ! contains "Queued"'
+check "and leaves nothing of it in the mailbox" eval '! grep -rqsF "Example sent while python3 fails." "$helpee_mailbox"'
 set +e
 out=$(send_as_sender --to helpee -- '-- Example: a message that starts with dashes.' 2>&1)
 status=$?

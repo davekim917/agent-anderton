@@ -17,6 +17,8 @@ import tempfile
 import time
 import uuid
 
+from worker_reports import kind_of, report_text, shown_report
+
 MAX_MESSAGE = 16 * 1024 * 1024
 REQUEST_SECONDS = 5
 # Codex answers a thread/list filtered by cwd by scanning its whole thread history: seconds per few hundred threads.
@@ -33,7 +35,6 @@ DIRECTION_UNCONFIRMED_EXIT = 4
 QUEUE_PAGE_SIZE = 100
 # RFC 6455 requires the handshake GUID in uppercase ASCII.
 HANDSHAKE_GUID = str(uuid.UUID("258eafa5-e914-47da-95ca-c5ab0dc85b11")).upper().encode("ascii")
-REPORT = re.compile(r"^(RESULT|QUESTION|BLOCKED|ANSWER):[ \t]*\S")
 # Codex's own usage-limit sentence starts so; only a failure with no structured kind is read from its words.
 USAGE_LIMIT = re.compile(r"^You['\N{RIGHT SINGLE QUOTATION MARK}]ve hit your usage limit")
 # A move that could not run (no account free, a daemon that did not start) is tried again after this long.
@@ -258,8 +259,8 @@ def final_report(client, thread, turn):
                               sortDirection="desc", limit=10):
         item = entry["item"]
         if item["type"] == "agentMessage" and item.get("phase") in {"final_answer", None}:
-            text = item["text"].strip()
-            return text if REPORT.match(text) else None
+            text = report_text(item["text"])
+            return text if kind_of(text) else None
     return None
 
 
@@ -697,7 +698,7 @@ def sweep_worker(worker, state_dir, stage_dir, limited=None):
             if turn["status"] == "completed":
                 text = final_report(client, thread, turn["id"])
                 if text:
-                    events.append(f"{name} (Codex {thread}) report:\n{text[:2000]}")
+                    events.append(f"{name} (Codex {thread}) report:\n{shown_report(text, name)}")
             elif usage_limit(turn) and failover_due(worker, turn["id"]):
                 events.append(f"{name} (Codex {thread}) turn {turn['id']} failed at the usage limit of "
                               f"{worker['codexHome']}.")
@@ -922,7 +923,7 @@ def main():
                     for entry in reversed(entries):
                         item = entry["item"]
                         if item["type"] == "agentMessage" and item.get("text"):
-                            print(item["text"][:2000])
+                            print(item["text"])
                 return 0
         if args.command == "state":
             print(json.dumps(info["status"]))

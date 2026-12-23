@@ -1277,7 +1277,13 @@ check "shows the call a blocked background session waits on" contains 'Bash (pen
 jq -nc --arg w "$work/wt-legacy-bg" '[{kind: "background", name: "legacy-bg", sessionId: "bg-3", cwd: $w, state: "done"}]' > "$FAKE_AGENTS"
 out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh")
 check "leaves out a recorded background worker that is not blocked" eval '! contains "legacy-bg"'
+echo 'not signed in' > "$FAKE_AGENTS"
+out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked 2>/dev/null) || true
+check "when claude agents fails, the watch's list says background sessions could not be listed" \
+  contains "=== Background sessions could not be listed: claude agents failed"
 echo '[]' > "$FAKE_AGENTS"
+out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked)
+check "and not when it lists none" eval '! contains "could not be listed"'
 
 echo '[{"kind":"background","name":"legacy-bg","id":"a1b2c3d4","sessionId":"bg-3","cwd":"/","state":"working"}]' > "$FAKE_AGENTS"
 run env FAKE_STOP_FAIL=1 "$scripts/retire.sh" legacy-bg
@@ -4316,7 +4322,7 @@ rm -f "$cx_record"
 # the title check and the worktree checks are retire.sh's own.
 codexdir="$work/codex-scripts"
 mkdir -p "$codexdir"
-cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$scripts/claude-worker.py" "$codexdir/"
+cp "$scripts/retire.sh" "$scripts/session-lib.sh" "$scripts/worker.sh" "$scripts/codex-workers.sh" "$scripts/claude-worker.py" "$scripts/worker_reports.py" "$codexdir/"
 cat >"$codexdir/waiting.sh" <<FAKE
 #!/usr/bin/env bash
 # The owned record first and another after a pause, as the real lister writes them one by one.

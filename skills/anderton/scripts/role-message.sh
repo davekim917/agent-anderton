@@ -185,9 +185,12 @@ if [ "$kind" != ANSWER ] && [ "$(jq -r '.scope // empty' "$source")" != "" ] && 
   echo "Not queued: it repeats, word for word, your last message to \"$tname\". Send again only when something changed, and say what." >&2
   exit 1
 fi
-read -r ns token <<EOF
-$(message_stamp)
-EOF
+# Without its stamp the message would be written under a name no watch reads.
+if ! stamp=$(message_stamp); then
+  echo "Not sent: python3 failed, so the message could not be given its place in the mailbox. Send it again." >&2
+  exit 1
+fi
+ns=${stamp%% *} token=${stamp#* }
 message=$(jq -nc --arg id "$token" --arg from "$(claim_name "$source")" --arg scope "$(jq -r '.scope // empty' "$source")" \
   --arg root "$(jq -r '.root // empty' "$source")" --arg body "$body" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
   {id: $id, from: $from, fromScope: (if $scope == "" then null else $scope end), fromRoot: $root, text: $body, sentAt: $at}')
