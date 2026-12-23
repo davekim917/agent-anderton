@@ -323,7 +323,7 @@ def is_inactive(client, worker, directions_only=False, reconcile=True):
         return True
     if client.call("thread/queue/list", {"threadId": worker["id"], "limit": 1})["data"]:
         return False
-    return read_thread(client, worker)["status"]["type"] in {"idle", "notLoaded"}
+    return read_thread(client, worker)["status"]["type"] in QUIET_AFTER_FAILURE
 
 
 def pending_directions(worker):
@@ -762,6 +762,7 @@ def main():
     inbound.add_argument("record", type=Path)
     inbound.add_argument("--reviewed-through")
     commands.add_parser("last-result").add_argument("record", type=Path)
+    commands.add_parser("last-turn").add_argument("record", type=Path)
     for command in ("state", "inactive", "output", "message"):
         action = commands.add_parser(command)
         action.add_argument("record", type=Path)
@@ -869,6 +870,11 @@ def main():
         worker = json.loads(args.record.read_text())
         with Codex(Path(worker["codexHome"])) as client:
             print(last_result(client, worker))
+    elif args.command == "last-turn":
+        worker = json.loads(args.record.read_text())
+        with Codex(Path(worker["codexHome"])) as client:
+            turns = client.call("thread/turns/list", {"threadId": worker["id"], "limit": 1, "itemsView": "notLoaded"})["data"]
+        print(f"{turns[0]['id']} {turns[0]['status']}" if turns else "- none")
     elif args.command == "resume-on":
         resume_on(json.loads(args.record.read_text()), args.home)
     elif args.command == "blocker-during-notice":

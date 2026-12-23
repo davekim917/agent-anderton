@@ -77,14 +77,16 @@ STUB
 export FIXTURE_TMUX_SERVERS="$tmp/tmux-servers"
 cat > "$tmp/bin/tmux" <<'STUB'
 #!/usr/bin/env bash
-sock=""
+sock="" utf8=""
+if [ "$1" = -u ]; then utf8=1; shift; fi
 if [ "$1" = -S ]; then sock=$2; shift 2; fi
 case $1 in
   new-window) printf '%s\n' "$sock" "$@" > "$FIXTURE_TMUX_LOG"; echo '@21 %21' ;;
   list-panes)
     if [ -n "$sock" ]; then panes="$FIXTURE_TMUX_SERVERS/${sock##*/}"; else panes=${FIXTURE_TMUX_PANES:-}; fi
     [ -n "$panes" ] && [ -f "$panes" ] || exit 1
-    cat "$panes"
+    # Outside a UTF-8 locale tmux prints "_" for a tab, unless -u is given.
+    if [ -n "$utf8" ]; then cat "$panes"; else tr '\t' _ < "$panes"; fi
     ;;
   display-message)
     found=$(cat "$FIXTURE_TMUX_SERVERS"/* ${FIXTURE_TMUX_PANES:+"$FIXTURE_TMUX_PANES"} 2>/dev/null | awk -F '\t' -v p="$4" '$4 == p { print $2, $3; exit }')

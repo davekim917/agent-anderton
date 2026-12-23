@@ -764,6 +764,7 @@ the worker counts as stopped only when that tab or window is gone and its name h
 worktree when the worktree has uncommitted changes, or commits since it started that no remote
 branch has. Untracked files count whatever `status.showUntrackedFiles` says, and a worktree git
 cannot read or compare with its base is kept too. Gitignored files don't count as changes.
+A Codex worker whose last turn failed is retired like an idle one, and the output says that the turn failed.
 
 Before it closes anything, `retire.sh` reads the worker's conversation since its last completion report (`RESULT:`) to
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a

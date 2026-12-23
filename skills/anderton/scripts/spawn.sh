@@ -194,6 +194,12 @@ if [ "$provider" = codex ]; then
   fi
   base_home=$(cd "${codex_home:-${CODEX_HOME:-$HOME/.codex}}" && pwd -P)
 fi
+# Linux takes no single argument of 128 KB or more, which is how every runtime is handed its brief.
+brief_size=$(printf '%s' "$brief" | wc -c | tr -d ' ')
+if [ "$brief_size" -gt 120000 ]; then
+  echo "spawn.sh: the brief is $brief_size bytes, and at most 120000 can reach a worker, so none was started. Put the detail in a file and name it in the brief." >&2
+  exit 2
+fi
 if [ -z "$(printf '%s' "$brief" | tr -d '[:space:]')" ]; then
   echo "spawn.sh: the brief is empty." >&2
   exit 2
@@ -262,6 +268,7 @@ fi
 reserved=1
 trap '[ -z "$reserved" ] || rm -f "$record"' EXIT
 agy_instance="" agy_launch_pid="" agy_launch_start="" agy_config="${record%.json}.agy-config"
+brief_file="${record%.json}.brief"
 if command -v claude >/dev/null 2>&1 &&
   claude agents --json 2>/dev/null | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null; then
   echo "A live session is already named '$name'; pick another name." >&2
@@ -380,7 +387,7 @@ failed() {
     echo "Kept $dir and its worker record because Git could not safely remove it ($work)." >&2
     exit 1
   fi
-  rm -f "$record" "$agy_config"
+  rm -f "$record" "$agy_config" "$brief_file"
   exit 1
 }
 
@@ -569,7 +576,15 @@ else
   socket=$mux_socket server=$mux_server
   # Given as separate arguments, the window's command runs without a shell, so the brief needs no quoting. tmux still
   # parses each argument: one ending in ";" ends the command unless written "\;", and -c expands formats, so "#" is "##".
-  set -- "$provider" "$@" "$brief"
+  # The brief follows --, since it can start with a dash. tmux refuses a command of 16 KB or more, so a long brief goes by
+  # file, which the window's shell reads and removes before it becomes the worker.
+  if [ "$(printf '%s' "$* $brief $config_env $dir" | wc -c)" -gt 12000 ]; then
+    (umask 077 && printf '%s' "$brief" > "$brief_file") || failed "Could not write the brief to $brief_file."
+    # shellcheck disable=SC2016 # the window's shell expands it
+    set -- sh -c 'brief=$(cat "$0") && rm -f "$0" && exec "$@" "$brief"' "$brief_file" "$provider" "$@" --
+  else
+    set -- "$provider" "$@" -- "$brief"
+  fi
   [ -z "${config_env#*=}" ] || set -- -e "$config_env" "$@"
   for arg; do
     shift

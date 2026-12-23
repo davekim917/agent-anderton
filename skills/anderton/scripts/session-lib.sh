@@ -303,10 +303,11 @@ mux_context() {
     fi
   fi
   if command -v tmux >/dev/null 2>&1; then
-    # The server $TMUX names, else the default one. Codex draws a spinner before its title while it works.
-    local server_args=()
-    if [ -n "${TMUX:-}" ]; then server_args=(-S "${TMUX%%,*}"); fi
-    found=$(tmux ${server_args[@]+"${server_args[@]}"} list-panes -a -F '#{socket_path}	#{pid}	#{session_id}	#{pane_id}	#{pane_pid}	#{pane_current_command}	#{pane_current_path}	#{pane_title}' 2>/dev/null |
+    # The server $TMUX names, else the default one. Codex draws a spinner before its title while it works. Without -u, a
+    # tmux client with neither $TMUX nor a UTF-8 locale prints "_" for each tab and for the spinner.
+    local server_args=(-u)
+    if [ -n "${TMUX:-}" ]; then server_args+=(-S "${TMUX%%,*}"); fi
+    found=$(tmux "${server_args[@]}" list-panes -a -F '#{socket_path}	#{pid}	#{session_id}	#{pane_id}	#{pane_pid}	#{pane_current_command}	#{pane_current_path}	#{pane_title}' 2>/dev/null |
       jq -Rc 'split("\t") | select(length >= 8)
         | {mux: "tmux", socket: .[0], server: .[1], session_id: .[2], pane: .[3], shell: .[4],
            agent: (if .[5] == "codex" then "codex" else "" end), session: "", name: "", cwd: .[6], title: (.[7:] | join("\t")
@@ -1928,23 +1929,38 @@ worktree_work() {
 }
 
 cleanup_anderton_locks() {
-  if [ -n "${worker_lock:-}" ]; then rmdir -- "$worker_lock"; fi
+  if [ -n "${worker_lock:-}" ]; then
+    rm -f -- "$worker_lock/pid"
+    rmdir -- "$worker_lock"
+  fi
   if [ -n "${repository_directory_lock:-}" ]; then
     rm -f -- "$repository_directory_lock/pid"
     rmdir -- "$repository_directory_lock"
   fi
 }
 
+# A process killed outright leaves its lock behind. Like take_repository_lock's directory, a dead holder's is named, never
+# removed: that would race a process that has just taken it.
 lock_worker() {
+  local owner="" start="" now
   codex_worker_lock="$1.lock"
   if ! mkdir -- "$codex_worker_lock" 2>/dev/null; then
-    echo "A worker operation already holds $codex_worker_lock." >&2
+    { read -r owner start < "$codex_worker_lock/pid"; } 2>/dev/null || true
+    if [ -z "$owner" ]; then
+      echo "A worker operation already holds $codex_worker_lock. If none is running, remove it and rerun." >&2
+    # kill, not ps: a ps that fails shows no process either.
+    elif now=$(proc_start "$owner"); case $(LC_ALL=C /bin/kill -0 "$owner" 2>&1) in *"No such process"*) true ;; *) false ;; esac || { [ -n "$start" ] && [ -n "$now" ] && [ "$now" != "$start" ]; }; then
+      echo "$codex_worker_lock was left by process $owner, which is gone. Remove it and rerun." >&2
+    else
+      echo "A worker operation may still hold $codex_worker_lock (process $owner). Rerun once it ends." >&2
+    fi
     return 1
   fi
   worker_lock=$codex_worker_lock
   trap 'cleanup_anderton_locks' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  echo "$$ $(proc_start $$)" > "$worker_lock/pid"
 }
 
 # The claim lock is flock where the system has it: the kernel releases it when the claim exits, so it
