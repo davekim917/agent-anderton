@@ -734,9 +734,10 @@ def brief_taken(worker, home):
     for name in ids:
         for path in (home / "projects").glob(f"*/{name}.jsonl"):
             for event in transcript_events({"claudeSession": {"id": name, "transcript": str(path)}}):
-                # A prompt sent while a turn ran is an attachment.
+                # A prompt sent while a turn runs is queued first, and an attachment once that turn reads it.
                 content = {"user": (event.get("message") or {}).get("content"),
-                           "attachment": (event.get("attachment") or {}).get("prompt")}.get(event.get("type"))
+                           "attachment": (event.get("attachment") or {}).get("prompt"),
+                           "queue-operation": event.get("operation") == "enqueue" and event.get("content")}.get(event.get("type"))
                 if any(line.startswith(opens) and line.endswith(ends) for line in entry_text(content).splitlines()):
                     return True
     return False
