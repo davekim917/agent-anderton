@@ -766,8 +766,6 @@ the worker counts as stopped only when that tab or window is gone and its name h
 worktree when the worktree has uncommitted changes, or commits since it started that no remote
 branch has. Untracked files count whatever `status.showUntrackedFiles` says, and a worktree git
 cannot read or compare with its base is kept too. Gitignored files don't count as changes.
-A retirement also clears what killed processes left in `~/.claude/anderton`, and a session's recorded sends (below) once
-Claude Code has removed its transcript.
 
 Before it closes anything, `retire.sh` reads the worker's conversation since its last completion report (`RESULT:`) to
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a
@@ -806,6 +804,9 @@ since it keeps running. A worker with no `RESULT:` passes, and so does one whose
 - A `RESULT:` whose send failed, or that went to someone else, counts too, so its `Open: none` can replace an earlier
   list. It is still the worker's own last word.
 - Two `RESULT:`s without an `Open:` line, the second arriving while `retire.sh --ended` works, count as one.
+
+A retirement also clears what killed processes left in `~/.claude/anderton`, and a session's recorded sends once Claude
+Code has removed its transcript.
 
 **Known limits, the held check:** it guards oversight, not an adversarial worker. A Codex worker's ledger of the
 Anderton's directions lives in its record, which a worker with write access to the worker registry can edit. The
