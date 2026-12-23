@@ -10,6 +10,8 @@ set -euo pipefail
 if [ "$(python3 -c 'import os; print(os.getsid(0))')" != "$$" ] && [ -z "${ANDERTON_TEST_SETSID:-}" ]; then
   exec env ANDERTON_TEST_SETSID=1 python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
 fi
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agy-anderton-test.XXXXXX")
@@ -77,8 +79,6 @@ eventually() { # eventually <command...>: true once it is, within five seconds
 
 export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_WATCH_TICK=0.2
 export FAKE="$tmp/fake"
-unset ANDERTON_HANDOFF_DIR CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX ANDERTON_AGY_SESSION ANDERTON_AGY_NAME ANDERTON_AGY_DIR ANDERTON_AGY_PID \
-  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SANDBOXED TMUX_PANE HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH
 mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli/presence" "$tmp/bin" "$FAKE" "$CLAUDE_CONFIG_DIR/sessions" \
   "$tmp/guard/plugins/workflow-agents/hooks" "$tmp/repo"
 export PATH="$tmp/bin:$PATH"

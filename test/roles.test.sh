@@ -10,6 +10,8 @@ set -euo pipefail
 if [ "$(python3 -c 'import os; print(os.getsid(0))')" != "$$" ] && [ -z "${ANDERTON_TEST_SETSID:-}" ]; then
   exec env ANDERTON_TEST_SETSID=1 python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
 fi
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-roles.XXXXXX")
@@ -50,8 +52,6 @@ cleanup() {
 }
 trap cleanup EXIT
 export CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff" ANDERTON_CODEX_ACCOUNTS="$work/no-codex-accounts"
-unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH TMUX \
-  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED ANDERTON_EVENT_COMMAND ANDERTON_LOST_GRACE
 mkdir -p "$CLAUDE_CONFIG_DIR/sessions" "$work/bin" "$work/repo"
 # A claude CLI that lists no sessions, so nothing here reaches this machine's own.
 printf '#!/usr/bin/env bash\n[ "$1" != agents ] || echo "[]"\n' > "$work/bin/claude"
