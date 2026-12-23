@@ -375,6 +375,8 @@ EOF
     watch_claude_worker
     exit $?
   fi
+  # The same session resumed twice runs as two processes, and only one of them holds the role.
+  [ -z "$resumed" ] || [ "$pid" = "$hook_pid" ] || exit 0
 fi
 still_holds_role() {
   case $runtime in
@@ -1247,6 +1249,8 @@ emit_statuses() {
 
 while still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
+  # A restart in place can write its new start time after this watch began.
+  if [ "$runtime" = claude ] && claim_restarted "$record"; then rebind "$record" || true; fi
   if [ "$runtime" != claude ] && [ "$(( $(date +%s) - last_liveness_check ))" -ge 60 ]; then
     last_liveness_check=$(date +%s)
     if [ "$(claim_state "$record")" = gone ]; then exit 0; fi

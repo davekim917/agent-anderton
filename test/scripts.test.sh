@@ -3184,12 +3184,32 @@ watch_in rs-1 "$resumed" | env CLAUDE_PID="$p_new" "$scripts/watch.sh" --claude-
 resume_watch=$!
 sleepers="$sleepers $resume_watch"
 sleep 1
+check "the resume hook waits for a session that is not registered yet" kill -0 "$resume_watch"
 mv "$work/late-entry.json" "$CLAUDE_CONFIG_DIR/sessions/$p_new.json"
 for _ in $(seq 1 100); do [ ! -s "${resumed_record%.json}.watch" ] || break; sleep 0.1; done
-check "the resume hook starts a restarted holder's watch without a turn, once the session is registered" [ -s "${resumed_record%.json}.watch" ]
+check "and starts a restarted holder's watch without a turn once it is" [ -s "${resumed_record%.json}.watch" ]
 out=$(cd "$resumed" && env CLAUDE_PID="$p_rx" "$scripts/waiting.sh")
 check "which waiting.sh then counts" eval '! contains "Anderton resumer in $(project_root "$resumed") $unwatched"'
+started_becomes() { # started_becomes <startedAt>: registers it for the holder, and waits for the claim to follow
+  session "$p_new" rs-1 "$resumed" resumer "$1"
+  registry "$p_new" idle
+  for _ in $(seq 1 100); do [ "$(jq -r .startedAt "$resumed_record")" != "$1" ] || return 0; sleep 0.1; done
+  return 1
+}
+restarted_at=$(jq -r .startedAt "$resumed_record")
+check "a start time registered after the watch began reaches the claim" started_becomes $((restarted_at + 500))
+check "each time" started_becomes "$restarted_at"
+spawn; p_twin=$pid; session "$p_twin" rs-1 "$resumed" resumer
+set +e
+out=$(watch_in rs-1 "$resumed" | env CLAUDE_PID="$p_twin" "$scripts/watch.sh" --claude-resume 2>&1)
+status=$?
+set -e
+check "the same session resumed as a second process starts no watch on the holder's role" eval '[ "$status" -eq 0 ] && [ -z "$out" ] &&
+  [ "$(jq -r .pid "$resumed_record")" = "$p_new" ] && kill -0 "$resume_watch"'
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_twin.json"
 registry "$p_rb" waiting "tool approval"
+for _ in $(seq 1 200); do kill -0 "$resume_watch" 2>/dev/null || break; sleep 0.1; done
+kill "$resume_watch" 2>/dev/null || true
 set +e; wait "$resume_watch"; status=$?; set -e
 out=$(cat "$work/resume-watch.out")
 check "and that watch wakes the holder" eval '[ "$status" -eq 2 ] && contains "=== asker (worker)  $resumed"'
