@@ -1276,7 +1276,7 @@ jq -nc --arg w "$work/wt-legacy-bg" '[{kind: "background", name: "legacy-bg", se
 out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh")
 check "leaves out a recorded background worker that is not blocked" eval '! contains "legacy-bg"'
 echo 'not signed in' > "$FAKE_AGENTS"
-out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked 2>/dev/null)
+out=$(env CLAUDE_PID="$p_lead" "$scripts/waiting.sh" --blocked 2>/dev/null) || true
 check "when claude agents fails, the watch's list says background sessions could not be listed" \
   contains "=== Background sessions could not be listed: claude agents failed"
 echo '[]' > "$FAKE_AGENTS"
