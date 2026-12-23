@@ -799,6 +799,8 @@ since it keeps running. A worker with no `RESULT:` passes, and so does one whose
   is not read as one.
 - An adopted session's release right after its `/clear` may read the conversation before it.
 - A worker without commits, such as an audit, is in none of `waiting.sh`'s retirement lists. `retire.sh` still holds it.
+- A `RESULT:` whose send failed, or that went to someone else, counts too, so its `Open: none` can replace an earlier
+  list. It is still the worker's own last word.
 - Two `RESULT:`s without an `Open:` line, the second arriving while `retire.sh --ended` works, count as one.
 
 **Known limits, the held check:** it guards oversight, not an adversarial worker. A Codex worker's ledger of the
