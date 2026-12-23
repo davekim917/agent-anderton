@@ -666,11 +666,11 @@ fi
 # The You Should Know plugin's notes it has seen and not marked known. Its store is a private format, so a store
 # of any other shape makes jq fail, and prints nothing.
 you_should_know() {
-  local f notes=""
-  for f in "$home"/plugins/store/cc-plugin-you-should-know_builtin-*.json; do
+  local f notes
+  notes=$(for f in "$home"/plugins/store/cc-plugin-you-should-know_builtin-*.json; do
     [ -f "$f" ] || continue
-    notes="$notes$(jq -r '(.seen - .known)[] | strings | "- " + gsub("\\s+"; " ")' "$f" 2>/dev/null || true)"
-  done
+    jq -r '(.seen - .known)[] | strings | "- " + gsub("\\s+"; " ")' "$f" 2>/dev/null || true
+  done)
   if [ -n "$notes" ]; then printf '=== You Should Know, not yet reported\n%s\n' "$notes"; fi
 }
 [ -n "$blocked" ] || you_should_know

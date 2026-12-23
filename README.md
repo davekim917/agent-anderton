@@ -508,7 +508,9 @@ it yourself.
 Nothing changes unless you install a Codex account helper: an executable named by `ANDERTON_CODEX_ACCOUNTS`, or
 `codex-accounts` on `PATH`. Anderton asks it, with `CODEX_HOME` set to the home in question:
 
-- `--start-home [-- <codex options>]` prints the home a new session starts on.
+- `--start-home --same-store [-- <codex options>]` prints the home a new session starts on: only one that reads the
+  same conversation store, since the session may move later. When it fails, a warning says so and the session starts on
+  `CODEX_HOME`.
 - `--move-thread <id> [--message <text>] [-- <codex options>]` marks the account limited and prints the next home,
   which must read the same conversation store, so the thread resumes there as it is. It exits non-zero, marking
   nothing, when a codex still has the thread open, and exits non-zero when no account may take it.
@@ -764,6 +766,8 @@ the worker counts as stopped only when that tab or window is gone and its name h
 worktree when the worktree has uncommitted changes, or commits since it started that no remote
 branch has. Untracked files count whatever `status.showUntrackedFiles` says, and a worktree git
 cannot read or compare with its base is kept too. Gitignored files don't count as changes.
+A retirement also clears what killed processes left in `~/.claude/anderton`, and a session's recorded sends (below) once
+Claude Code has removed its transcript.
 
 Before it closes anything, `retire.sh` reads the worker's conversation since its last completion report (`RESULT:`) to
 its Anderton: a delivered `SendMessage` one, or for a Codex Anderton reading a Claude worker's transcript, a
@@ -961,12 +965,11 @@ word triggers an answer is an instruction to the Anderton, not something the scr
 `test/live-prompt.test.sh` answers real prompts through the hook in a private tmux server, with sessions that load
 none of your settings, hooks or plugins.
 
-All seven honour `CLAUDE_CONFIG_DIR` and need `jq`, `git` and a POSIX `ps`.
+Every script honours `CLAUDE_CONFIG_DIR` and needs `jq`, `git` and a POSIX `ps`.
 
-**Tests.** `bash test/structure.test.sh` and `bash test/scripts.test.sh`. The second drives the
-scripts against a throwaway Claude Code home, with fake `claude`, `herdr` and `tmux` commands and
-sessions in several repositories. CI runs both on Linux and on macOS's own `/bin/bash`, and runs
-shellcheck.
+**Tests.** [AGENTS.md](AGENTS.md) says what to run before a push. The suites drive the scripts against a throwaway
+Claude Code home, with fake `claude`, `herdr` and `tmux` commands. CI runs them on Linux and on macOS's own
+`/bin/bash`, and runs shellcheck.
 
 </details>
 

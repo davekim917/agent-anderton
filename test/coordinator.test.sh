@@ -960,6 +960,14 @@ clearable_pid=""
 register_clearable "$replacement_pid" after-clear
 if codex_role "$script/worker.sh" message clearable 'Refuse before the resumed Stop hook.' > "$tmp/refused" 2>&1; then exit 1; fi
 grep -q 'has not registered its Anderton Stop hook' "$tmp/refused"
+# A worker that ends just as its lock is taken, as this mkdir makes it: the refusal says that something changed.
+mkdir "$tmp/racebin"
+printf '#!/bin/sh\ncase "$*" in *workers/clearable.json.lock) rm -f %q ;; esac\nexec %q "$@"\n' \
+  "$CLAUDE_CONFIG_DIR/sessions/$replacement_pid.json" "$(command -v mkdir)" > "$tmp/racebin/mkdir"
+chmod +x "$tmp/racebin/mkdir"
+if PATH="$tmp/racebin:$PATH" codex_role "$script/worker.sh" message clearable 'Refuse a worker that just ended.' > "$tmp/refused" 2>&1; then exit 1; fi
+grep -q "changed meanwhile, so the direction was not sent" "$tmp/refused"
+register_clearable "$replacement_pid" after-clear
 # A worker a Claude Anderton started ends its turns under that Anderton, so its Stop watcher ends at once. The holder
 # that takes the role over wakes it in its herdr pane, only while herdr shows that worker's session there, idle.
 # The take-over does not wait on the old holder's daemon.

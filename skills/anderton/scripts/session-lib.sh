@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by claim.sh and waiting.sh. Bash 3.2 and BSD userland: POSIX ps fields only.
+# Sourced by the scripts beside it. Bash 3.2 and BSD userland: POSIX ps fields only.
 
 # Seconds since process $1 started, from POSIX `ps -o etime` ([[dd-]hh:]mm:ss); nothing when it is gone.
 proc_age() {
@@ -134,12 +134,15 @@ codex_start_home() {
   local helper start from=$1
   shift
   # --same-store: a session started here may later move or resume, so only a home on $1's conversation store is named.
-  if helper=$(codex_accounts) && start=$(CODEX_HOME=$from "$helper" --start-home --same-store -- "$@" </dev/null 2>/dev/null) &&
-    start=$(cd "$start" 2>/dev/null && pwd -P); then
-    printf '%s\n' "$start"
-  else
-    (cd "$from" && pwd -P)
+  if helper=$(codex_accounts); then
+    if start=$(CODEX_HOME=$from "$helper" --start-home --same-store -- "$@" </dev/null 2>/dev/null) &&
+      start=$(cd "$start" 2>/dev/null && pwd -P); then
+      printf '%s\n' "$start"
+      return 0
+    fi
+    echo "Warning: the Codex account helper $helper named no home for --start-home --same-store, so this starts on $from." >&2
   fi
+  (cd "$from" && pwd -P)
 }
 
 # The home that last ran Codex thread $1, by the account helper: where a claim whose move was interrupted belongs.

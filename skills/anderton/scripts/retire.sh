@@ -397,4 +397,15 @@ emit_worker_done "$record"
 rm -f "$record" "${record%.json}.agy-config" "$hold_file"
 # Earlier versions kept a last-report file beside each worker record.
 find "$holders/workers" -maxdepth 1 -name '*.last-report' -exec rm -f {} + 2>/dev/null || true
+# What killed processes and ended sessions left. A session's recorded sends are read with its transcript, at a
+# retirement here too, so they go only once Claude Code has removed that transcript and no resume can bring it back.
+find "$holders" -maxdepth 1 -name '.waiting.*' -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+for f in "$holders"/*.listener.*; do
+  if [ -f "$f" ] && [ -n "$(find "$f" -mtime +1 2>/dev/null)" ] && ! agy_listener_live "$f"; then rm -f "$f"; fi
+done
+if [ -d "$home/projects" ]; then
+  for f in "$holders"/role-sends/*; do
+    if [ -d "$f" ] && kept=$(find "$home/projects/" -mindepth 2 -maxdepth 2 -name "${f##*/}.jsonl" 2>/dev/null) && [ -z "$kept" ]; then rm -rf "$f"; fi
+  done
+fi
 echo "Retired '$name'.${ended:+ Open items: $ended}"

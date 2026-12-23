@@ -367,7 +367,7 @@ recorded at launch or adoption after it changes its Claude display name.
 Codex session, wait until its Anderton directions have finished.
 
 **Choose the model and effort yourself for every worker.** `spawn.sh` refuses to start
-without both, and you are the one holding the user's actual words. A model or level the
+without an effort and only warns without a model, and you are the one holding the user's actual words. A model or level the
 user named wins. Otherwise judge the work, whatever words they used:
 - **Mechanical or lookup** (a rename, a version or config change, a fix you can state in
   one sentence, gathering facts): the last model on the list when it has more than one, at `low`.

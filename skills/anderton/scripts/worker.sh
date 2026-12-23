@@ -147,7 +147,7 @@ EOF
   echo "Sent direction $token into worker '$name''s herdr pane $pane, its Stop watcher having ended."
   exit 0
 }
-reg=$(live_claude_worker "$record")
+reg=$(live_claude_worker "$record") || reg=""
 case $reg in ''|*$'\n'*) echo "Cannot verify a unique live Claude worker '$name'." >&2; exit 1 ;; esac
 if [ "$action" = status ]; then
   jq '{sessionId, status, waitingFor, cwd}' "$reg"
@@ -160,8 +160,11 @@ fi
 [ -n "$3" ] || usage
 take_repository_lock "$root"
 lock_worker "$record"
-still=$(live_claude_worker "$record")
-[ "$reg" = "$still" ] && caller_matches_claim "$role" && worker_belongs "$record" "$root" "$role" || exit 1
+still=$(live_claude_worker "$record") || still=""
+if [ "$reg" != "$still" ] || ! caller_matches_claim "$role" || ! worker_belongs "$record" "$root" "$role"; then
+  echo "Worker '$name' or this Anderton's claim on it changed meanwhile, so the direction was not sent. Check worker.sh status $name, then send it again." >&2
+  exit 1
+fi
 target=$(jq -r .sessionId "$reg")
 sender=$(invoking_session)
 if ! jq -e --arg sid "$target" '.claudeSession.id == $sid' "$record" >/dev/null ||
