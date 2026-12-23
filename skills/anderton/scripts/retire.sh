@@ -405,7 +405,7 @@ for f in "$holders"/*.listener.*; do
 done
 if [ -d "$home/projects" ]; then
   for f in "$holders"/role-sends/*; do
-    if [ -d "$f" ] && kept=$(find "$home/projects/" -mindepth 2 -maxdepth 2 -name "${f##*/}.jsonl" 2>/dev/null) && [ -z "$kept" ]; then rm -rf "$f"; fi
+    if [ -d "$f" ] && kept=$(find -L "$home/projects" -mindepth 2 -maxdepth 2 -name "${f##*/}.jsonl" 2>/dev/null) && [ -z "$kept" ]; then rm -rf "$f"; fi
   done
 fi
 echo "Retired '$name'.${ended:+ Open items: $ended}"

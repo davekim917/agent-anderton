@@ -1232,7 +1232,7 @@ emit_statuses() {
     [ -f "$w" ] || continue
     [ "$(jq -r '.spawnerClaimId // empty' "$w" 2>/dev/null)" = "$claim" ] || continue
     name=$(jq -r '.name // empty' "$w")
-    wsid=$(jq -r '.claudeSession.id // .claudeLaunchId // empty' "$w")
+    wsid=$(jq -r '.claudeSession.id // .claudeLaunchId // .sessionId // empty' "$w")
     [ -n "$name" ] && [ -n "$wsid" ] || continue
     st=$(registry_status "$(session_pid "$wsid")")
     last=$(awk -v n="$name" '$1 == n { print $2 }' "$status_seen" 2>/dev/null)

@@ -1467,10 +1467,12 @@ check "retiring the worker emits its done" eval 'wait_events 9 &&
   [ "$(event 9)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"done\",\"worker\":\"ev-worker\"}" ]'
 spawn; p_ev_adopted=$pid; session "$p_ev_adopted" ev-adopted-1 "$alpha" ev-adopted "$(date +%s)000"
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/adopt.sh" ev-adopted >/dev/null)
+turn ev-adopted-1 "$alpha"
+check "an adopted worker's turn is told to the host too" eval 'wait_events 10 && [ "$(event 10)" = "$(ev_status working ev-adopted)" ]'
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/retire.sh" ev-adopted >/dev/null)
-check "and so does releasing an adopted one" eval 'wait_events 10 &&
-  [ "$(event 10)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"done\",\"worker\":\"ev-adopted\"}" ]'
-sed 10d "$events" > "$events.tmp" && mv "$events.tmp" "$events"
+check "and so is its release" eval 'wait_events 11 &&
+  [ "$(event 11)" = "{\"claimId\":\"$ev_claim\",\"scope\":\"team:acme/ci\",\"kind\":\"done\",\"worker\":\"ev-adopted\"}" ]'
+sed 10,11d "$events" > "$events.tmp" && mv "$events.tmp" "$events"
 rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_ev_adopted.json"
 printf '%s\n' "$agents_before" > "$FAKE_AGENTS"
 
@@ -1747,7 +1749,8 @@ check "removing its worktree" [ ! -e "$work/wt-slow-window" ]
 echo '[{"kind":"interactive","name":"tmux-worker","id":null,"cwd":"/","status":"busy"}]' > "$FAKE_AGENTS"
 # What a retirement clears: leftovers of ended processes, and the sends of a session whose transcript is gone.
 state_dir="$CLAUDE_CONFIG_DIR/anderton"
-mkdir -p "$state_dir/.waiting.old/x" "$state_dir/.waiting.new" "$state_dir/role-sends/gone-session" "$state_dir/role-sends/kept-session" "$CLAUDE_CONFIG_DIR/projects/kept"
+mkdir -p "$state_dir/.waiting.old/x" "$state_dir/.waiting.new" "$state_dir/role-sends/gone-session" "$state_dir/role-sends/kept-session" "$work/linked-project"
+ln -s "$work/linked-project" "$CLAUDE_CONFIG_DIR/projects/kept"
 touch "$state_dir/role-sends/gone-session/toolu_1" "$state_dir/role-sends/kept-session/toolu_1" "$CLAUDE_CONFIG_DIR/projects/kept/kept-session.jsonl"
 printf '%s\n%s\nconv\n' "$p_dead" "Thu Jan  1 00:00:00 1970" > "$state_dir/x.listener.$p_dead"
 printf '%s\n%s\nconv\n' "$p_lead" "$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' _ "$scripts" "$p_lead")" > "$state_dir/x.listener.$p_lead"
@@ -1757,7 +1760,7 @@ check "a retirement clears an old waiting.sh folder, a dead listener's file and 
   eval '[ ! -e "$state_dir/.waiting.old" ] && [ ! -e "$state_dir/x.listener.$p_dead" ] && [ ! -e "$state_dir/role-sends/gone-session" ]'
 check "and keeps a new folder, a live listener's file and the sends of a session that can still be read or resumed" \
   eval '[ -d "$state_dir/.waiting.new" ] && [ -f "$state_dir/x.listener.$p_lead" ] && [ -f "$state_dir/role-sends/kept-session/toolu_1" ]'
-rm -r "$state_dir/.waiting.new" "$state_dir/x.listener.$p_lead" "$state_dir/role-sends/kept-session" "$CLAUDE_CONFIG_DIR/projects/kept"
+rm -r "$state_dir/.waiting.new" "$state_dir/x.listener.$p_lead" "$state_dir/role-sends/kept-session" "$CLAUDE_CONFIG_DIR/projects/kept" "$work/linked-project"
 check "retire.sh retires a tmux worker by killing its window" [ "$status" -eq 0 ]
 check "that window, in the server it was opened in, not the caller's" grep -qx "/tmp/fake-tmux @7" "$FAKE_LOG.killed"
 check "removing its worktree" [ ! -e "$work/wt-tmux-worker" ]
@@ -4602,11 +4605,13 @@ check "spawn.sh starts a Codex worker on the home the account helper names, aske
    [ "$(jq -r .codexHome "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json")" = "$cxnext" ] &&
    grep -qxF "unix://$cxnext/app-server-control/app-server-control.sock" "$FAKE_LOG.window"'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/cx-moved.json"
-printf '#!/bin/sh\nexit 2\n' >"$work/old-accounts"
-chmod +x "$work/old-accounts"
-out=$(env ANDERTON_CODEX_ACCOUNTS="$work/old-accounts" bash -c '. "$1/session-lib.sh" && codex_start_home "$2"' _ "$scripts" "$cxhome" 2>"$work/accounts-warning")
-check "an account helper that fails leaves the session on its own home, with a warning that names it" \
-  eval '[ "$out" = "$cxhome" ] && grep -qF "Warning: the Codex account helper $work/old-accounts named no home" "$work/accounts-warning"'
+for answer in "exit 2" "exit 0"; do
+  printf '#!/bin/sh\n%s\n' "$answer" >"$work/old-accounts"
+  chmod +x "$work/old-accounts"
+  out=$(env ANDERTON_CODEX_ACCOUNTS="$work/old-accounts" bash -c '. "$1/session-lib.sh" && codex_start_home "$2"' _ "$scripts" "$cxhome" 2>"$work/accounts-warning")
+  check "an account helper that names no home ($answer) leaves the session on its own, with a warning that names it" \
+    eval '[ "$out" = "$cxhome" ] && grep -qF "Warning: the Codex account helper $work/old-accounts named no home" "$work/accounts-warning"'
+done
 [ ! -d "$work/wt-cx-moved" ] || git -C "$rho" worktree remove --force "$work/wt-cx-moved"
 
 # A relative helper path names the helper beside the caller, never one in the worker's new worktree.

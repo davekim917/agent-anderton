@@ -136,7 +136,7 @@ codex_start_home() {
   # --same-store: a session started here may later move or resume, so only a home on $1's conversation store is named.
   if helper=$(codex_accounts); then
     if start=$(CODEX_HOME=$from "$helper" --start-home --same-store -- "$@" </dev/null 2>/dev/null) &&
-      start=$(cd "$start" 2>/dev/null && pwd -P); then
+      [ -n "$start" ] && start=$(cd "$start" 2>/dev/null && pwd -P); then
       printf '%s\n' "$start"
       return 0
     fi
@@ -2074,7 +2074,7 @@ EOF
   fi
   for w in "$holders"/workers/*.json; do
     [ -f "$w" ] || continue
-    [ "$(jq -r '.claudeSession.id // .claudeLaunchId // empty' "$w" 2>/dev/null)" = "$sid" ] || continue
+    [ "$(jq -r '.claudeSession.id // .claudeLaunchId // .sessionId // empty' "$w" 2>/dev/null)" = "$sid" ] || continue
     emit_event "$(jq -r '.spawnerClaimId // empty' "$w")" "$(jq -r '.spawnerScope // empty' "$w")" status \
       "status=$status" "worker=$(jq -r '.name // empty' "$w")"
     return 0
