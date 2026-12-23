@@ -4,6 +4,8 @@
 # about one still in a turn past the limit. Against a throwaway Claude Code home.
 # Runs under macOS's bash 3.2 as well as Linux: bash test/subagents.test.sh
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-subagents.XXXXXX")
@@ -16,8 +18,6 @@ cleanup() {
 trap cleanup EXIT
 
 export CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff" TZ=UTC
-unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH TMUX \
-  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED ANDERTON_EVENT_COMMAND ANDERTON_SUBAGENT_LIMIT
 export ANDERTON_CODEX_ACCOUNTS="$work/no-codex-accounts"
 # No test reaches this machine's real sessions: `claude agents` lists none.
 mkdir -p "$work/bin" "$CLAUDE_CONFIG_DIR/sessions"

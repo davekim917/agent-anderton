@@ -3,6 +3,8 @@
 # Drives the scripts against a throwaway Claude Code home with sessions in two projects.
 # Runs under macOS's bash 3.2 as well as Linux: bash test/scripts.test.sh
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
 
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-test.XXXXXX")
@@ -15,8 +17,6 @@ cleanup() {
 trap cleanup EXIT
 
 export CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff"
-unset CLAUDE_PID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID HERDR_SOCKET_PATH TMUX \
-  ANTIGRAVITY_CONVERSATION_ID ANDERTON_AGY_SESSION ANDERTON_AGY_SANDBOXED
 # No Codex account helper on this machine's PATH is reached: a test names its own.
 export ANDERTON_CODEX_ACCOUNTS="$work/no-codex-accounts"
 # A fake claude CLI, so no test reaches this machine's real sessions: `agents --json` prints $FAKE_AGENTS,
