@@ -28,7 +28,7 @@ export FIXTURE_NOTICE_HOME="$tmp/notices"
 export PATH="$tmp/bin:$PATH"
 mkdir -p "$HOME" "$tmp/bin" "$CLAUDE_CONFIG_DIR/sessions" "$CODEX_HOME/app-server-control" "$tmp/scripts" "$tmp/repo"
 cp "$repo"/skills/anderton/scripts/*.sh "$tmp/scripts/"
-cp "$repo/skills/anderton/scripts/claude-worker.py" "$tmp/scripts/"
+cp "$repo/skills/anderton/scripts/claude-worker.py" "$repo/skills/anderton/scripts/worker_reports.py" "$tmp/scripts/"
 cd "$tmp/repo"
 git init -q
 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m seed
@@ -1165,6 +1165,37 @@ grep -qx 'RESULT: formatted lone milestone' "$tmp/native-output"
 # A fenced block whose first line reads like a report is output shown, not a report.
 if grep -q 'fenced output example' "$tmp/native-output"; then exit 1; fi
 [ "$(grep -c 'RESULT: formatted milestone' "$tmp/native-output")" = 1 ]
+# A 20 KB report is cut in the sweep, which says so, and worker.sh output prints it whole.
+long_report="RESULT: $(head -c 20000 /dev/zero | tr '\0' x) the end"
+jq -c --arg text "$long_report" 'select(.uuid == "lone-formatted-final") | .uuid = "long-final" | .message.content[0].text = $text' \
+  "$fallback_transcript" > "$tmp/long-final"
+cat "$tmp/long-final" >> "$fallback_transcript"
+codex_role env ANDERTON_PROBE_STATE="$tmp/native-state" ANDERTON_PROBE_STAGE="$tmp/native-stage" "$script/worker.sh" sweep > "$tmp/native-output"
+grep -A1 -xF "$(printf '%s' "$long_report" | head -c 4000)" "$tmp/native-output" |
+  grep -qxF "(cut; worker.sh output fallback-fixture prints all of it)"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qxF "$long_report" "$tmp/native-output"
+# And one sent with SendMessage, whether or not the turn has ended since, never an earlier reply in its place.
+sent_report="$long_report, sent"
+jq -c --arg text "$sent_report" 'select(.uuid == "outbound-four") | .uuid = "long-send" | .message.content[0].input.message = $text' \
+  "$fallback_transcript" > "$tmp/long-send"
+cat "$tmp/long-send" >> "$fallback_transcript"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qxF "$sent_report" "$tmp/native-output"
+if grep -qxF "$long_report" "$tmp/native-output"; then exit 1; fi
+jq -c '.uuid = "after-long-send" | .message.content[0].text = "Sent."' "$tmp/long-final" >> "$fallback_transcript"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qxF "$sent_report" "$tmp/native-output"
+grep -qx 'Sent.' "$tmp/native-output"
+# A newer turn that has only sent a message, with no kind, shows that message and no older reply.
+jq -c 'select(.uuid == "turn-six") | .uuid = "turn-seven" | .sessionId = "fallback-native-report"' "$legacy_transcript" > "$tmp/newer-turn"
+[ -s "$tmp/newer-turn" ]
+jq -c '.uuid = "plain-send" | .message.content[0].input.message = "Starting on the export."' "$tmp/long-send" >> "$tmp/newer-turn"
+cat "$tmp/newer-turn" >> "$fallback_transcript"
+"$script/claude-worker.py" output "$fallback" > "$tmp/native-output"
+grep -qx 'Starting on the export.' "$tmp/native-output"
+if grep -qxF "$sent_report" "$tmp/native-output"; then exit 1; fi
+if grep -qx 'Sent.' "$tmp/native-output"; then exit 1; fi
 # A Codex Anderton's sweep tells the turn an agy worker of its ended, once.
 mkdir -p "$tmp/agyworkerbin" "$HOME/.gemini/antigravity-cli/brain/conv-swept/.system_generated/logs"
 cat > "$tmp/agyworkerbin/herdr" <<'STUB'

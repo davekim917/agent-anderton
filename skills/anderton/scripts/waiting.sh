@@ -74,6 +74,10 @@ ago() { # ago <epoch seconds>
   elif [ "$d" -ge 60 ]; then echo "$((d / 60))m ago"
   else echo "just now"; fi
 }
+# Background sessions have no registry entry. Prints what `claude agents` lists, and fails when it could not list them.
+listed_agents() {
+  claude agents --json 2>/dev/null | jq -ec 'select(type == "array")' 2>/dev/null
+}
 worker_busy() { # worker_busy <record>: true when a live session that is that worker is mid-turn, matched by its recorded
   # name or id, or by working inside its worktree, since a renamed worker is still the process retire.sh stops
   local name id dir
@@ -204,7 +208,7 @@ ready_to_retire() {
   local r f name dir why at pid start pstart bname bcwd provider lines="" claude_ready=1 state idle line pr told key notice
   local finished_lines="" unbegun_lines="" open_lines="" notices="" left
   # Without the list of background sessions, which have no registry entry, a busy one would read as idle.
-  if ! agents_json=$(claude agents --json 2>/dev/null) || ! printf '%s' "$agents_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! agents_json=$(listed_agents); then
     claude_ready=""
     echo "waiting.sh: claude agents failed, so no Claude worker is judged ready to retire" >&2
   fi
@@ -675,10 +679,15 @@ you_should_know() {
 }
 [ -n "$blocked" ] || you_should_know
 
-# A background session can have no registry entry; `claude agents --json` reports each with a state. A blocked
-# one waits on a person however long ago it stopped; a done one is listed while its turn is recent.
+# `claude agents` reports each background session with a state. A blocked one waits on a person however long ago it
+# stopped; a done one is listed while its turn is recent.
 command -v claude >/dev/null 2>&1 || exit 0
-claude agents --json 2>/dev/null |
+if ! agents_json=$(listed_agents); then
+  # One unchanging line, which the watch tells once.
+  echo "=== Background sessions could not be listed: claude agents failed, so one blocked on a person is not shown here"
+  exit 0
+fi
+printf '%s' "$agents_json" |
   jq -r '.[]? | select(.kind == "background" and (.state == "blocked" or .state == "done"))
     | [.name // "", .sessionId // "", .cwd // "", .state] | join("\u001f")' 2>/dev/null |
   while IFS=$'\x1f' read -r name sid cwd state; do
