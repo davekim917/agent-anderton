@@ -53,7 +53,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/subagent-gate.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
