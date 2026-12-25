@@ -943,7 +943,7 @@ since the hook began without showing the block also counts as answered in the ta
 15 seconds of its wait remain, enough to take the repository lock and decide ownership, and hands nothing over after
 the wait ends. When it stops waiting with no decision, it notes the time and the reason in `<pid>.left` beside the
 requests. `prompt.sh` tells that last note when the session is blocked on a prompt no hook holds; the note can be about an
-earlier prompt, and a handed answer removes it. It takes the answer under the repository lock `claim.sh`, `adopt.sh` and `retire.sh` take, and only
+earlier prompt. It takes the answer under the repository lock `claim.sh`, `adopt.sh` and `retire.sh` take, and only
 while the claim it was given under is live and unchanged: its id, process and start time, so an answer given before a
 restart, a rebind or a take-over is dropped. An Anderton's own
 sessions, its session resumed in a new process included, sessions that share their name with another live session, and

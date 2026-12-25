@@ -121,7 +121,7 @@ if [ -z "$requests" ]; then
   if [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null)" = "waiting permission prompt" ]; then
     # Its hook's last note, which may be about an earlier prompt. reap_requests dropped it if another process left it.
     if [ -f "$holders/requests/$spid.left" ] && { IFS= read -r at && IFS= read -r _ && IFS= read -r why; } < "$holders/requests/$spid.left"; then
-      refuse "$name is blocked on a prompt its hook does not hold: open its tab. Its hook last stopped waiting at $at, because $why."
+      refuse "$name is blocked on a prompt its hook does not hold: open its tab. Its hook last gave up waiting at $at, because $why."
     fi
     refuse "$name is blocked on a prompt its hook does not hold: open its tab. Either the session started before the hook was installed (it gets it once it restarts), no Anderton answered for it then, this kind of prompt has no hook, or its hook was stopped."
   fi

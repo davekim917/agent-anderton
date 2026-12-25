@@ -83,6 +83,8 @@ answered_elsewhere() {
     return 1 ;;
   esac
   [ -z "$seen" ] || return 0
+  # The hook's first read gave nothing: this one is what later looks are held against.
+  if [ -z "$first" ]; then first=$now; return 1; fi
   [ -z "$agent" ] && [ "${now##* }" != "${first##* }" ]
 }
 
@@ -174,7 +176,6 @@ take() {
   # Claude Code acts on this unless the tab answered first, which a hook can't see after the fact: handed, not applied.
   receipt "$nonce" handed
   left=""
-  rm -f "$dir/$pid.left"
   exit 0
 }
 

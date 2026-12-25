@@ -337,7 +337,7 @@ if command -v flock >/dev/null; then
   wait "$locker" || true
   prompt_as lead lead-worker
   check "a hook that could not get the lock leaves its prompt to the tab, and prompt.sh says so" \
-    eval '[ "$status" -eq 3 ] && contains "last stopped waiting at " && contains "ended before it could hand an answer over"'
+    eval '[ "$status" -eq 3 ] && contains "last gave up waiting at " && contains "ended before it could hand an answer over"'
 fi
 
 # An offer that is a link is never taken, whatever it points at.
@@ -418,6 +418,22 @@ check "an empty read of the registry does not end the wait" eval '[ -e "$req_hal
 prompt_as lead lead-worker no "$(sha "$req_halfread")"
 hook_done halfread || true
 
+# The hook's first read of the registry is the empty one: what the next look reads is no change.
+jq -c '.status = "busy" | .waitingFor = null' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
+mkdir -p "$work/empty-bin"
+printf '#!/usr/bin/env bash\ncase "$*" in *statusUpdatedAt*) if mkdir %q 2>/dev/null; then exit 0; fi ;; esac\nexec %q "$@"\n' \
+  "$work/first-read" "$(command -v jq)" > "$work/empty-bin/jq"
+chmod +x "$work/empty-bin/jq"
+relay_path="$work/empty-bin:$PATH" ask lead-worker firstread '{"command":"touch after-an-empty-first-read"}'
+req_firstread=$(request_for "touch after-an-empty-first-read")
+sleep 2.5
+check "an empty first read of the registry does not end the wait at the next look" \
+  eval '[ -d "$work/first-read" ] && [ -e "$req_firstread" ] && [ ! -s "$work/hook.firstread.rc" ]'
+blocked lead-worker
+sleep 1.5
+prompt_as lead lead-worker yes "$(sha "$req_firstread")"
+check "  and the request still takes an answer" eval '[ "$status" -eq 0 ] && hook_done firstread && allowed firstread'
+
 # A background sub-agent's prompt never shows as a block, and stays out of the tab until its hook ends: a short wait.
 blocked lead-worker idle
 short_wait=3 ask lead-worker background '{"command":"touch from-the-background"}' agent-b3
@@ -478,15 +494,8 @@ req_wait=$(request_for "touch nobody-answers")
 check "a request nobody answers in time gets no decision" no_decision wait
 check "  and its request is gone" eval '[ ! -e "$req_wait" ]'
 prompt_as lead lead-worker
-check "  and prompt.sh says when and why its hook last stopped waiting" \
-  eval '[ "$status" -eq 3 ] && contains "open its tab" && contains "last stopped waiting at 2" && contains "too old"'
-ask lead-worker renote '{"command":"touch after-the-note"}'
-req_renote=$(request_for "touch after-the-note")
-prompt_as lead lead-worker yes "$(sha "$req_renote")"
-hook_done renote || true
-prompt_as lead lead-worker
-check "  and no longer does once an answer has been handed over" \
-  eval 'allowed renote && [ "$status" -eq 3 ] && contains "open its tab" && ! contains "last stopped waiting"'
+check "  and prompt.sh says when and why its hook last gave up waiting" \
+  eval '[ "$status" -eq 3 ] && contains "open its tab" && contains "last gave up waiting at 2" && contains "too old"'
 
 # Who may answer.
 ask side-worker sw '{"command":"touch side-work"}'
