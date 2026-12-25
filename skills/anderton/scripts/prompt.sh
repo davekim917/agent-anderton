@@ -61,7 +61,8 @@ caller_identity() {
 }
 
 # Drops what a hook that ended without cleaning up left behind: a request whose hook is gone, wherever it came from, and
-# any decision, receipt or withdrawn answer with no request, ten minutes after it was written.
+# any decision, receipt or withdrawn answer with no request, ten minutes after it was written. A session's note on why its
+# hook left a prompt to the tab goes with the session.
 reap_requests() {
   local f
   [ -d "$holders/requests" ] || return 0
@@ -70,7 +71,11 @@ reap_requests() {
     process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" ||
       rm -f "$f"
   done
-  find "$holders/requests" -type f ! -name '*.json' -mmin +10 2>/dev/null | while IFS= read -r f; do
+  for f in "$holders"/requests/*.left; do
+    [ -f "$f" ] || continue
+    process_start_matches "$(basename "$f" .left)" "$(sed -n 2p "$f" 2>/dev/null)" || rm -f "$f"
+  done
+  find "$holders/requests" -type f ! -name '*.json' ! -name '*.left' -mmin +10 2>/dev/null | while IFS= read -r f; do
     [ -f "$holders/requests/$(basename "$f" | cut -d. -f1).json" ] || rm -f "$f"
   done
 }
@@ -84,6 +89,16 @@ pending_requests() {
       "$f" >/dev/null 2>&1 || continue
     printf '%s %s\n' "$(jq -r '.createdAt // ""' "$f")" "$f"
   done | sort | cut -d' ' -f2-
+}
+
+# Why the hook of the prompt the session is blocked on now left it to the tab, or nothing. A background sub-agent's
+# prompt comes up in the tab only once its hook has ended, so the block can start a moment after the note.
+left_to_tab() {
+  local left="$holders/requests/$spid.left" at start why since
+  [ -f "$left" ] || return 0
+  { IFS= read -r at && IFS= read -r start && IFS= read -r why; } < "$left" || return 0
+  since=$(jq -r '(.statusUpdatedAt // 0) / 1000 | floor' "$reg" 2>/dev/null) || return 0
+  if process_start_matches "$spid" "$start" && [ "$since" -le "$((at + 10))" ]; then printf '%s\n' "$why"; fi
 }
 
 load_session
@@ -114,7 +129,9 @@ reap_requests
 requests=$(pending_requests)
 if [ -z "$requests" ]; then
   if [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null)" = "waiting permission prompt" ]; then
-    refuse "$name is blocked on a prompt its hook did not hand over (a session started before answering was installed gets it once it restarts): open its tab."
+    why=$(left_to_tab)
+    [ -z "$why" ] || refuse "$name's hook no longer holds the prompt it is blocked on, because $why: open its tab."
+    refuse "$name is blocked on a prompt its hook never handed over (the session started before the hook was installed and gets it once it restarts, no Anderton answered for it then, or this kind of prompt has no hook): open its tab."
   fi
   refuse "$name has no permission request waiting."
 fi
@@ -148,7 +165,7 @@ while IFS= read -r f; do
 done <<EOF
 $requests
 EOF
-[ -n "$request" ] || refuse "No request $name is waiting on has that fingerprint: it was answered, or changed. Read it again and show the user the one waiting."
+[ -n "$request" ] || refuse "No request $name is waiting on has that fingerprint: it was answered, changed or left to its tab. Read it again and show the user the one waiting."
 id=$(jq -r '.id' "$request" 2>/dev/null) || refuse "$name's request was answered or withdrawn meanwhile."
 dir="$holders/requests"
 case $answer in yes) decision=allow ;; *) decision=deny ;; esac
@@ -163,7 +180,7 @@ receipt="$dir/$id.receipt.$nonce"
 printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$mine_binding" "$mine" > "$offer.tmp"
 mv "$offer.tmp" "$offer"
 verdict=""
-for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
+for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-15}"); do
   if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
   sleep 1
 done

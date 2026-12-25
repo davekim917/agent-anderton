@@ -926,19 +926,23 @@ answered the same way.
 
 **`permission-relay.sh`** is a `PermissionRequest` hook. When a Claude Code session, or one of its sub-agents,
 is about to ask for a tool's permission, and an Anderton answers for that session, it records the request, with the
-full tool input, in a file under `~/.claude/anderton/requests/`. It then waits up to 590 seconds for a decision keyed
-by that request's id. Meanwhile the session's own dialog shows in its tab as usual. It returns `allow` or `deny` only
+full tool input, in a file under `~/.claude/anderton/requests/`. It then waits up to 24 hours for a decision keyed
+by that request's id, looking every second in the first minute and every 5 seconds after. Meanwhile the session's own
+dialog shows in its tab as usual. Two cases wait 10 minutes. Claude Code shows a background sub-agent's dialog only
+once this hook has ended, so a longer wait would keep it out of the tab. And with two requests waiting in one session,
+the hook can't tell which of them the tab answered. It returns `allow` or `deny` only
 for a decision whose fingerprint, the sha256 of that exact request file, matches. It never saves a permission, rewrites
 the input or presses a key. It gives up with no decision, leaving the dialog to the user, when the wait ends or the
 session's registry shows the prompt answered in its tab. That registry is the session's, not the request's, so with two
-prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab. A sub-agent's prompt can
-wait while that registry never shows a block, so the hook can't see it answered in the tab: an answer you give after
-that still reports exit 0, though the session already acted on the tab's answer, which is why the script says it handed
-the answer over rather than that it applied (in a live test of a main-conversation prompt, a hook's decision that came
-after the tab's was ignored). It never reaches another request. For the main conversation's prompt, the status moving on
+prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab, or be listed until the
+other is answered or 10 minutes pass: an answer you give then still reports exit 0, though the session already acted on
+the tab's answer, which is why the script says it handed the answer over rather than that it applied (in a live test of
+a main-conversation prompt, a hook's decision that came after the tab's was ignored). It never reaches another request.
+A background sub-agent that is stopped ends its request. For the main conversation's prompt, the status moving on
 since the hook began without showing the block also counts as answered in the tab. The hook takes an answer only while
 15 seconds of its wait remain, enough to take the repository lock and decide ownership, and hands nothing over after
-the wait ends. It takes the answer under the repository lock `claim.sh`, `adopt.sh` and `retire.sh` take, and only
+the wait ends. When it stops waiting with no decision, it leaves the reason in `<pid>.left` beside the requests, for
+`prompt.sh` to tell. It takes the answer under the repository lock `claim.sh`, `adopt.sh` and `retire.sh` take, and only
 while the claim it was given under is live and unchanged: its id, process and start time, so an answer given before a
 restart, a rebind or a take-over is dropped. An Anderton's own
 sessions, its session resumed in a new process included, sessions that share their name with another live session, and

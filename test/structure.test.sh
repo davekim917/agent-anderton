@@ -48,11 +48,13 @@ hooks="$root/hooks/hooks.json"
 [ "$(jq -c '.hooks | keys' "$hooks")" = '["PermissionRequest","PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
   fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse, PostToolUse and PermissionRequest"
 [ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 8 ] || fail "hooks.json must have eight handlers"
-jq -e '.hooks.PermissionRequest | length == 1 and (.[0].hooks | length == 1) and (.[0].hooks[0] | .type == "command"
-  and (.asyncRewake | not) and (.async | not) and .timeout == 600
-  and (.command | endswith("/skills/anderton/scripts/permission-relay.sh\"")))' "$hooks" >/dev/null ||
-  fail "the PermissionRequest hook must run permission-relay.sh, synchronously, within Claude Code's 600-second hook limit"
 relay="$root/skills/anderton/scripts/permission-relay.sh"
+request_wait=$(sed -n 's/.*ANDERTON_REQUEST_WAIT:-\([0-9]*\)}.*/\1/p' "$relay")
+[ "$request_wait" = 86400 ] || fail "a permission request must be answerable for 24 hours"
+jq -e --arg wait "$request_wait" '.hooks.PermissionRequest | length == 1 and (.[0].hooks | length == 1) and (.[0].hooks[0] | .type == "command"
+  and (.asyncRewake | not) and (.async | not) and .timeout > ($wait | tonumber)
+  and (.command | endswith("/skills/anderton/scripts/permission-relay.sh\"")))' "$hooks" >/dev/null ||
+  fail "the PermissionRequest hook must run permission-relay.sh, synchronously, with a timeout above the script's own wait"
 ! grep -q 'updatedPermissions\|send-keys\|updatedInput' "$relay" || fail "permission-relay.sh must never widen a permission, rewrite input or press a key"
 ! grep -rq 'send-keys' "$root/skills/anderton/scripts/prompt.sh" || fail "prompt.sh must never press a key"
 # What a UserPromptSubmit hook prints joins the prompt, so it runs only the turn-start branch, which prints nothing.

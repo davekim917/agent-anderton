@@ -87,7 +87,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/anderton/scripts/permission-relay.sh\"",
-            "timeout": 600
+            "timeout": 86700
           }
         ]
       }

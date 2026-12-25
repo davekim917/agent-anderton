@@ -2,9 +2,13 @@
 # PermissionRequest hook. Hands a permission request a session raises, its own or a sub-agent's, to the Anderton that
 # answers for that session (request_owner), and returns the decision that Anderton writes for that exact request: a file
 # keyed by the request's id whose fingerprint is the sha256 of the request file, which holds the full tool input. Its
-# decision names no permission change, so an allow covers this one call. With no such decision before the wait ends
-# (ANDERTON_REQUEST_WAIT seconds, 590 by default, inside the hook's 600), once the session's registry shows its prompt
-# answered in its tab, or in a session no live Anderton answers for, it returns none and the session's own prompt stands.
+# decision names no permission change, so an allow covers this one call. With no such decision before the wait ends, once
+# the session's registry shows its prompt answered in its tab, or in a session no live Anderton answers for, it returns
+# none and the session's own prompt stands.
+# It waits up to 24 hours (ANDERTON_REQUEST_WAIT, in seconds) while the registry shows the session blocked on this
+# prompt. Two cases wait 10 minutes (ANDERTON_SHORT_WAIT). A background sub-agent's prompt never shows as a block, and
+# Claude Code keeps it out of the tab until this hook ends, so a longer wait would hide it there. And once a second
+# request waits in the same session, the registry can't tell which of the two the tab answered.
 # Same Unix user throughout: this prevents mistakes, not an attacker.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
@@ -30,6 +34,7 @@ owner=$(request_owner "$reg")
 [ -n "$owner" ] && [ "$(record_provider "$owner")" = claude ] && [ "$(claim_state "$owner")" = live ] || exit 0
 agent=$(jq -r '.agent_id // empty' <<< "$payload" 2>/dev/null) || agent=""
 first_update=$(jq -r '.statusUpdatedAt // empty' "$reg" 2>/dev/null) || first_update=""
+start=$(proc_start "$pid")
 root=$(project_root "$cwd")
 
 dir="$holders/requests"
@@ -40,7 +45,7 @@ id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 request="$dir/$id.json"
 trap 'rm -f "$request" "$request.tmp"' EXIT
 # The payload goes in on stdin: a large tool input passed as an argument would overflow the argument list.
-jq --arg id "$id" --arg sid "$sid" --argjson pid "$pid" --arg start "$(proc_start "$pid")" --arg name "$name" \
+jq --arg id "$id" --arg sid "$sid" --argjson pid "$pid" --arg start "$start" --arg name "$name" \
   --arg cwd "$cwd" --arg root "$root" --argjson hook "$$" --arg hookStart "$(proc_start "$$")" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
   {id: $id, sessionId: $sid, pid: $pid, procStart: $start, name: $name, cwd: $cwd, root: $root,
@@ -52,21 +57,50 @@ mv "$request.tmp" "$request"
 print=$(sha256_stdin < "$request")
 
 # True when the session's registry shows the prompt answered: it showed the session blocked on a permission prompt and
-# no longer does, or, for the main conversation's request, its status has moved on since the hook began without showing
-# the block now, as when the tab answers between two looks. A sub-agent's request can wait while the registry never
-# shows a block, and then only the wait ends it. The registry is session-wide, so another prompt answered in the tab can
-# end this wait too, leaving this one to the tab.
+# no longer does, or shows a later block, as when the next prompt comes up between two looks; or, for the main
+# conversation's request, its status has moved on since the hook began without showing the block now. A background
+# sub-agent's request waits while the registry never shows a block, and then only the short wait ends it, or Claude Code,
+# which stops this hook with the sub-agent. The registry is session-wide, so another prompt answered in the tab can end
+# this wait too, leaving this one to the tab.
 seen=""
 answered_elsewhere() {
   local now
   now=$(jq -r '"\(.status // "") \(.waitingFor // "") \(.statusUpdatedAt // "")"' "$reg" 2>/dev/null) || return 1
   case $now in "waiting permission prompt "*)
-    seen=1
+    [ -z "$seen" ] || [ "$now" = "$seen" ] || return 0
+    seen=$now
     return 1 ;;
   esac
   [ -z "$seen" ] || return 0
   [ -z "$agent" ] && [ "${now##* }" != "$first_update" ]
 }
+
+# True when another request of this session waits in a hook that still runs.
+other_waiting() {
+  local h_pid h_start
+  set -- "$dir"/*.json
+  [ $# -gt 1 ] || return 1
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  while IFS=$'\t' read -r h_pid h_start; do
+    if [ -n "$h_pid" ] && process_start_matches "$h_pid" "$h_start"; then return 0; fi
+  done <<EOF
+$(jq_files -r --argjson pid "$pid" --arg id "$id" \
+  'select(.pid == $pid and .id != $id) | "\(.hookPid)\t\(.hookStart)"' -- "$@")
+EOF
+  return 1
+}
+
+# leave_to_tab <why>: ends the wait with no decision, and tells prompt.sh why this session's prompt is the tab's now.
+leave_to_tab() {
+  if printf '%s\n' "$(date +%s)" "$start" "$1" > "$dir/$pid.left.$$"; then mv "$dir/$pid.left.$$" "$dir/$pid.left"; fi
+  exit 0
+}
+too_old() {
+  local waited="$((SECONDS / 60)) minutes"
+  [ "$SECONDS" -lt 7200 ] || waited="$((SECONDS / 3600)) hours"
+  leave_to_tab "it is too old (the hook waited $waited for an answer)"
+}
+tab_answered() { leave_to_tab "another prompt in this session was answered, which ends the wait of this one"; }
 
 # receipt <nonce> <verdict>: tells the prompt.sh that offered the decision what became of it.
 receipt() {
@@ -90,7 +124,7 @@ take() {
   fi
   if answered_elsewhere; then
     receipt "$nonce" late
-    exit 0
+    tab_answered
   fi
   # Who answers for the session is decided again now, under the lock adopt.sh and claim.sh take, so an adoption or a
   # take-over since the answer was offered wins.
@@ -99,7 +133,7 @@ take() {
   # The lock can take seconds: the tab may have answered meanwhile.
   if answered_elsewhere; then
     receipt "$nonce" late
-    exit 0
+    tab_answered
   fi
   # The answer stands only while the claim it was given under is live and unchanged: a restart, a rebind or a take-over
   # since then drops it.
@@ -118,9 +152,9 @@ take() {
     return 0
   fi
   # Last before the decision goes out, after every read that can be slow: the wait has not ended.
-  if [ "$(date +%s)" -ge "$end" ]; then
+  if [ "$SECONDS" -ge "$end" ]; then
     receipt "$nonce" expired
-    exit 0
+    too_old
   fi
   if [ "$answer" = allow ]; then
     echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
@@ -132,14 +166,17 @@ take() {
   exit 0
 }
 
-end=$(( $(date +%s) + ${ANDERTON_REQUEST_WAIT:-590} ))
+long=${ANDERTON_REQUEST_WAIT:-86400} short=${ANDERTON_SHORT_WAIT:-600}
+[ "$short" -le "$long" ] || short=$long
 take_margin=${ANDERTON_TAKE_MARGIN:-15}
-while [ "$(date +%s)" -lt "$end" ]; do
-  [ -n "$(proc_age "$pid")" ] || exit 0
+end=$short shared=""
+SECONDS=0
+while [ "$SECONDS" -lt "$end" ]; do
+  process_start_matches "$pid" "$start" || exit 0
   # Each answer is offered in a file of its own, and the rename is the one atomic step that hands it to this hook:
   # prompt.sh withdraws its own the same way.
   # An offer is taken only while there is time to wait for the lock and decide ownership before the wait ends.
-  if [ "$(( $(date +%s) + take_margin ))" -lt "$end" ]; then
+  if [ "$((SECONDS + take_margin))" -lt "$end" ]; then
     for f in "$dir/$id".decision.*; do
       # Only a published offer, named by its nonce alone, and a file of its own: never one still being written, one
       # being withdrawn, or a link to either.
@@ -148,7 +185,14 @@ while [ "$(date +%s)" -lt "$end" ]; do
       take "$f"
     done
   fi
-  if answered_elsewhere; then exit 0; fi
-  sleep 1
+  if answered_elsewhere; then tab_answered; fi
+  if [ -z "$shared" ]; then
+    if [ -n "$seen" ]; then end=$long; fi
+    if other_waiting; then
+      shared=1
+      [ "$((SECONDS + short))" -ge "$end" ] || end=$((SECONDS + short))
+    fi
+  fi
+  if [ "$SECONDS" -lt 60 ]; then sleep 1; else sleep 5; fi
 done
-exit 0
+too_old

@@ -87,7 +87,7 @@ ask() { # ask <host> <label> <tool input JSON> [agent id]: the session's Permiss
     + (if $agent != "" then {agent_id: $agent, agent_type: "general-purpose"} else {} end)')
   printf '%s' "$payload" > "$work/payload.$2"
   rm -f "$work/hook.$2.out" "$work/hook.$2.rc"
-  send "$1" "(env ${relay_path:+PATH=$(printf '%q' "${relay_path:-}")} ANDERTON_REQUEST_WAIT=${relay_wait:-90} ANDERTON_TAKE_MARGIN=${take_margin:-3} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
+  send "$1" "(env ${relay_path:+PATH=$(printf '%q' "${relay_path:-}")} ANDERTON_REQUEST_WAIT=${relay_wait:-90} ANDERTON_SHORT_WAIT=${short_wait:-} ANDERTON_TAKE_MARGIN=${take_margin:-3} $(printf '%q' "${relay_scripts:-$scripts}/permission-relay.sh") < $(printf '%q' "$work/payload.$2") > $(printf '%q' "$work/hook.$2.out") 2>&1; echo \$? > $(printf '%q' "$work/hook.$2.rc")) &"
 }
 hook_done() { # hook_done <label>: waits for that hook to end
   for _ in $(seq 1 400); do [ -s "$work/hook.$1.rc" ] && return 0; sleep 0.1; done
@@ -163,6 +163,19 @@ check "fixture: the project's Anderton adopts its worker" eval '[ "$status" -eq 
 blocked lead-worker
 prompt_as lead lead-worker
 check "a blocked session with no request handed over sends the user to its tab" eval '[ "$status" -eq 3 ] && contains "open its tab"'
+check "  saying its hook never handed the prompt over" contains "never handed over (the session started before the hook was installed"
+
+# A request that waits all through this suite, answered at its end: past the short wait, since its session shows the
+# block, and past the first minute, when the hook looks less often. Each process a look starts leaves a line.
+host patient "$repo" patient-1
+mkdir -p "$work/count-bin"
+for tool in date jq ps sleep; do
+  printf '#!/usr/bin/env bash\necho >> %q\nexec %q "$@"\n' "$work/started" "$(command -v "$tool")" > "$work/count-bin/$tool"
+  chmod +x "$work/count-bin/$tool"
+done
+blocked patient
+patient_since=$(date +%s)
+relay_path="$work/count-bin:$PATH" relay_wait=3600 short_wait=5 ask patient patient '{"command":"touch after-a-long-wait"}'
 
 # A request carries the whole tool input, and only the decision bound to it answers it.
 long=$(seq -f 'touch file-%03g' 1 120)
@@ -349,6 +362,33 @@ prompt_as lead lead-worker no "$(sha "$req_subwait")"
 check "    and is answered" eval '[ "$status" -eq 0 ] && hook_done subwait && denied subwait'
 blocked lead-worker
 
+# The next prompt comes up before the hook looks again: the session is still blocked, but on a later block.
+ask lead-worker overtaken '{"command":"touch answered-then-the-next-came"}'
+req_overtaken=$(request_for "touch answered-then-the-next-came")
+sleep 1.5
+hook_overtaken=$(jq -r .hookPid "$req_overtaken")
+kill -STOP "$hook_overtaken"
+lw_reg="$CLAUDE_CONFIG_DIR/sessions/$(pid_of lead-worker).json"
+jq -c '.statusUpdatedAt += 1000' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
+kill -CONT "$hook_overtaken"
+check "a request answered in the tab ends its hook even when the next prompt is already up" ends_soon overtaken
+
+# A background sub-agent's prompt never shows as a block, and stays out of the tab until its hook ends: a short wait.
+blocked lead-worker idle
+short_wait=3 ask lead-worker background '{"command":"touch from-the-background"}' agent-b3
+check "a sub-agent's request whose session never shows the block waits the short wait only" \
+  eval 'request_for "touch from-the-background" >/dev/null && no_decision background'
+blocked lead-worker
+
+# With a second request waiting, the registry can't tell which of the two the tab answered: both wait the short wait.
+short_wait=4 ask lead-worker first '{"command":"touch one-of-two"}'
+request_for "touch one-of-two" >/dev/null
+sleep 6
+check "a request alone in a session that shows the block outlasts the short wait" eval '[ ! -s "$work/hook.first.rc" ]'
+short_wait=4 ask lead-worker second '{"command":"touch two-of-two"}'
+check "  and once a second one waits beside it, both end after the short wait" \
+  eval 'request_for "touch two-of-two" >/dev/null && no_decision first && no_decision second'
+
 # An answer is taken only while there is time to decide ownership before the wait ends; too late, it is withdrawn.
 relay_wait=20 take_margin=30 ask lead-worker short-wait '{"command":"touch too-late-to-take"}'
 req_short=$(request_for "touch too-late-to-take")
@@ -380,6 +420,13 @@ relay_wait=2 ask lead-worker wait '{"command":"touch nobody-answers"}'
 req_wait=$(request_for "touch nobody-answers")
 check "a request nobody answers in time gets no decision" no_decision wait
 check "  and its request is gone" eval '[ ! -e "$req_wait" ]'
+prompt_as lead lead-worker
+check "  and prompt.sh says it is too old, not that it was never handed over" \
+  eval '[ "$status" -eq 3 ] && contains "too old" && contains "open its tab" && ! contains "never handed over"'
+jq -c --argjson at "$(($(date +%s) + 60))000" '.statusUpdatedAt = $at' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
+prompt_as lead lead-worker
+check "  while a later prompt no hook handed over is not called old" eval '[ "$status" -eq 3 ] && contains "never handed over"'
+blocked lead-worker
 
 # Who may answer.
 ask side-worker sw '{"command":"touch side-work"}'
@@ -623,7 +670,6 @@ check "a request whose hook is gone, and an old receipt with no request, are rem
   eval '[ ! -e "$requests/deadbeef.json" ] && [ ! -e "$requests/feedface.receipt.0d0d" ]'
 
 # A sub-agent's request can wait while its session reads busy: the watch hears of it all the same.
-lw_reg="$CLAUDE_CONFIG_DIR/sessions/$(pid_of lead-worker).json"
 jq -c '.status = "busy" | .waitingFor = null' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
 ask lead-worker busysub '{"command":"touch busy-sub"}' agent-b2
 req_busysub=$(request_for "touch busy-sub")
@@ -669,6 +715,17 @@ check "an Anderton's session resumed in a new process hands no prompt over" \
 ask side-worker swres '{"command":"touch resumed-spawner"}'
 check "  nor does its worker hand one to the repository's Anderton" \
   eval 'ends_soon swres && ! request_for "touch resumed-spawner" >/dev/null 2>&1'
+
+# The request that has waited since the start.
+req_patient=$(request_for "touch after-a-long-wait") || req_patient=""
+check "a request in a session that shows the block still waits, long after the short wait" [ -n "$req_patient" ]
+while [ "$(($(date +%s) - patient_since))" -lt 70 ]; do sleep 1; done
+: > "$work/started"
+sleep 20
+started=$(wc -l < "$work/started" | tr -d ' ')
+check "  its hook starting fewer than one process a second by then" eval '[ "$started" -gt 0 ] && [ "$started" -lt 20 ] || { echo "  started $started in 20 seconds"; false; }'
+prompt_as lead patient yes "$(sha "$req_patient")"
+check "  and an answer still arrives within seconds" eval '[ "$status" -eq 0 ] && hook_done patient && allowed patient'
 
 # Usage.
 prompt_as lead lead-worker yes

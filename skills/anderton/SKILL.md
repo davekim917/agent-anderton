@@ -240,6 +240,9 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      for any session in its repository that no Anderton answers for. `prompt.sh` gives no
      fingerprint for any other, never across repositories, and never lets a session answer
      its own request.
+   - A request can be answered for 24 hours. A background sub-agent's can for 10 minutes, and
+     so can each of two that wait in one session at once: ask the user about those first.
+     After that, and once the tab has answered, `prompt.sh` says why the prompt is the tab's.
    - A session started before this plugin version has no hook: its prompts wait in its tab
      until it restarts. An `AskUserQuestion`, and a Codex or agy worker's requests, are
      answered in that worker's tab.
