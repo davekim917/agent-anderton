@@ -62,7 +62,7 @@ caller_identity() {
 
 # Drops what a hook that ended without cleaning up left behind: a request whose hook is gone, wherever it came from, and
 # any decision, receipt or withdrawn answer with no request, ten minutes after it was written. A session's note on why its
-# hook left a prompt to the tab goes with the session.
+# hook last stopped waiting goes with the session.
 reap_requests() {
   local f
   [ -d "$holders/requests" ] || return 0
@@ -89,16 +89,6 @@ pending_requests() {
       "$f" >/dev/null 2>&1 || continue
     printf '%s %s\n' "$(jq -r '.createdAt // ""' "$f")" "$f"
   done | sort | cut -d' ' -f2-
-}
-
-# Why the hook of the prompt the session is blocked on now left it to the tab, or nothing. A background sub-agent's
-# prompt comes up in the tab only once its hook has ended, so the block can start a moment after the note.
-left_to_tab() {
-  local left="$holders/requests/$spid.left" at start why since
-  [ -f "$left" ] || return 0
-  { IFS= read -r at && IFS= read -r start && IFS= read -r why; } < "$left" || return 0
-  since=$(jq -r '(.statusUpdatedAt // 0) / 1000 | floor' "$reg" 2>/dev/null) || return 0
-  if process_start_matches "$spid" "$start" && [ "$since" -le "$((at + 10))" ]; then printf '%s\n' "$why"; fi
 }
 
 load_session
@@ -129,9 +119,11 @@ reap_requests
 requests=$(pending_requests)
 if [ -z "$requests" ]; then
   if [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null)" = "waiting permission prompt" ]; then
-    why=$(left_to_tab)
-    [ -z "$why" ] || refuse "$name's hook no longer holds the prompt it is blocked on, because $why: open its tab."
-    refuse "$name is blocked on a prompt its hook never handed over (the session started before the hook was installed and gets it once it restarts, no Anderton answered for it then, or this kind of prompt has no hook): open its tab."
+    # Its hook's last note, which may be about an earlier prompt. reap_requests dropped it if another process left it.
+    if [ -f "$holders/requests/$spid.left" ] && { IFS= read -r at && IFS= read -r _ && IFS= read -r why; } < "$holders/requests/$spid.left"; then
+      refuse "$name is blocked on a prompt its hook does not hold: open its tab. Its hook last stopped waiting at $at, because $why."
+    fi
+    refuse "$name is blocked on a prompt its hook does not hold: open its tab. Either the session started before the hook was installed (it gets it once it restarts), no Anderton answered for it then, this kind of prompt has no hook, or its hook was stopped."
   fi
   refuse "$name has no permission request waiting."
 fi

@@ -26,7 +26,7 @@ printf '#!/usr/bin/env bash\necho "[]"\n' > "$work/bin/claude"
 chmod +x "$work/bin/claude"
 export PATH="$work/bin:$PATH"
 requests="$CLAUDE_CONFIG_DIR/anderton/requests"
-export ANDERTON_REQUEST_WAIT=90 ANDERTON_ANSWER_WAIT=6 ANDERTON_TAKE_MARGIN=3
+export ANDERTON_REQUEST_WAIT=90 ANDERTON_ANSWER_WAIT=15 ANDERTON_TAKE_MARGIN=3
 
 failures=0
 check() { # check <description> <command...>
@@ -163,10 +163,10 @@ check "fixture: the project's Anderton adopts its worker" eval '[ "$status" -eq 
 blocked lead-worker
 prompt_as lead lead-worker
 check "a blocked session with no request handed over sends the user to its tab" eval '[ "$status" -eq 3 ] && contains "open its tab"'
-check "  saying its hook never handed the prompt over" contains "never handed over (the session started before the hook was installed"
+check "  with the reasons there can be when its hook left no note" eval 'contains "started before the hook was installed" && contains "or its hook was stopped"'
 
 # A request that waits all through this suite, answered at its end: past the short wait, since its session shows the
-# block, and past the first minute, when the hook looks less often. Each process a look starts leaves a line.
+# block, and past the first minute, when the hook looks less often. Each date, jq, ps or sleep it starts leaves a line.
 host patient "$repo" patient-1
 mkdir -p "$work/count-bin"
 for tool in date jq ps sleep; do
@@ -320,8 +320,8 @@ check "an answer the hook takes while the tab answers, as it waits for the lock,
 rm -f "$requests/$id_locked.receipt.0a2d"
 blocked lead-worker
 
-# The hook ends when it can't get the lock. prompt.sh then says so, and not that the prompt was never handed over. Without
-# flock, the lock's own cleanup replaces the hook's, which leaves no reason behind.
+# The hook ends when it can't get the lock, and its note says so. Without flock, the lock's own cleanup replaces the
+# hook's, which then leaves no note.
 if command -v flock >/dev/null; then
   ask lead-worker nolock '{"command":"touch lock-never-free"}'
   req_nolock=$(request_for "touch lock-never-free")
@@ -337,7 +337,7 @@ if command -v flock >/dev/null; then
   wait "$locker" || true
   prompt_as lead lead-worker
   check "a hook that could not get the lock leaves its prompt to the tab, and prompt.sh says so" \
-    eval '[ "$status" -eq 3 ] && contains "ended before it could hand an answer over" && ! contains "never handed over"'
+    eval '[ "$status" -eq 3 ] && contains "last stopped waiting at " && contains "ended before it could hand an answer over"'
 fi
 
 # An offer that is a link is never taken, whatever it points at.
@@ -405,6 +405,19 @@ request_for "touch answered-before-the-first-look" >/dev/null
 jq -c '.statusUpdatedAt += 1000' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
 check "  or came up before the hook's first look" eval 'sleep 3; ends_soon early'
 
+# A registry file caught while it is being written reads empty, which says nothing about the prompt.
+blocked lead-worker
+ask lead-worker halfread '{"command":"touch behind-an-empty-read"}'
+req_halfread=$(request_for "touch behind-an-empty-read")
+sleep 1.5
+cp "$lw_reg" "$lw_reg.kept"
+: > "$lw_reg"
+sleep 2.5
+mv "$lw_reg.kept" "$lw_reg"
+check "an empty read of the registry does not end the wait" eval '[ -e "$req_halfread" ] && [ ! -s "$work/hook.halfread.rc" ]'
+prompt_as lead lead-worker no "$(sha "$req_halfread")"
+hook_done halfread || true
+
 # A background sub-agent's prompt never shows as a block, and stays out of the tab until its hook ends: a short wait.
 blocked lead-worker idle
 short_wait=3 ask lead-worker background '{"command":"touch from-the-background"}' agent-b3
@@ -465,12 +478,15 @@ req_wait=$(request_for "touch nobody-answers")
 check "a request nobody answers in time gets no decision" no_decision wait
 check "  and its request is gone" eval '[ ! -e "$req_wait" ]'
 prompt_as lead lead-worker
-check "  and prompt.sh says it is too old, not that it was never handed over" \
-  eval '[ "$status" -eq 3 ] && contains "too old" && contains "open its tab" && ! contains "never handed over"'
-jq -c --argjson at "$(($(date +%s) + 60))000" '.statusUpdatedAt = $at' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
+check "  and prompt.sh says when and why its hook last stopped waiting" \
+  eval '[ "$status" -eq 3 ] && contains "open its tab" && contains "last stopped waiting at 2" && contains "too old"'
+ask lead-worker renote '{"command":"touch after-the-note"}'
+req_renote=$(request_for "touch after-the-note")
+prompt_as lead lead-worker yes "$(sha "$req_renote")"
+hook_done renote || true
 prompt_as lead lead-worker
-check "  while a later prompt no hook handed over is not called old" eval '[ "$status" -eq 3 ] && contains "never handed over"'
-blocked lead-worker
+check "  and no longer does once an answer has been handed over" \
+  eval 'allowed renote && [ "$status" -eq 3 ] && contains "open its tab" && ! contains "last stopped waiting"'
 
 # Who may answer.
 ask side-worker sw '{"command":"touch side-work"}'
@@ -767,7 +783,7 @@ while [ "$(($(date +%s) - patient_since))" -lt 70 ]; do sleep 1; done
 : > "$work/started"
 sleep 20
 started=$(wc -l < "$work/started" | tr -d ' ')
-check "  its hook starting fewer than one process a second by then" eval '[ "$started" -gt 0 ] && [ "$started" -lt 20 ] || { echo "  started $started in 20 seconds"; false; }'
+check "  its hook starting fewer than one date, jq, ps or sleep a second by then" eval '[ "$started" -gt 0 ] && [ "$started" -lt 20 ] || { echo "  started $started in 20 seconds"; false; }'
 prompt_as lead patient yes "$(sha "$req_patient")"
 check "  and an answer still arrives within seconds" eval '[ "$status" -eq 0 ] && hook_done patient && allowed patient'
 

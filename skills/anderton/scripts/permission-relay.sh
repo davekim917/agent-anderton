@@ -44,13 +44,13 @@ chmod 700 "$dir" 2>/dev/null || true
 id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 [ -n "$id" ] || exit 0
 request="$dir/$id.json"
-# Removes the request, and tells prompt.sh, unless the answer was handed over, why this session's prompt is the tab's now.
+# Removes the request, and notes for prompt.sh, unless the answer was handed over, when and why this hook stopped waiting.
 left=""
 # shellcheck disable=SC2329 # the EXIT trap runs it.
 finish() {
   rm -f "$request" "$request.tmp"
   [ -n "$left" ] || return 0
-  if printf '%s\n' "$(date +%s)" "$start" "$left" > "$dir/$pid.left.$$"; then mv "$dir/$pid.left.$$" "$dir/$pid.left"; fi
+  if printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$start" "$left" > "$dir/$pid.left.$$"; then mv "$dir/$pid.left.$$" "$dir/$pid.left"; fi
 }
 trap finish EXIT
 # The payload goes in on stdin: a large tool input passed as an argument would overflow the argument list.
@@ -63,7 +63,7 @@ jq --arg id "$id" --arg sid "$sid" --argjson pid "$pid" --arg start "$start" --a
   <<< "$payload" > "$request.tmp" || exit 0
 chmod 600 "$request.tmp" 2>/dev/null || true
 mv "$request.tmp" "$request"
-left="the hook ended before it could hand an answer over"
+left="it ended before it could hand an answer over"
 print=$(sha256_stdin < "$request")
 
 # True when the session's registry shows the prompt answered: it showed the session blocked on a permission prompt and
@@ -76,7 +76,7 @@ seen=""
 case $first in "waiting permission prompt "*) seen=$first ;; esac
 answered_elsewhere() {
   local now
-  now=$(status_now) || return 1
+  now=$(status_now) && [ -n "$now" ] || return 1 # an empty read is a file being written
   case $now in "waiting permission prompt "*)
     [ -z "$seen" ] || [ "$now" = "$seen" ] || return 0
     seen=$now
@@ -104,11 +104,11 @@ EOF
 too_old() {
   local waited="$((SECONDS / 60)) minutes"
   [ "$SECONDS" -lt 7200 ] || waited="$((SECONDS / 3600)) hours"
-  left="it is too old (the hook waited $waited for an answer)"
+  left="its request was too old (it waited $waited for an answer)"
   exit 0
 }
 tab_answered() {
-  left="another prompt in this session was answered, which ends the wait of this one"
+  left="a prompt in this session was answered, its own or another one"
   exit 0
 }
 
@@ -174,6 +174,7 @@ take() {
   # Claude Code acts on this unless the tab answered first, which a hook can't see after the fact: handed, not applied.
   receipt "$nonce" handed
   left=""
+  rm -f "$dir/$pid.left"
   exit 0
 }
 

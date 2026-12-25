@@ -243,7 +243,7 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    - A request can be answered for 24 hours, or until its prompt closes: Claude Code closes one
      raised inside a REPL script after 2 hours. A background sub-agent's can for 10 minutes, and
      so can each of two that wait in one session at once: ask the user about those first.
-     After that, and once the tab has answered, `prompt.sh` says why the prompt is the tab's.
+     After that `prompt.sh` sends them to the tab, and says when and why the hook last stopped waiting.
    - A session started before this plugin version has no hook: its prompts wait in its tab
      until it restarts. An `AskUserQuestion`, and a Codex or agy worker's requests, are
      answered in that worker's tab.
