@@ -232,7 +232,7 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    - `yes` allows that one call and never saves a permission. Exit 0 means the worker's hook
      handed the answer over; if the user had already answered in the worker's tab, the
      tab's answer stands. The script refuses, answering
-     nothing (exit 3), a fingerprint no waiting request has, a request the user already
+     nothing (exit 3), a fingerprint no waiting request has, a request the hook saw
      answered in the worker's tab, an answer the worker's hook didn't take, and one given
      before your restart or rebind that the hook took after it: tell the user, and point
      them to the tab, or read the request again.

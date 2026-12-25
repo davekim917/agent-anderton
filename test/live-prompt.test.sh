@@ -266,6 +266,7 @@ check "  and prompt.sh says why it is the tab's" eval '[ "$status" -eq 3 ] && co
 t send-keys -t "live:$background" Escape
 wait_state "$background" "idle "
 ask_background "$background" 'touch marker-stopped'
+# shellcheck disable=SC2034 # read by the check's eval
 req_stopped=$(request_file_of 'touch marker-stopped') || req_stopped=""
 sleep 2
 t send-keys -t "live:$background" C-x C-k
@@ -274,6 +275,7 @@ t send-keys -t "live:$background" C-x C-k
 check "a background sub-agent that is stopped takes its request with it" eval '[ -n "$req_stopped" ] && gone "$req_stopped"'
 wait_state "$background" "idle "
 ask_for "$background" 'touch marker-closed'
+# shellcheck disable=SC2034 # read by the check's eval
 req_closed=$(request_file_of 'touch marker-closed') || req_closed=""
 t kill-window -t "live:$background"
 check "a session that is closed takes its request with it" eval '[ -n "$req_closed" ] && gone "$req_closed"'

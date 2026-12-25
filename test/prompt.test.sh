@@ -320,6 +320,26 @@ check "an answer the hook takes while the tab answers, as it waits for the lock,
 rm -f "$requests/$id_locked.receipt.0a2d"
 blocked lead-worker
 
+# The hook ends when it can't get the lock. prompt.sh then says so, and not that the prompt was never handed over. Without
+# flock, the lock's own cleanup replaces the hook's, which leaves no reason behind.
+if command -v flock >/dev/null; then
+  ask lead-worker nolock '{"command":"touch lock-never-free"}'
+  req_nolock=$(request_for "touch lock-never-free")
+  rm -f "$work/lock-held" "$work/lock-release"
+  # shellcheck source=SCRIPTDIR/../skills/anderton/scripts/session-lib.sh
+  (cd "$repo" && . "$scripts/session-lib.sh" && take_repository_lock "$(project_root "$repo")" && : > "$work/lock-held" &&
+    for _ in $(seq 1 300); do [ -e "$work/lock-release" ] && break; sleep 0.1; done) &
+  locker=$!
+  for _ in $(seq 1 100); do [ -e "$work/lock-held" ] && break; sleep 0.1; done
+  offer "$req_nolock" allow 0a3e "$claim_lead"
+  hook_done nolock || true
+  : > "$work/lock-release"
+  wait "$locker" || true
+  prompt_as lead lead-worker
+  check "a hook that could not get the lock leaves its prompt to the tab, and prompt.sh says so" \
+    eval '[ "$status" -eq 3 ] && contains "ended before it could hand an answer over" && ! contains "never handed over"'
+fi
+
 # An offer that is a link is never taken, whatever it points at.
 ask lead-worker link '{"command":"touch through-a-link"}'
 req_link=$(request_for "touch through-a-link")
@@ -373,12 +393,36 @@ jq -c '.statusUpdatedAt += 1000' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "
 kill -CONT "$hook_overtaken"
 check "a request answered in the tab ends its hook even when the next prompt is already up" ends_soon overtaken
 
+# The same before the hook's first look, which a slow fingerprint delays here.
+blocked lead-worker
+mkdir -p "$work/late-bin"
+for tool in sha256sum shasum; do
+  if command -v "$tool" >/dev/null; then printf '#!/usr/bin/env bash\nsleep 3\nexec %q "$@"\n' "$(command -v "$tool")" > "$work/late-bin/$tool"; fi
+done
+chmod +x "$work"/late-bin/*
+relay_path="$work/late-bin:$PATH" ask lead-worker early '{"command":"touch answered-before-the-first-look"}'
+request_for "touch answered-before-the-first-look" >/dev/null
+jq -c '.statusUpdatedAt += 1000' "$lw_reg" > "$lw_reg.tmp" && mv "$lw_reg.tmp" "$lw_reg"
+check "  or came up before the hook's first look" eval 'sleep 3; ends_soon early'
+
 # A background sub-agent's prompt never shows as a block, and stays out of the tab until its hook ends: a short wait.
 blocked lead-worker idle
 short_wait=3 ask lead-worker background '{"command":"touch from-the-background"}' agent-b3
 check "a sub-agent's request whose session never shows the block waits the short wait only" \
   eval 'request_for "touch from-the-background" >/dev/null && no_decision background'
 blocked lead-worker
+
+# A request the tab has just answered can still be there when the next one arrives: the next one keeps its long wait.
+ask lead-worker leaving '{"command":"touch just-answered"}'
+request_for "touch just-answered" >/dev/null
+short_wait=4 ask lead-worker arriving '{"command":"touch arrived-just-after"}'
+req_arriving=$(request_for "touch arrived-just-after")
+sleep 3
+kill "$(jq -r .hookPid "$(request_for "touch just-answered")")"
+sleep 15
+check "a request that overlapped for a moment with one already answered outlasts the short wait" eval '[ -e "$req_arriving" ]'
+prompt_as lead lead-worker no "$(sha "$req_arriving")"
+hook_done arriving || true
 
 # With a second request waiting, the registry can't tell which of the two the tab answered: both wait the short wait.
 short_wait=4 ask lead-worker first '{"command":"touch one-of-two"}'

@@ -33,7 +33,8 @@ owner=$(request_owner "$reg")
 # Only a Claude Code Anderton answers here: its process tree names it. A Codex or agy one can't be told apart that way.
 [ -n "$owner" ] && [ "$(record_provider "$owner")" = claude ] && [ "$(claim_state "$owner")" = live ] || exit 0
 agent=$(jq -r '.agent_id // empty' <<< "$payload" 2>/dev/null) || agent=""
-first_update=$(jq -r '.statusUpdatedAt // empty' "$reg" 2>/dev/null) || first_update=""
+status_now() { jq -r '"\(.status // "") \(.waitingFor // "") \(.statusUpdatedAt // "")"' "$reg" 2>/dev/null; }
+first=$(status_now) || first=""
 start=$(proc_start "$pid")
 root=$(project_root "$cwd")
 
@@ -43,7 +44,15 @@ chmod 700 "$dir" 2>/dev/null || true
 id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 [ -n "$id" ] || exit 0
 request="$dir/$id.json"
-trap 'rm -f "$request" "$request.tmp"' EXIT
+# Removes the request, and tells prompt.sh, unless the answer was handed over, why this session's prompt is the tab's now.
+left=""
+# shellcheck disable=SC2329 # the EXIT trap runs it.
+finish() {
+  rm -f "$request" "$request.tmp"
+  [ -n "$left" ] || return 0
+  if printf '%s\n' "$(date +%s)" "$start" "$left" > "$dir/$pid.left.$$"; then mv "$dir/$pid.left.$$" "$dir/$pid.left"; fi
+}
+trap finish EXIT
 # The payload goes in on stdin: a large tool input passed as an argument would overflow the argument list.
 jq --arg id "$id" --arg sid "$sid" --argjson pid "$pid" --arg start "$start" --arg name "$name" \
   --arg cwd "$cwd" --arg root "$root" --argjson hook "$$" --arg hookStart "$(proc_start "$$")" \
@@ -54,6 +63,7 @@ jq --arg id "$id" --arg sid "$sid" --argjson pid "$pid" --arg start "$start" --a
   <<< "$payload" > "$request.tmp" || exit 0
 chmod 600 "$request.tmp" 2>/dev/null || true
 mv "$request.tmp" "$request"
+left="the hook ended before it could hand an answer over"
 print=$(sha256_stdin < "$request")
 
 # True when the session's registry shows the prompt answered: it showed the session blocked on a permission prompt and
@@ -63,16 +73,17 @@ print=$(sha256_stdin < "$request")
 # which stops this hook with the sub-agent. The registry is session-wide, so another prompt answered in the tab can end
 # this wait too, leaving this one to the tab.
 seen=""
+case $first in "waiting permission prompt "*) seen=$first ;; esac
 answered_elsewhere() {
   local now
-  now=$(jq -r '"\(.status // "") \(.waitingFor // "") \(.statusUpdatedAt // "")"' "$reg" 2>/dev/null) || return 1
+  now=$(status_now) || return 1
   case $now in "waiting permission prompt "*)
     [ -z "$seen" ] || [ "$now" = "$seen" ] || return 0
     seen=$now
     return 1 ;;
   esac
   [ -z "$seen" ] || return 0
-  [ -z "$agent" ] && [ "${now##* }" != "$first_update" ]
+  [ -z "$agent" ] && [ "${now##* }" != "${first##* }" ]
 }
 
 # True when another request of this session waits in a hook that still runs.
@@ -90,17 +101,16 @@ EOF
   return 1
 }
 
-# leave_to_tab <why>: ends the wait with no decision, and tells prompt.sh why this session's prompt is the tab's now.
-leave_to_tab() {
-  if printf '%s\n' "$(date +%s)" "$start" "$1" > "$dir/$pid.left.$$"; then mv "$dir/$pid.left.$$" "$dir/$pid.left"; fi
-  exit 0
-}
 too_old() {
   local waited="$((SECONDS / 60)) minutes"
   [ "$SECONDS" -lt 7200 ] || waited="$((SECONDS / 3600)) hours"
-  leave_to_tab "it is too old (the hook waited $waited for an answer)"
+  left="it is too old (the hook waited $waited for an answer)"
+  exit 0
 }
-tab_answered() { leave_to_tab "another prompt in this session was answered, which ends the wait of this one"; }
+tab_answered() {
+  left="another prompt in this session was answered, which ends the wait of this one"
+  exit 0
+}
 
 # receipt <nonce> <verdict>: tells the prompt.sh that offered the decision what became of it.
 receipt() {
@@ -129,7 +139,7 @@ take() {
   # Who answers for the session is decided again now, under the lock adopt.sh and claim.sh take, so an adoption or a
   # take-over since the answer was offered wins.
   take_repository_lock "$root"
-  trap 'release_repository_lock; rm -f "$request" "$request.tmp"' EXIT
+  trap 'release_repository_lock; finish' EXIT
   # The lock can take seconds: the tab may have answered meanwhile.
   if answered_elsewhere; then
     receipt "$nonce" late
@@ -140,14 +150,14 @@ take() {
   now_owner=$(request_owner "$reg")
   if [ -z "$claim" ] || [ "$now_owner" != "$claim" ] || [ "$(record_provider "$claim")" != claude ]; then
     release_repository_lock
-    trap 'rm -f "$request" "$request.tmp"' EXIT
+    trap finish EXIT
     receipt "$nonce" notyours
     return 0
   fi
   # In one read: the claim, its registry entry and its process are still those the answer was given under.
   if ! claim_stands "$claim" "$b1 $b2 $b3 $b4"; then
     release_repository_lock
-    trap 'rm -f "$request" "$request.tmp"' EXIT
+    trap finish EXIT
     receipt "$nonce" notyours
     return 0
   fi
@@ -163,16 +173,17 @@ take() {
   fi
   # Claude Code acts on this unless the tab answered first, which a hook can't see after the fact: handed, not applied.
   receipt "$nonce" handed
+  left=""
   exit 0
 }
 
 long=${ANDERTON_REQUEST_WAIT:-86400} short=${ANDERTON_SHORT_WAIT:-600}
 [ "$short" -le "$long" ] || short=$long
 take_margin=${ANDERTON_TAKE_MARGIN:-15}
-end=$short shared=""
+end=$short shared="" beside=""
 SECONDS=0
 while [ "$SECONDS" -lt "$end" ]; do
-  process_start_matches "$pid" "$start" || exit 0
+  process_start_matches "$pid" "$start" || { left=""; exit 0; }
   # Each answer is offered in a file of its own, and the rename is the one atomic step that hands it to this hook:
   # prompt.sh withdraws its own the same way.
   # An offer is taken only while there is time to wait for the lock and decide ownership before the wait ends.
@@ -188,7 +199,10 @@ while [ "$SECONDS" -lt "$end" ]; do
   if answered_elsewhere; then tab_answered; fi
   if [ -z "$shared" ]; then
     if [ -n "$seen" ]; then end=$long; fi
-    if other_waiting; then
+    # A request the tab has just answered can still be there until its hook looks again, 5 seconds at most.
+    if ! other_waiting; then beside=""
+    elif [ -z "$beside" ]; then beside=$SECONDS
+    elif [ "$((SECONDS - beside))" -gt 10 ]; then
       shared=1
       [ "$((SECONDS + short))" -ge "$end" ] || end=$((SECONDS + short))
     fi
