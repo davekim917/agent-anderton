@@ -232,7 +232,7 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    - `yes` allows that one call and never saves a permission. Exit 0 means the worker's hook
      handed the answer over; if the user had already answered in the worker's tab, the
      tab's answer stands. The script refuses, answering
-     nothing (exit 3), a fingerprint no waiting request has, a request the user already
+     nothing (exit 3), a fingerprint no waiting request has, a request the hook saw
      answered in the worker's tab, an answer the worker's hook didn't take, and one given
      before your restart or rebind that the hook took after it: tell the user, and point
      them to the tab, or read the request again.
@@ -240,6 +240,10 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      for any session in its repository that no Anderton answers for. `prompt.sh` gives no
      fingerprint for any other, never across repositories, and never lets a session answer
      its own request.
+   - A request can be answered for 24 hours, or until its prompt closes: Claude Code closes one
+     raised inside a REPL script after 2 hours. A background sub-agent's can for 10 minutes, and
+     so can each of two that wait in one session at once: ask the user about those first.
+     After that `prompt.sh` sends them to the tab, and says when and why the hook last gave up waiting.
    - A session started before this plugin version has no hook: its prompts wait in its tab
      until it restarts. An `AskUserQuestion`, and a Codex or agy worker's requests, are
      answered in that worker's tab.

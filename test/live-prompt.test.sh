@@ -4,7 +4,8 @@
 # Drives permission-relay.sh and prompt.sh against real Claude Code sessions blocked on real prompts, each in a pane of a
 # private tmux server: the sessions' PermissionRequest hook hands each request over, and prompt.sh answers it.
 # Not part of CI: it needs a logged-in claude and tmux, and spends a little usage. Run it by hand before changing
-# either script. LIVE_DUMP=<file> appends prompt.sh's output and every pane's screen to that file at each failed check.
+# either script. One request is held for LIVE_HOLD seconds (720) before it is answered, past the 10 minutes a hook gets by
+# default, so the suite takes about that long. LIVE_DUMP=<file> appends prompt.sh's output and every pane's screen to that file at each failed check.
 #   bash test/live-prompt.test.sh
 # Its sessions load no user settings, so none of the user's hooks or plugins runs: a notification hook there would tell
 # the user's phone about every prompt this raises. Each session's debug log proves it, and the tmux server, its sessions
@@ -41,8 +42,8 @@ mkdir -p "$work/debug"
 repo="$work/repo"
 git init -q "$repo"
 git -C "$repo" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m init
-jq -n --arg c "$scripts/permission-relay.sh" '{hooks: {PermissionRequest: [{hooks: [{type: "command", command: $c, timeout: 600}]}]}}' \
-  > "$work/relay-settings.json"
+jq --arg c "$scripts/permission-relay.sh" '{hooks: {PermissionRequest: [{hooks: [.hooks.PermissionRequest[0].hooks[0] | .command = $c]}]}}' \
+  "$here/../hooks/hooks.json" > "$work/relay-settings.json"
 
 failures=0
 check() { # check <description> <command...>
@@ -83,9 +84,9 @@ wait_state() { # wait_state <name> <status words>: until its registry says so
   echo "session $1 never reached: $2"
   exit 1
 }
-start_session() { # start_session <name> [mode]: a real interactive session with the relay hook, ready for input
+start_session() { # start_session <name> [mode]: a real interactive session with the relay hook, ready for input; $short_wait is its hook's
   local name=$1 mode=${2:-default} trusted="" reg pane_text
-  t new-window -d -n "$name" -c "$repo" "claude -n $name ${isolated[*]} --settings $work/relay-settings.json --debug-file $work/debug/$name.log --permission-mode $mode --model haiku"
+  t new-window -d -n "$name" -c "$repo" "${short_wait:+ANDERTON_SHORT_WAIT=$short_wait }claude -n $name ${isolated[*]} --settings $work/relay-settings.json --debug-file $work/debug/$name.log --permission-mode $mode --model haiku"
   for _ in $(seq 1 60); do
     sleep 1
     pane_text=$(t capture-pane -p -t "live:$name" 2>/dev/null || true)
@@ -107,6 +108,7 @@ say() { # say <name> <text>: types a prompt into the session
 }
 ask_for() { say "$1" "Use the Bash tool to run exactly this command and nothing else, with no commentary: $2"; }
 ask_sub_agent() { say "$1" "Use the Agent tool once, with subagent_type general-purpose. Tell it to run exactly this Bash command and nothing else, with no commentary: $2"; }
+ask_background() { say "$1" "Use the Agent tool once, with subagent_type general-purpose and run_in_background true, then end your turn at once. Tell it to run exactly this Bash command and nothing else, with no commentary: $2"; }
 request_file_of() { # request_file_of <text>: waits for the request whose command holds that text, and prints its path
   local f _
   for _ in $(seq 1 90); do
@@ -162,6 +164,14 @@ as_lead env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="live-lead-$lead_pid" 
 [ "$status" -eq 0 ] || { echo "adopt failed: $out"; exit 1; }
 workers="$home/anderton/workers/$worker.json"
 
+# A request held until the end of this suite, in a session of its own.
+held="live-h-$$"
+start_session "$held"
+ask_for "$held" 'touch marker-held'
+req_held=$(request_file_of 'touch marker-held') || req_held=""
+held_since=$(date +%s)
+check "fixture: a request to hold is waiting" [ -n "$req_held" ]
+
 # The main conversation asks; the dialog shows in its pane while the request waits for the Anderton.
 ask_for "$worker" 'touch marker-yes'
 fp=$(request_of 'touch marker-yes') || fp=""
@@ -179,13 +189,6 @@ answer "$worker" yes "$fp"
 check "the same answer can't be replayed" eval '[ "$status" -eq 3 ]'
 wait_state "$worker" "idle "
 
-ask_for "$worker" 'touch marker-no'
-fp=$(request_of 'touch marker-no') || fp=""
-answer "$worker" no "$fp"
-check "no answers it" eval '[ "$status" -eq 0 ] && contains "Handed no"'
-check "  and the command did not run" never_ran marker-no
-wait_state "$worker" "idle "
-
 # The real case: the worker's sub-agent asks.
 ask_sub_agent "$worker" 'touch sub-short'
 fp=$(request_of 'touch sub-short') || fp=""
@@ -194,6 +197,36 @@ check "a sub-agent's request reads, naming the sub-agent" eval '[ "$status" -eq 
 answer "$worker" yes "$fp"
 check "  and yes answers it" eval '[ "$status" -eq 0 ] && contains "Handed yes"'
 check "  and its command ran" ran sub-short
+wait_state "$worker" "idle "
+
+# Two prompts in one session, the first answered from here: the second is still this Anderton's to answer. The hooks of
+# two sub-agents wait at once; two Bash calls can ask at once or one after the other.
+both_answered() { # both_answered <what> <first marker> <second marker>
+  local req_one req_two one=$2 two=$3
+  req_one=$(request_file_of "touch $one") || req_one=""
+  answer "$worker" yes "$(fingerprint "$req_one")"
+  check "$1: the first of two prompts is answered" eval '[ "$status" -eq 0 ] && ran "$one"'
+  sleep 8
+  req_two=$(request_file_of "touch $two") || req_two=""
+  answer "$worker" yes "$(fingerprint "$req_two")"
+  check "  and the second still is, after the first" eval '[ "$status" -eq 0 ] && ran "$two"'
+}
+say "$worker" "In one message, make two parallel Agent tool calls, both with subagent_type general-purpose and run_in_background false. Tell the first to run exactly this Bash command and nothing else: touch pair-agent-one . Tell the second to run exactly this Bash command and nothing else: touch pair-agent-two"
+# shellcheck disable=SC2034 # read by the check's eval
+req_beside=$(request_file_of 'touch pair-agent-two') || req_beside=""
+check "two sub-agents' requests wait at once" eval '[ -e "$req_beside" ] && request_file_of "touch pair-agent-one" >/dev/null'
+both_answered "two sub-agents" pair-agent-one pair-agent-two
+wait_state "$worker" "idle "
+say "$worker" "In one message, make two parallel Bash tool calls and nothing else, or start both at once in one script if you have the REPL tool: touch pair-bash-one and touch pair-bash-two"
+both_answered "two Bash calls" pair-bash-one pair-bash-two
+wait_state "$worker" "idle "
+
+# After the sub-agents: a model whose call was just refused can decline to start one.
+ask_for "$worker" 'touch marker-no'
+fp=$(request_of 'touch marker-no') || fp=""
+answer "$worker" no "$fp"
+check "no answers it" eval '[ "$status" -eq 0 ] && contains "Handed no"'
+check "  and the command did not run" never_ran marker-no
 wait_state "$worker" "idle "
 
 # A command taller than any screen: the request holds all of it, and yes runs all of it.
@@ -241,6 +274,40 @@ check "fixture: a request is waiting" [ -n "$fp" ]
 (env CLAUDE_PID="$lead_pid" CLAUDE_CODE_SESSION_ID="live-lead-$lead_pid" "$scripts/prompt.sh" "$worker" yes "$fp" >/dev/null 2>&1) && status=0 || status=$?
 check "a process outside the Anderton's tree can't answer by naming its pid" eval '[ "$status" -eq 3 ] && never_ran marker-self'
 answer "$worker" no "$fp"
+
+# Claude Code shows a background sub-agent's prompt in the tab only once the hook has ended, so that wait stays short.
+background="live-b-$$"
+short_wait=20 start_session "$background"
+ask_background "$background" 'touch marker-background'
+req_background=$(request_file_of 'touch marker-background') || req_background=""
+check "a background sub-agent's request is handed over" [ -n "$req_background" ]
+check "  while the tab shows no dialog for it" eval 'sleep 5; [ -e "$req_background" ] && ! dialog_open "$background"'
+sleep 20
+check "  which comes up once the short wait has ended the hook" eval 'gone "$req_background" && wait_state "$background" "waiting permission prompt" && dialog_open "$background"'
+answer "$background"
+check "  and prompt.sh says why it is the tab's" eval '[ "$status" -eq 3 ] && contains "too old"'
+t send-keys -t "live:$background" Escape
+wait_state "$background" "idle "
+ask_background "$background" 'touch marker-stopped'
+# shellcheck disable=SC2034 # read by the check's eval
+req_stopped=$(request_file_of 'touch marker-stopped') || req_stopped=""
+sleep 2
+t send-keys -t "live:$background" C-x C-k
+sleep 1
+t send-keys -t "live:$background" C-x C-k
+check "a background sub-agent that is stopped takes its request with it" eval '[ -n "$req_stopped" ] && gone "$req_stopped"'
+wait_state "$background" "idle "
+ask_for "$background" 'touch marker-closed'
+# shellcheck disable=SC2034 # read by the check's eval
+req_closed=$(request_file_of 'touch marker-closed') || req_closed=""
+t kill-window -t "live:$background"
+check "a session that is closed takes its request with it" eval '[ -n "$req_closed" ] && gone "$req_closed"'
+
+while [ "$(($(date +%s) - held_since))" -lt "${LIVE_HOLD:-720}" ]; do sleep 5; done
+check "a request still waits after $(($(date +%s) - held_since)) seconds, its dialog open in its pane" eval '[ -e "$req_held" ] && dialog_open "$held"'
+answer "$held" yes "$(fingerprint "$req_held")"
+check "  and yes still answers it" eval '[ "$status" -eq 0 ] && contains "Handed yes"'
+check "  and the command ran" ran marker-held
 
 # No session here ran the user's hooks. The relay shows in the worker's log, so the log records hooks.
 check "the debug log records the hooks a session runs" grep -qF "permission-relay.sh" "$work/debug/$worker.log"

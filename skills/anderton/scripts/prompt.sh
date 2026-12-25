@@ -61,7 +61,8 @@ caller_identity() {
 }
 
 # Drops what a hook that ended without cleaning up left behind: a request whose hook is gone, wherever it came from, and
-# any decision, receipt or withdrawn answer with no request, ten minutes after it was written.
+# any decision, receipt or withdrawn answer with no request, ten minutes after it was written. A session's note on why its
+# hook last stopped waiting goes with the session.
 reap_requests() {
   local f
   [ -d "$holders/requests" ] || return 0
@@ -70,7 +71,11 @@ reap_requests() {
     process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" ||
       rm -f "$f"
   done
-  find "$holders/requests" -type f ! -name '*.json' -mmin +10 2>/dev/null | while IFS= read -r f; do
+  for f in "$holders"/requests/*.left; do
+    [ -f "$f" ] || continue
+    process_start_matches "$(basename "$f" .left)" "$(sed -n 2p "$f" 2>/dev/null)" || rm -f "$f"
+  done
+  find "$holders/requests" -type f ! -name '*.json' ! -name '*.left' -mmin +10 2>/dev/null | while IFS= read -r f; do
     [ -f "$holders/requests/$(basename "$f" | cut -d. -f1).json" ] || rm -f "$f"
   done
 }
@@ -114,7 +119,11 @@ reap_requests
 requests=$(pending_requests)
 if [ -z "$requests" ]; then
   if [ "$(jq -r '"\(.status // "") \(.waitingFor // "")"' "$reg" 2>/dev/null)" = "waiting permission prompt" ]; then
-    refuse "$name is blocked on a prompt its hook did not hand over (a session started before answering was installed gets it once it restarts): open its tab."
+    # Its hook's last note, which may be about an earlier prompt. reap_requests dropped it if another process left it.
+    if [ -f "$holders/requests/$spid.left" ] && { IFS= read -r at && IFS= read -r _ && IFS= read -r why; } < "$holders/requests/$spid.left"; then
+      refuse "$name is blocked on a prompt its hook does not hold: open its tab. Its hook last gave up waiting at $at, because $why."
+    fi
+    refuse "$name is blocked on a prompt its hook does not hold: open its tab. Either the session started before the hook was installed (it gets it once it restarts), no Anderton answered for it then, this kind of prompt has no hook, or its hook was stopped."
   fi
   refuse "$name has no permission request waiting."
 fi
@@ -148,7 +157,7 @@ while IFS= read -r f; do
 done <<EOF
 $requests
 EOF
-[ -n "$request" ] || refuse "No request $name is waiting on has that fingerprint: it was answered, or changed. Read it again and show the user the one waiting."
+[ -n "$request" ] || refuse "No request $name is waiting on has that fingerprint: it was answered, changed or left to its tab. Read it again and show the user the one waiting."
 id=$(jq -r '.id' "$request" 2>/dev/null) || refuse "$name's request was answered or withdrawn meanwhile."
 dir="$holders/requests"
 case $answer in yes) decision=allow ;; *) decision=deny ;; esac
@@ -163,7 +172,7 @@ receipt="$dir/$id.receipt.$nonce"
 printf '%s %s %s %s %s\n' "$decision" "$expected" "$nonce" "$mine_binding" "$mine" > "$offer.tmp"
 mv "$offer.tmp" "$offer"
 verdict=""
-for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-10}"); do
+for _ in $(seq 1 "${ANDERTON_ANSWER_WAIT:-15}"); do
   if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then verdict=$(cat "$receipt"); break; fi
   sleep 1
 done
