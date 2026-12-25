@@ -930,9 +930,9 @@ full tool input, in a file under `~/.claude/anderton/requests/`. It then waits u
 by that request's id, looking every second in the first minute and every 5 seconds after. Meanwhile the session's own
 dialog shows in its tab as usual. Two cases wait 10 minutes. Claude Code shows a background sub-agent's dialog only
 once this hook has ended, so a longer wait would keep it out of the tab. And with two requests waiting in one session,
-the hook can't tell which of them the tab answered. It returns `allow` or `deny` only
-for a decision whose fingerprint, the sha256 of that exact request file, matches. It never saves a permission, rewrites
-the input or presses a key. It gives up with no decision, leaving the dialog to the user, when the wait ends or the
+the hook can't tell which of them the tab answered. The 24 hours are the hook's limit, not the prompt's: Claude Code
+2.1.358 closes a prompt raised inside a Code Mode script after 2 hours. It returns `allow` or `deny` only for a decision
+whose fingerprint, the sha256 of that exact request file, matches. It never saves a permission, rewrites the input or presses a key. It gives up with no decision, leaving the dialog to the user, when the wait ends or the
 session's registry shows the prompt answered in its tab. That registry is the session's, not the request's, so with two
 prompts waiting, one answered in the tab can end the other's wait too, leaving it to the tab, or be listed until the
 other is answered or 10 minutes pass: an answer you give then still reports exit 0, though the session already acted on
