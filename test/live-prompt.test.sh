@@ -189,13 +189,6 @@ answer "$worker" yes "$fp"
 check "the same answer can't be replayed" eval '[ "$status" -eq 3 ]'
 wait_state "$worker" "idle "
 
-ask_for "$worker" 'touch marker-no'
-fp=$(request_of 'touch marker-no') || fp=""
-answer "$worker" no "$fp"
-check "no answers it" eval '[ "$status" -eq 0 ] && contains "Handed no"'
-check "  and the command did not run" never_ran marker-no
-wait_state "$worker" "idle "
-
 # The real case: the worker's sub-agent asks.
 ask_sub_agent "$worker" 'touch sub-short'
 fp=$(request_of 'touch sub-short') || fp=""
@@ -204,6 +197,36 @@ check "a sub-agent's request reads, naming the sub-agent" eval '[ "$status" -eq 
 answer "$worker" yes "$fp"
 check "  and yes answers it" eval '[ "$status" -eq 0 ] && contains "Handed yes"'
 check "  and its command ran" ran sub-short
+wait_state "$worker" "idle "
+
+# Two prompts in one session, the first answered from here: the second is still this Anderton's to answer. The hooks of
+# two sub-agents wait at once; two Bash calls can ask at once or one after the other.
+both_answered() { # both_answered <what> <first marker> <second marker>
+  local req_one req_two one=$2 two=$3
+  req_one=$(request_file_of "touch $one") || req_one=""
+  answer "$worker" yes "$(fingerprint "$req_one")"
+  check "$1: the first of two prompts is answered" eval '[ "$status" -eq 0 ] && ran "$one"'
+  sleep 8
+  req_two=$(request_file_of "touch $two") || req_two=""
+  answer "$worker" yes "$(fingerprint "$req_two")"
+  check "  and the second still is, after the first" eval '[ "$status" -eq 0 ] && ran "$two"'
+}
+say "$worker" "In one message, make two parallel Agent tool calls, both with subagent_type general-purpose and run_in_background false. Tell the first to run exactly this Bash command and nothing else: touch pair-agent-one . Tell the second to run exactly this Bash command and nothing else: touch pair-agent-two"
+# shellcheck disable=SC2034 # read by the check's eval
+req_beside=$(request_file_of 'touch pair-agent-two') || req_beside=""
+check "two sub-agents' requests wait at once" eval '[ -e "$req_beside" ] && request_file_of "touch pair-agent-one" >/dev/null'
+both_answered "two sub-agents" pair-agent-one pair-agent-two
+wait_state "$worker" "idle "
+say "$worker" "In one message, make two parallel Bash tool calls and nothing else, or start both at once in one script if you have the REPL tool: touch pair-bash-one and touch pair-bash-two"
+both_answered "two Bash calls" pair-bash-one pair-bash-two
+wait_state "$worker" "idle "
+
+# After the sub-agents: a model whose call was just refused can decline to start one.
+ask_for "$worker" 'touch marker-no'
+fp=$(request_of 'touch marker-no') || fp=""
+answer "$worker" no "$fp"
+check "no answers it" eval '[ "$status" -eq 0 ] && contains "Handed no"'
+check "  and the command did not run" never_ran marker-no
 wait_state "$worker" "idle "
 
 # A command taller than any screen: the request holds all of it, and yes runs all of it.
@@ -242,28 +265,6 @@ check "  and a late allow never reaches it" eval 'never_ran marker-later && dial
 rm -f "$home/anderton/requests/$id_pane.decision.0f0f" "$home/anderton/requests/$id_later.receipt.0d0d"
 answer "$worker" no "$fp_later"
 check "    while its own fingerprint still answers it" eval '[ "$status" -eq 0 ] && never_ran marker-later'
-
-# Two prompts in one session, the first answered from here: the second is still this Anderton's to answer. The hooks of
-# two sub-agents wait at once; two Bash calls can ask at once or one after the other.
-both_answered() { # both_answered <what> <first marker> <second marker>
-  local req_one req_two one=$2 two=$3
-  req_one=$(request_file_of "touch $one") || req_one=""
-  answer "$worker" yes "$(fingerprint "$req_one")"
-  check "$1: the first of two prompts is answered" eval '[ "$status" -eq 0 ] && ran "$one"'
-  sleep 8
-  req_two=$(request_file_of "touch $two") || req_two=""
-  answer "$worker" yes "$(fingerprint "$req_two")"
-  check "  and the second still is, after the first" eval '[ "$status" -eq 0 ] && ran "$two"'
-}
-wait_state "$worker" "idle "
-say "$worker" "In one message, make two parallel Agent tool calls, both with subagent_type general-purpose and run_in_background false. Tell the first to run exactly this Bash command and nothing else: touch pair-agent-one . Tell the second to run exactly this Bash command and nothing else: touch pair-agent-two"
-# shellcheck disable=SC2034 # read by the check's eval
-req_beside=$(request_file_of 'touch pair-agent-two') || req_beside=""
-check "two sub-agents' requests wait at once" eval '[ -e "$req_beside" ] && request_file_of "touch pair-agent-one" >/dev/null'
-both_answered "two sub-agents" pair-agent-one pair-agent-two
-wait_state "$worker" "idle "
-say "$worker" "In one message, make two parallel Bash tool calls and nothing else, or start both at once in one script if you have the REPL tool: touch pair-bash-one and touch pair-bash-two"
-both_answered "two Bash calls" pair-bash-one pair-bash-two
 
 # The worker can't answer its own request, whatever it claims to be.
 wait_state "$worker" "idle "
