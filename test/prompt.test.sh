@@ -425,7 +425,7 @@ printf '#!/usr/bin/env bash\ncase "$*" in *statusUpdatedAt*) if mkdir %q 2>/dev/
   "$work/first-read" "$(command -v jq)" > "$work/empty-bin/jq"
 chmod +x "$work/empty-bin/jq"
 relay_path="$work/empty-bin:$PATH" ask lead-worker firstread '{"command":"touch after-an-empty-first-read"}'
-req_firstread=$(request_for "touch after-an-empty-first-read")
+req_firstread=$(request_for "touch after-an-empty-first-read") || req_firstread=""
 sleep 2.5
 check "an empty first read of the registry does not end the wait at the next look" \
   eval '[ -d "$work/first-read" ] && [ -e "$req_firstread" ] && [ ! -s "$work/hook.firstread.rc" ]'
