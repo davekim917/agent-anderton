@@ -685,8 +685,8 @@ It also keeps the role's asks, the questions only you can answer, in `<role key>
 `--where '<where to answer>'` when that isn't the Anderton's own tab. One that lacks a field, or says what it is in under 40 characters, is refused. A
 listing starts with the open ones, in those words, and `claim.sh` prints them to whoever holds the role next.
 `--answered <number> '<your words>'` closes one, and `--moot <number> '<why>'` closes one that no longer needs you. Nothing
-opens a closed ask again, and the same words are refused from the holder you answered. A later holder can ask them
-again, since an answer approves nothing for it. Only the role's holder adds or closes. A file that can't be read is said, and never written over.
+opens a closed ask again, and the same words are refused from the holder you answered. A later holder, which a session is too
+after `/clear`, can ask them again, since an answer approves nothing for it. Only the role's holder adds or closes. A file that can't be read is said, and never written over.
 
 **`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at

@@ -2839,6 +2839,8 @@ check "which the holder it displaced can't close, even mid-take-over" eval '[ -e
   contains "holds no Anderton role" && jq -e ".[0].closed == null" "$asks_file" >/dev/null'
 handed_waiting 1 --answered 1 " "
 check "it is not closed without the user's words" eval '[ "$status" -ne 0 ] && contains "Not closed: say what the user said"'
+handed_waiting 1 --answered 1 --moot
+check "nor with a flag in their place" eval '[ "$status" -eq 2 ] && contains "usage: waiting.sh --ask"'
 handed_waiting 1 --answered 1 "yes, delete them"
 check "an answer closes it" eval '[ "$status" -eq 0 ] && contains "Closed ask 1." && ! contains "$ask_what"'
 handed_waiting 1
@@ -2855,9 +2857,22 @@ handed_waiting 2 --moot 2 "The user deleted them by hand."
 handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
 check "one closed without an answer can be asked again, under a new number" eval '[ "$status" -eq 0 ] &&
   contains "Waiting on the user, 1 open" && contains "Ask 3: $ask_what"'
-jq 'del(.[].recommend)' "$asks_file" > "$work/asks.tmp" && mv "$work/asks.tmp" "$asks_file"
+cp "$asks_file" "$work/asks.whole"
+unreadable() { contains "could not be read: $asks_file" && ! contains "Ask 3"; }
+for damage in 'del(.[2].recommend)' 'del(.[0].closed.claimId)' '.[2].number = 1.5'; do
+  jq "$damage" "$work/asks.whole" > "$asks_file"
+  handed_waiting 2 --handoff
+  check "asks damaged by $damage are said to be unreadable, not shown" unreadable
+done
+{ cat "$work/asks.whole"; printf '\0'; } > "$asks_file"
+handed_waiting 2 --answered 3 "yes"
+check "and one with a stray byte is not written over" eval '[ "$status" -ne 0 ] && contains "Nothing kept" && ! cmp -s "$work/asks.whole" "$asks_file" &&
+  [ "$(tr -d "\\000" < "$asks_file" | cksum)" = "$(cksum < "$work/asks.whole")" ]'
+mv "$asks_file" "$work/asks.moved"
+ln -s "$work/no-such-asks" "$asks_file"
 handed_waiting 2 --handoff
-check "an ask that lost a field is said to be unreadable, not shown without it" eval 'contains "could not be read: $asks_file" && ! contains "Ask 3"'
+check "nor is a link to nothing read as no asks" unreadable
+rm -f "$asks_file"
 printf '[{"number": 1' > "$asks_file"
 handed_waiting 2
 check "a list of asks that can't be read is said, not shown as none" contains "What waits on the user could not be read: $asks_file"

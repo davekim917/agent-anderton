@@ -1245,12 +1245,19 @@ asks_path() {
   printf '%s\n' "${f%.md}.asks.json"
 }
 
+# True when a role has no such file yet. One behind a directory that can't be entered, or a link to nothing, is not that.
+asks_absent() {
+  local dir
+  dir=$(dirname "$1")
+  [ ! -e "$1" ] && [ ! -L "$1" ] && { [ ! -d "$dir" ] || [ -x "$dir" ]; }
+}
+
 # What reads that file slurps it and takes the list from here, so one that isn't whole is refused, never shown in part.
-ask_list='def ask_list: def text: type == "string" and . != "";
-  if length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.number | type) == "number"
+ask_list='def ask_list: def text: type == "string" and test("[^[:space:]]");
+  if length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.number | type == "number" and . > 0 and . == floor)
       and (.what | text) and (.yes | text) and (.recommend | text) and (.where | . == null or text)
       and (.openedAt | text and ((try fromdateiso8601 catch null) != null))
-      and (.closed | . == null or (type == "object" and (.at | text) and (.said // .why | text))))
+      and (.closed | . == null or (type == "object" and (.at | text) and (.claimId | text) and (.said // .why | text))))
     and (map(.number) | length == (unique | length)))
   then .[0] else error("not a list of asks") end;'
 
@@ -1258,7 +1265,7 @@ ask_list='def ask_list: def text: type == "string" and . != "";
 open_asks() {
   local f
   f=$(asks_path "$1")
-  [ -e "$f" ] || return 0
+  ! asks_absent "$f" || return 0
   # "Ask 3:" and not "3.", which Markdown renumbers once an earlier ask is closed.
   jq -rs "$ask_list"'ask_list | map(select(.closed == null)) | select(length > 0)
     | "=== Waiting on the user, \(length) open (paste each as it stands; close one once answered: waiting.sh --answered <number> \"<their words>\")",

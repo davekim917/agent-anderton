@@ -46,7 +46,7 @@ case ${1:-} in
     done
     ;;
   --answered | --moot)
-    [ $# -eq 3 ] || ask_usage
+    if [ $# -ne 3 ] || option_only "$3"; then ask_usage; fi
     case $2 in '' | *[!0-9]*) ask_usage ;; esac
     ask_op=${1#--} ask_number=$2 ask_text=$3
     set --
@@ -94,10 +94,8 @@ if [ -n "$ask_op" ]; then
     exit 1
   fi
   asks=$(asks_path "$mine")
-  kept="[]"
-  if [ -e "$asks" ]; then kept=$(cat "$asks") || kept=""; fi
   # An answer counts only for the claim it was given to, so a successor may put the same words to the user again.
-  if ! result=$(printf '%s' "$kept" | jq -sc --arg op "$ask_op" --arg number "$ask_number" --arg text "$ask_text" \
+  if ! result=$(if asks_absent "$asks"; then echo '[]'; else cat "$asks"; fi | jq -sc --arg op "$ask_op" --arg number "$ask_number" --arg text "$ask_text" \
     --arg yes "$ask_yes" --arg recommend "$ask_recommend" --arg where "$ask_where" \
     --arg claim "$claim" "$ask_list"'
     def clean: gsub("[[:space:][:cntrl:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
