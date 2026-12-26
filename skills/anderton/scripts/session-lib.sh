@@ -1237,6 +1237,46 @@ print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1]), datetime.ti
   echo "Handoff file: $f (last changed $changed)."
 }
 
+# The asks of the role whose claim file is $1: what it needs from the user, one JSON array beside its handoff file, open
+# and closed, written only by waiting.sh.
+asks_path() {
+  local f
+  f=$(handoff_path "$1")
+  printf '%s\n' "${f%.md}.asks.json"
+}
+
+# True when a role has no such file yet. One behind a directory that can't be entered, or a link to nothing, is not that.
+asks_absent() {
+  local dir
+  dir=$(dirname "$1")
+  [ ! -e "$1" ] && [ ! -L "$1" ] && { [ ! -d "$dir" ] || [ -x "$dir" ]; }
+}
+
+# What reads that file slurps it and takes the list from here, so one that isn't whole is refused, never shown in part.
+ask_list='def ask_list: def text: type == "string" and test("[^[:space:]]");
+  if length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.number | type == "number" and . > 0 and . == floor)
+      and (.what | text) and (.yes | text) and (.recommend | text) and (.where | . == null or text)
+      and (.openedAt | text and ((try fromdateiso8601 catch null) != null))
+      and (.closed | . == null or (type == "object" and (.at | text) and (.claimId | text) and (.said // .why | text))))
+    and (map(.number) | length == (unique | length)))
+  then .[0] else error("not a list of asks") end;'
+
+# open_asks <claim file>: the role's open asks in the words each was added with, for its holder to paste; else nothing.
+open_asks() {
+  local f
+  f=$(asks_path "$1")
+  ! asks_absent "$f" || return 0
+  # "Ask 3:" and not "3.", which Markdown renumbers once an earlier ask is closed.
+  jq -rs "$ask_list"'ask_list | map(select(.closed == null)) | select(length > 0)
+    | "=== Waiting on the user, \(length) open (paste each as it stands; close one once answered: waiting.sh --answered <number> \"<their words>\")",
+      (.[] | ((now - (.openedAt | fromdateiso8601)) / 3600 | floor) as $hours
+        | "Ask \(.number): \(.what)", "- A yes: \(.yes)", "- I recommend: \(.recommend)",
+          (if .where == null then empty else "- Answer it in: \(.where)" end),
+          "- Open since \(.openedAt[0:10]) (\(if $hours < 1 then "under an hour" elif $hours < 48 then "\($hours)h" else "\($hours / 24 | floor)d" end))")' \
+    "$f" 2>/dev/null ||
+    echo "=== What waits on the user could not be read: $f is not a list of asks. Repair it; it is the only copy."
+}
+
 # mailbox_head <dir>: the oldest message file in it, if any.
 mailbox_head() {
   local f LC_ALL=C

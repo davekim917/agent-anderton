@@ -7,6 +7,8 @@
 # a role, it lists only the sessions that role answers for. With --blocked, for watch.sh,
 # it prints one header line per session blocked on a person. Then come the You Should Know notes not yet
 # reported.
+# It also keeps the caller's role's asks: what only the user can answer, each with what it is, what a yes does and what the
+# Anderton recommends. --ask adds one, --answered and --moot close one, and a listing starts with the open ones.
 # Portable to macOS's bash 3.2 and BSD userland: jq does the date arithmetic, not date -d.
 set -euo pipefail
 # The claim the watch calling this serves, read before session-lib.sh drops an agy watch's claim it cannot confirm.
@@ -18,6 +20,38 @@ bound_agy=${ANDERTON_AGY_WATCH_CLAIM:-} bound_holder=${ANDERTON_AGY_WATCH_HOLDER
 require_tools waiting.sh
 # prompt.sh answers only under a Claude Code Anderton; under Codex or agy the user answers in the session's tab.
 if [ "$(invoking_provider)" = claude ]; then prompt_hint=prompt; else prompt_hint=tab; fi
+
+# One ask is added or closed per call: --ask with its fields in any order, or a number and the words that close it.
+ask_usage() {
+  echo "usage: waiting.sh --ask '<what it is>' --yes '<what a yes does>' --recommend '<what you recommend>' [--where '<where to answer, if not in this tab>']
+       waiting.sh --answered <number> '<the user's own words>'
+       waiting.sh --moot <number> '<why nobody needs the answer any more>'" >&2
+  exit 2
+}
+ask_op="" ask_number=0 ask_text="" ask_yes="" ask_recommend="" ask_where=""
+case ${1:-} in
+  --ask)
+    ask_op=ask
+    while [ $# -gt 0 ]; do
+      # A flag where a field's words belong is a field left out.
+      if [ $# -lt 2 ] || option_only "$2"; then ask_usage; fi
+      case $1 in
+        --ask) ask_text=$2 ;;
+        --yes) ask_yes=$2 ;;
+        --recommend) ask_recommend=$2 ;;
+        --where) [ -n "${2//[[:space:]]/}" ] || ask_usage; ask_where=$2 ;;
+        *) ask_usage ;;
+      esac
+      shift 2
+    done
+    ;;
+  --answered | --moot)
+    if [ $# -ne 3 ] || option_only "$3"; then ask_usage; fi
+    case $2 in '' | *[!0-9]*) ask_usage ;; esac
+    ask_op=${1#--} ask_number=$2 ask_text=$3
+    set --
+    ;;
+esac
 
 all=""
 blocked=""
@@ -34,7 +68,7 @@ for arg in "$@"; do
     --workers) worker_list=all ;;
     --handoff) handoff=1 ;;
     --finished-probe) finished_probe=1 ;;
-    *) echo "usage: waiting.sh [--all] [--blocked | --workers | --codex-workers | --handoff | --finished-probe]" >&2; exit 2 ;;
+    *) echo "usage: waiting.sh [--all] [--blocked | --workers | --codex-workers | --handoff | --finished-probe], or --ask, --answered or --moot" >&2; exit 2 ;;
   esac
 done
 
@@ -46,7 +80,65 @@ records=$(project_holders "$root")
 # for a project's workers once that project's Anderton is gone. A session nobody started is a tab the user opened and
 # reads, so it reports to no Anderton; only its permission prompt reaches the repository's, under --blocked.
 anderton_watch_reads=1
+# The role is looked up under the lock a take-over needs, so a session just displaced can't close its successor's ask.
+[ -z "$ask_op" ] || take_repository_lock "$root"
 mine=$(caller_claim "$root")
+if [ -n "$ask_op" ]; then
+  if [ -z "$mine" ]; then
+    echo "Nothing kept: this session holds no Anderton role in $root." >&2
+    exit 1
+  fi
+  # An earlier version's claim has no id, and can be in a file claim.sh moves, whose asks would stay behind.
+  if ! claim=$(jq -er '.claimId | select(. != "")' "$mine"); then
+    echo "Nothing kept: an earlier version made this session's claim. Run claim.sh again, then repeat this." >&2
+    exit 1
+  fi
+  asks=$(asks_path "$mine")
+  # An answer counts only for the claim it was given to, so a successor may put the same words to the user again.
+  if ! result=$(if asks_absent "$asks"; then echo '[]'; else cat "$asks"; fi | jq -sc --arg op "$ask_op" --arg number "$ask_number" --arg text "$ask_text" \
+    --arg yes "$ask_yes" --arg recommend "$ask_recommend" --arg where "$ask_where" \
+    --arg claim "$claim" "$ask_list"'
+    def clean: gsub("[[:space:][:cntrl:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
+    ask_list as $asks | ($number | tonumber) as $n | ($text | clean) as $text | ($yes | clean) as $yes | ($recommend | clean) as $recommend
+    | ($where | clean) as $where | (now | floor | todate) as $at
+    | if $op == "ask" then
+        [(if $text == "" then "what it is (--ask)" else empty end), (if $yes == "" then "what a yes does (--yes)" else empty end),
+          (if $recommend == "" then "what you recommend (--recommend)" else empty end)] as $missing
+        | ([$asks[] | select((.what | ascii_downcase) == ($text | ascii_downcase)
+            and (.closed == null or (.closed.said != null and .closed.claimId == $claim)))] | last) as $same
+        | if ($missing | length) > 0 then {refused: "Not kept: the ask lacks \($missing | join(" and "))."}
+          elif ($text | length) < 40 then
+            {refused: "Not kept: \"\($text)\" is a label. Say what it is in a full sentence, for a reader who has forgotten everything."}
+          elif $same == null then
+            {asks: ($asks + [{number: (([$asks[].number] | max // 0) + 1), what: $text, yes: $yes, recommend: $recommend,
+              where: (if $where == "" then null else $where end), openedAt: $at}])}
+          elif $same.closed == null then {refused: "Not kept: it is open already, as ask \($same.number)."}
+          else {refused: "Not kept: the user answered this, ask \($same.number), at \($same.closed.at): \"\($same.closed.said)\". If that does not settle it, say in --ask what is new."} end
+      else
+        ([$asks[] | select(.number == $n)] | first) as $ask
+        | if $text == "" then {refused: "Not closed: say \(if $op == "answered" then "what the user said, in their words" else "why nobody needs the answer" end)."}
+          elif $ask == null then {refused: "Not closed: there is no ask \($n)."}
+          elif $ask.closed != null then {refused: "Ask \($n) was closed at \($ask.closed.at): \"\($ask.closed.said // $ask.closed.why)\"."}
+          else {asks: ($asks | map(if .number == $n then .closed = {at: $at, claimId: $claim, (if $op == "answered" then "said" else "why" end): $text} else . end))} end
+      end' 2>/dev/null); then
+    echo "Nothing kept: $asks is not a list of asks. Repair it; it is the only copy." >&2
+    exit 1
+  fi
+  if refused=$(printf '%s' "$result" | jq -er .refused); then
+    echo "$refused" >&2
+    exit 1
+  fi
+  staged=""
+  if ! mkdir -p "$(dirname "$asks")" || ! staged=$(mktemp "$asks.XXXXXX") ||
+    ! printf '%s' "$result" | jq -e '.asks | select(type == "array")' > "$staged" || ! mv -f "$staged" "$asks"; then
+    [ -z "$staged" ] || rm -f "$staged"
+    echo "Nothing kept: $asks could not be written." >&2
+    exit 1
+  fi
+  if [ "$ask_op" != ask ]; then echo "Closed ask $ask_number."; fi
+  open_asks "$mine"
+  exit 0
+fi
 # A watch names the claim it serves: ANDERTON_WATCH_CLAIM, or for agy ANDERTON_AGY_WATCH_CLAIM, which every agy watch has
 # exported. Called from a watch, this reports for that claim or for no session at all. A watch that cannot be confirmed as
 # its claim's, as one an earlier version started cannot, would otherwise read as a caller holding no role and be told
@@ -382,9 +474,12 @@ EOF
   [ "$(jq -r '.waitingFor // empty' "$src" 2>/dev/null)" = "permission prompt" ]
 }
 
-# The handoff file of the role the caller holds, and nothing else.
+# The handoff file and the open asks of the role the caller holds, and nothing else.
 if [ -n "$handoff" ]; then
-  if [ -n "$mine" ]; then handoff_line "$mine"; fi
+  if [ -n "$mine" ]; then
+    handoff_line "$mine"
+    open_asks "$mine"
+  fi
   exit 0
 fi
 if [ -n "$worker_list" ]; then
@@ -406,6 +501,8 @@ if [ -n "$worker_list" ]; then
   done
   exit 0
 fi
+
+if [ -n "$mine" ] && [ -z "$blocked" ]; then open_asks "$mine"; fi
 
 held_worker() { # held_worker <worker_record args...>: true when retire.sh holds that worker, whose hold line stands for it
   local r

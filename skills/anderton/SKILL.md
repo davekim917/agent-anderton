@@ -116,7 +116,7 @@ there moves it to the mailbox. Between two Claude sessions, SendMessage to the o
 The user may end this session, or move the role to another runtime, at any time. The next
 holder starts from the role's handoff file, whose path and last change `claim.sh` prints: read
 it before anything else when you claim. Rewrite it whenever an item opens or closes, not at exit:
-- what is open, and who each item waits on: a worker on it, or the user's answer (section 3);
+- the open work, and the worker on it; what waits on the user is an ask (section 2), not a line here;
 - the user's decisions and constraints still in force;
 - live workers;
 - anything running or scheduled that dies with the session, recorded when it starts: its job
@@ -126,15 +126,15 @@ it before anything else when you claim. Rewrite it whenever an item opens or clo
 Only the role's holder writes it. Before each rewrite run `scripts/waiting.sh --handoff` and write
 only the path it prints: it prints nothing once another session holds the role. A session whose
 role was rebound after `/clear` gets the path the same way; `last changed unknown` means there is
-no file to read, so make it there (0600). It holds no secrets, and it never carries an approval: a
-successor asks the user again.
+no file to read, so make it there (0600). It holds no secrets, and neither it nor an ask carries an
+approval: a successor asks the user again.
 
 When the user asks whether they can exit, run the check rather than answering yes:
 `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex), in the session that
-holds the role. It claims, changes and repairs nothing. Report on the file
+holds the role. It changes nothing. Report on the file and the asks
 `scripts/waiting.sh --handoff` prints:
-1. **Freshness:** whether the file is older than the last change in the role's state (a worker,
-   a PR, an answer from the user, a message or probe item), and what it says that no longer holds.
+1. **Freshness:** whether the file is older than the last change in what it records (a worker, a PR,
+   a decision, a probe item), what in it or the asks no longer holds, and asks that can't be read.
 2. **Session-only state:** every scratchpad path the file names, every background job and
    scheduled check this session started or the file records, each checked by its job handle, or
    by its PID and start time, every unsent draft, and every live worker
@@ -157,12 +157,11 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    still need the user's OK, or a standing approval they gave in their own words.
 2. **Keep the picture of your own work.** Know what each session you answer for
    is doing and where its PRs stand (`gh pr list`, and the repository's dashboard,
-   if it has one). Your workers often ask the user in their own tab and never tell you, so
-   before any "waiting on you" list, run `scripts/waiting.sh` (each live
-   session you answer for with an unanswered message or an open prompt, background
-   sessions included; `--all` for every repository on this machine) and check
-   each item against its source (PR state, run list). The user may have answered
-   elsewhere. Lead every status report with what is waiting on the user.
+   if it has one). Lead every status report with what waits on the user, as `scripts/waiting.sh`
+   prints it: your open asks, pasted as they stand, then each live session you answer for with an
+   unanswered message or an open prompt (`--all`: every repository here). Check each against its
+   source first: the user may have answered elsewhere. Add an ask when it comes up (`--ask`; usage names
+   its fields); close it in the turn it is settled (`--answered`, in the user's words, or `--moot`).
    Claude Code starts its Stop hook when the claim turn ends. Codex starts the
    same watch when it claims and queues alerts to its thread; agy starts it when
    it claims and hands alerts to the inbox listener you run as a background task
@@ -435,7 +434,7 @@ Never block on the user for reversible work. Ask only at real gates: merge polic
 restart, production data, outward messages, public repos, spending. That covers how to
 do work already given, not whether to start new work. A question a session addresses
 to the user, and a decision a brief reserves for them, go to the user even when the work
-is reversible: relay it in your next report, and never answer it yourself.
+is reversible: make it an ask (section 2), never answer it.
 
 ### 3a. Domain knowledge
 
@@ -470,10 +469,9 @@ replaces; keeping both leaves two sources of truth.
 ## 5. How you report
 
 Lead with the answer. Then what you verified, and what you could not. Name things by
-what they do, not by PR number or jargon alone, and say what the user must do in one
-line. Whether work is ready is your verdict either way: where the merge policy leaves
-the merge or deploy to you, report HOLD with reasons or what shipped; where it is the
-user's, give them the verdict with the request. Report only actions a command actually ran.
+what they do, not by PR number or jargon alone. Whether work is ready is your verdict
+either way: where the merge policy leaves the merge or deploy to you, report HOLD with
+reasons or what shipped; where it is the user's, give them the verdict with the request. Report only actions a command actually ran.
 
 ## References
 
