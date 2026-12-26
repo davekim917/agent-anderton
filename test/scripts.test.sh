@@ -1324,7 +1324,9 @@ check "opened on its worktree" grep -qx -- "$work/wt-tab-worker" "$FAKE_LOG.tab"
 check "labelled with its name" grep -qx -- "tab-worker" "$FAKE_LOG.tab"
 check "passing on the caller's Claude home, which the tab would not inherit" grep -qx -- "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" "$FAKE_LOG.tab"
 tab_session=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/tab-worker.json")
-check "running claude in that tab's pane with the recorded session ID" [ "$(tr '\n' ' ' < "$FAKE_LOG.start")" = "agent start tab-worker --kind claude --pane w9:p5 --timeout 120000 -- -n tab-worker --permission-mode acceptEdits --effort high --model opus --session-id $tab_session " ]
+tab_settings=$(grep -A1 -x -- --settings "$FAKE_LOG.start" | tail -n 1)
+check "running claude in that tab's pane with the recorded session ID" [ "$(tr '\n' ' ' < "$FAKE_LOG.start")" = "agent start tab-worker --kind claude --pane w9:p5 --timeout 120000 -- -n tab-worker --permission-mode acceptEdits --effort high --model opus --session-id $tab_session --settings $tab_settings " ]
+check "and settings that hold nothing but its status line" [ "$(jq -c '[keys, .statusLine.type]' <<< "$tab_settings")" = '[["statusLine"],"command"]' ]
 check "given the brief" grep -qF "Tidy the README." "$FAKE_LOG.prompt"
 check "and told to report to the caller by name" grep -qF 'Message "lead-session" by SendMessage only when' "$FAKE_LOG.prompt"
 check "not started in the background" [ ! -e "$FAKE_LOG.bg" ]
@@ -4605,7 +4607,7 @@ before=$(date +%s)
 cx_spawn --provider codex cx-titled
 check "spawn.sh starts a Codex worker in tmux" [ "$status" -eq 0 ]
 check "titling its tab with the thread id" grep -qxF 'tui.terminal_title=["thread-id"]' "$FAKE_LOG.window"
-check "with a status line that leaves out the plan's usage" grep -qxF 'tui.status_line=["model-with-reasoning","current-dir","context-used"]' "$FAKE_LOG.window"
+check "with a status line that leaves out the plan's usage" [ "$(grep -B1 -xF 'tui.status_line=["model-with-reasoning","current-dir","context-used"]' "$FAKE_LOG.window" | head -n 1)" = -c ]
 check "at the effort it was given" grep -qxF 'model_reasoning_effort="low"' "$FAKE_LOG.window"
 check "on the model its Codex configuration names, passing no -m for default" eval '! grep -qx -- -m "$FAKE_LOG.window" &&
   [ "$(jq -r '"'"'"\(.model) \(.effort)"'"'"' "$CLAUDE_CONFIG_DIR/anderton/workers/cx-titled.json")" = "default low" ]'
