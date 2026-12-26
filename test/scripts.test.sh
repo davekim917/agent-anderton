@@ -5453,6 +5453,16 @@ check "and so does an earlier one while two other versions are installed" contai
 installed 4d
 from_1a owner.sh -h
 check "or the installed one is not there" contains "usage: owner.sh"
+installed 2b 4d
+from_1a owner.sh -h
+check "or one of two is not there" contains "usage: owner.sh"
+mv "$cache/2b/skills/anderton/scripts/session-lib.sh" "$cache/2b/session-lib.sh"
+installed 2b
+from_1a owner.sh -h
+check "or the installed one is incomplete" contains "usage: owner.sh"
+installed
+out=$(bash -xc '. "$1"' "$cache/1a/skills/anderton/scripts/owner.sh" "$cache/1a/skills/anderton/scripts/session-lib.sh" 2>&1)
+check "and looks at no path outside the cache when none is installed" eval '! contains " /skills/anderton/scripts"'
 
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed"; exit 1; }
 echo "all checks passed"
