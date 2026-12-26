@@ -723,6 +723,8 @@ startup details for the operator. Existing background sessions use `claude attac
   your settings' `permissions.defaultMode`, unless `--mode auto`, `default`, `acceptEdits` or `plan`
   names one. `--mode bypassPermissions` is refused there, and the worker starts with
   `disableBypassPermissionsMode` set on its command line, so a settings default of bypass does not apply. Codex workers use workspace writes and request Codex's automatic approval reviewer; managed `prompt-user` rules still need you.
+- A worker's status line shows its folder, model and context, not your plan's usage: an Anderton that read the usage in a
+  worker's pane held work back to save it. Your own sessions keep your status line. An agy worker keeps agy's own line.
 - `--effort` is required (`low`, `medium`, `high`, `xhigh` or `max`), so a worker never runs at the
   default just because nobody chose. The Anderton picks it from your request and says so; a level you
   name wins.

@@ -291,7 +291,7 @@ printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_S
 jq -e '(.provider // "claude") == "claude" and .spawnerProvider == "codex" and .spawnerScope == "tools"' "$claims/workers/codex-lead-claude.json" >/dev/null
 # Claude picks the worker's mode from its settings, and is told to refuse bypassPermissions mode.
 if grep -qx -- --permission-mode "$FIXTURE_TMUX_LOG"; then exit 1; fi
-[ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1)" = '{"permissions":{"disableBypassPermissionsMode":"disable"}}' ]
+[ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1 | jq -c .permissions)" = '{"disableBypassPermissionsMode":"disable"}' ]
 status=0
 printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
   "$script/spawn.sh" --model opus --effort low --provider claude --mode bypassPermissions codex-bypass > "$tmp/refused" 2>&1 || status=$?
@@ -301,7 +301,7 @@ grep -q 'use auto, default, acceptEdits or plan permission mode' "$tmp/refused"
 printf 'Fixture task.\n' | codex_role env TMUX=/tmp/fixture-tmux,10,0 ANDERTON_START_WAIT=0 \
   "$script/spawn.sh" --model opus --effort low --provider claude --mode auto codex-auto
 [ "$(grep -A1 -x -- --permission-mode "$FIXTURE_TMUX_LOG" | tail -n 1)" = auto ]
-[ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1)" = '{"permissions":{"disableBypassPermissionsMode":"disable"}}' ]
+[ "$(grep -A1 -x -- --settings "$FIXTURE_TMUX_LOG" | tail -n 1 | jq -c .permissions)" = '{"disableBypassPermissionsMode":"disable"}' ]
 rm "$claims/workers/codex-auto.json"
 git worktree remove --force "$ANDERTON_WORKTREES/wt-codex-auto"
 mailbox_of() { printf '%s/mailbox/%s' "$claims" "$(basename "$1" .json)"; }

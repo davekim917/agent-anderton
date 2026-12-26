@@ -427,7 +427,7 @@ $brief"
   # The thread id as the tab's title is how retire.sh tells that the tab still shows this worker's conversation.
   set -- --remote "unix://$(codex_socket "$codex_home")" \
     --sandbox workspace-write -a on-request -c 'approvals_reviewer="auto_review"' -c "model_reasoning_effort=\"$effort\"" \
-    -c 'tui.terminal_title=["thread-id"]'
+    -c 'tui.terminal_title=["thread-id"]' -c "$codex_worker_status"
   case $speed in
     fast | ultrafast) set -- "$@" -c "service_tier=\"$speed\"" ;;
   esac
@@ -455,12 +455,15 @@ else
   set -- "$@" --effort "$effort"
   if [ -n "$model_flag" ]; then set -- "$@" --model "$model_flag"; fi
   set -- "$@" --session-id "$claude_launch"
+  # Settings given on the command line outrank user and project settings.
+  worker_settings=$(jq -nc --arg line "bash $(printf '%q' "$anderton_scripts/worker-status.sh")" \
+    '{statusLine: {type: "command", command: $line}}')
   if [ "$caller_provider" != claude ]; then
-    # Settings given on the command line outrank user and project settings, so no profile or settings file can start
-    # this worker with permissions bypassed.
-    set -- "$@" --plugin-dir "$(cd "$anderton_scripts/../../.." && pwd)" \
-      --settings '{"permissions":{"disableBypassPermissionsMode":"disable"}}'
+    # So no profile or settings file can start this worker with permissions bypassed.
+    worker_settings=$(printf '%s' "$worker_settings" | jq -c '.permissions = {disableBypassPermissionsMode: "disable"}')
+    set -- "$@" --plugin-dir "$(cd "$anderton_scripts/../../.." && pwd)"
   fi
+  set -- "$@" --settings "$worker_settings"
 fi
 # A tab or window id is unique only within its server, so the record keeps which server it was opened in.
 write_record

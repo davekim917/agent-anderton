@@ -83,6 +83,9 @@ sessions="$home/sessions"
 holders="$home/anderton"
 legacy_holder="$home/anderton.json"
 anderton_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A Codex worker's status line, which leaves out the plan's usage as worker-status.sh does for a Claude one.
+# shellcheck disable=SC2034 # read by spawn.sh and codex-workers.sh
+codex_worker_status='tui.status_line=["model-with-reasoning","current-dir","context-used"]'
 
 # An agy session's tool shells get ANDERTON_AGY_SESSION from agy-anderton.sh, or else from agy_session_env below, and
 # then carry neither of the other two runtimes' variables. A Codex tool shell can inherit a Claude session's variables

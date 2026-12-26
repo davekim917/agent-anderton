@@ -88,7 +88,7 @@ EOF
       ;;
     *) echo "Its $launcher pane $pane is gone."; return 2 ;;
   esac
-  set -- resume "$id" --remote "unix://$(codex_socket "$to")" -c 'tui.terminal_title=["thread-id"]'
+  set -- resume "$id" --remote "unix://$(codex_socket "$to")" -c 'tui.terminal_title=["thread-id"]' -c "$codex_worker_status"
   case $launcher in
     tmux) tmux -S "$socket" respawn-pane -k -t "$pane" -e "CODEX_HOME=$to" codex "$@" >/dev/null 2>&1 && return 0 ;;
     herdr)

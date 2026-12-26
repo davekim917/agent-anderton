@@ -1707,6 +1707,10 @@ check "in a new window, detached, named for it, on its worktree, running claude 
   [ "$(head -n 20 "$FAKE_LOG.window" | tr '\n' ' ')" = "new-window -d -P -F #{window_id} #{pane_id} -n tmux-worker -c $work/wt-tmux-worker -e CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR claude -n tmux-worker --permission-mode acceptEdits --effort high --model opus " ]
 check "with the brief and its report-by-name rule as one argument" grep -qF 'Message "lead-session" by SendMessage only when' "$FAKE_LOG.window"
 check "leaving whether it may bypass permissions to the mode it inherits" eval '! grep -qF disableBypassPermissionsMode "$FAKE_LOG.window"'
+status_line=$(grep -A1 -x -- --settings "$FAKE_LOG.window" | tail -n 1 | jq -r .statusLine.command)
+check "with a status line of its folder, model and context, and none of the plan's usage" [ "$(printf '%s' '{"workspace":{"current_dir":"/example/wt-tmux-worker"},
+  "model":{"display_name":"Example 1"},"context_window":{"used_percentage":12.6},"rate_limits":{"seven_day":{"used_percentage":79}}}' |
+  bash -c "$status_line")" = "wt-tmux-worker | Example 1 | 12% context" ]
 # Claude keys a profile's macOS Keychain entry on its path as named, so the window gets the caller's path unresolved.
 ln -s "$CLAUDE_CONFIG_DIR" "$work/claude-link"
 run env TMUX=/tmp/fake-tmux,1,0 FAKE_TMUX_LIVE=1 CLAUDE_CONFIG_DIR="$work/claude-link" "$scripts/spawn.sh" --model opus --effort high --mode acceptEdits linked-worker <<'BRIEF'
@@ -4601,6 +4605,7 @@ before=$(date +%s)
 cx_spawn --provider codex cx-titled
 check "spawn.sh starts a Codex worker in tmux" [ "$status" -eq 0 ]
 check "titling its tab with the thread id" grep -qxF 'tui.terminal_title=["thread-id"]' "$FAKE_LOG.window"
+check "with a status line that leaves out the plan's usage" grep -qxF 'tui.status_line=["model-with-reasoning","current-dir","context-used"]' "$FAKE_LOG.window"
 check "at the effort it was given" grep -qxF 'model_reasoning_effort="low"' "$FAKE_LOG.window"
 check "on the model its Codex configuration names, passing no -m for default" eval '! grep -qx -- -m "$FAKE_LOG.window" &&
   [ "$(jq -r '"'"'"\(.model) \(.effort)"'"'"' "$CLAUDE_CONFIG_DIR/anderton/workers/cx-titled.json")" = "default low" ]'
@@ -4810,8 +4815,8 @@ check "the helper marking the account it ran on, with the limit message, and nam
   [ "$(cat "$FAKE_LOG.accounts")" = "$cxhome --move-thread $cx_thread --message You've hit your usage limit. Try again at 9:00 PM." ]
 check "once the old daemon had let go of it, then resumed on the new home, before its pane reopened" \
   [ "$(tr '\n' ' ' <"$FAKE_LOG.order")" = "limited unloaded resume-on respawn " ]
-check "its pane reopened at that thread on the new home's daemon, titled with it for retire.sh" \
-  [ "$(tr '\n' ' ' <"$FAKE_LOG.respawn")" = "respawn-pane -k -t %31 -e CODEX_HOME=$cxnext codex resume $cx_thread --remote unix://$cxnext/app-server-control/app-server-control.sock -c tui.terminal_title=[\"thread-id\"] " ]
+check "its pane reopened at that thread on the new home's daemon, titled with it for retire.sh, still without the plan's usage" \
+  [ "$(tr '\n' ' ' <"$FAKE_LOG.respawn")" = "respawn-pane -k -t %31 -e CODEX_HOME=$cxnext codex resume $cx_thread --remote unix://$cxnext/app-server-control/app-server-control.sock -c tui.terminal_title=[\"thread-id\"] -c tui.status_line=[\"model-with-reasoning\",\"current-dir\",\"context-used\"] " ]
 check "and told to continue without repeating completed work" grep -q "Check the current state before repeating" "$FAKE_LOG.direction"
 check "and the move recorded against the limited turn, with no step left owed" \
   [ "$(cx_record '.codexFailover | "\(.turn) \(.moved) \(.marked) \(.reopen) \(.continue)"')" = "turn-9 true true false false" ]
