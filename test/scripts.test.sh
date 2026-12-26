@@ -2779,6 +2779,73 @@ check "a handoff file that cannot be made is a warning, and the claim stands" ev
   contains "claimed by session ho-2" && contains "Warning: could not make the handoff file $(handoff_of)"'
 export ANDERTON_HANDOFF_DIR="$work/handoff"
 
+# What waits on the user is kept once, in words that still explain it when the asker has forgotten them.
+asks_file=$(handoff_of | sed 's/[.]md$/.asks.json/')
+handed_waiting() { # handed_waiting <n> [args...]: session ho-<n> runs waiting.sh; sets $out and $status
+  local n=$1 p
+  shift
+  eval "p=\$p_ho$n"
+  set +e
+  out=$(cd "$handed" && env CLAUDE_PID="$p" CLAUDE_CODE_SESSION_ID="ho-$n" "$scripts/waiting.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+ask_what="The nightly export stops at midnight because its disk is full, and old exports can go."
+ask_yes="Deletes the exports older than 90 days, which cannot be undone."
+ask_rec="Yes: every one of them is also in the archive."
+kept_ask="Ask 1: $ask_what
+- A yes: $ask_yes
+- I recommend: $ask_rec
+- Answer it in: the tab of the worker named exports
+- Open since $(date -u +%Y-%m-%d) (under an hour)"
+refused_ask() { [ "$status" -ne 0 ] && contains "Not kept: $1" && [ ! -e "$asks_file" ]; }
+handed_waiting 2 --ask "" --yes "$ask_yes" --recommend "$ask_rec"
+check "an ask that doesn't say what it is is refused" refused_ask "the ask lacks what it is"
+handed_waiting 2 --ask "$ask_what" --recommend "$ask_rec"
+check "so is one that doesn't say what a yes does" refused_ask "the ask lacks what a yes does"
+handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend " "
+check "and one without a recommendation" refused_ask "the ask lacks what you recommend"
+handed_waiting 2 --ask "exports ready" --yes "$ask_yes" --recommend "$ask_rec"
+check "and one that names it by a label alone" refused_ask '"exports ready" is a label'
+handed_waiting 1 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
+check "a session that doesn't hold the role keeps none" eval '[ "$status" -ne 0 ] && contains "holds no Anderton role" && [ ! -e "$asks_file" ]'
+handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec" --where "the tab of the worker named exports"
+check "an ask with all of them is kept, for its user alone" eval '[ "$status" -eq 0 ] && [ "$(ls -l "$asks_file" | cut -c1-10)" = -rw------- ]'
+handed_waiting 2
+check "each later list explains it in the same words" contains "$kept_ask"
+handed_waiting 2 --blocked
+check "which the watch, asking who is blocked, is not told" eval '[ "$status" -eq 0 ] && [ -s "$asks_file" ] && ! contains "Ask 1"'
+handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
+check "the same ask is not opened twice" eval '[ "$status" -ne 0 ] && contains "open already, as ask 1"'
+handed_waiting 3
+check "another role in the repository doesn't list it" eval '[ "$status" -eq 0 ] && [ -s "$asks_file" ] && ! contains "Ask 1"'
+handed_claim 1 --take-over
+check "a successor is given it with the claim, in full" eval '[ "$status" -eq 0 ] && contains "$kept_ask"'
+handed_waiting 1 --answered 1 " "
+check "it is not closed without the user's words" eval '[ "$status" -ne 0 ] && contains "Not closed: say what the user said"'
+handed_waiting 1 --answered 1 "yes, delete them"
+check "an answer closes it" eval '[ "$status" -eq 0 ] && contains "Closed ask 1." && ! contains "$ask_what"'
+handed_waiting 1
+check "and it is off the list" eval '[ "$status" -eq 0 ] && [ -s "$asks_file" ] && ! contains "Waiting on the user"'
+handed_waiting 1 --answered 1 "no"
+check "a second answer doesn't replace the first" eval '[ "$status" -ne 0 ] && contains "\"yes, delete them\""'
+handed_waiting 1 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
+check "the holder who was answered can't open it again, and is told the answer" eval '[ "$status" -ne 0 ] &&
+  contains "the user answered this, ask 1" && contains "\"yes, delete them\""'
+handed_claim 2 --take-over
+handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
+check "a successor can: that answer was not given to it" eval '[ "$status" -eq 0 ] && contains "Ask 2: $ask_what"'
+handed_waiting 2 --moot 2 "The user deleted them by hand."
+handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
+check "one closed without an answer can be asked again, under a new number" eval '[ "$status" -eq 0 ] &&
+  contains "Waiting on the user, 1 open" && contains "Ask 3: $ask_what"'
+printf '[{"number": 1' > "$asks_file"
+handed_waiting 2
+check "a list of asks that can't be read is said, not shown as none" contains "What waits on the user could not be read: $asks_file"
+handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
+check "and is never written over" eval '[ "$status" -ne 0 ] && contains "Nothing kept" && [ "$(cat "$asks_file")" = "[{\"number\": 1" ]'
+rm -f "$asks_file"
+
 # A holder from an earlier version has its record in the machine-wide file and may have no anderton directory.
 # The worker still blocked from the checks above would lose its record with that directory, and the repository's Anderton
 # rightly hears of a blocked session nobody answers for, which wakes it: it is idle here, so the watch has nothing to tell.

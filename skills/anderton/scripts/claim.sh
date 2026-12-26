@@ -9,7 +9,7 @@
 # Each claim has a claimId, kept by the same session and new for any other; a project role's claim emits a start
 # event to ANDERTON_EVENT_COMMAND when the host sets one (see emit_event in session-lib.sh).
 # The role's handoff file (handoff_path in session-lib.sh) is made when absent, never overwritten, and named with when it
-# last changed.
+# last changed, and the asks the last holder left open are printed.
 # Exit 0: claimed (or already held by this session). Exit 3: held by another live session, or this
 # session already holds another role in the repository.
 # Portable to macOS's bash 3.2 and BSD userland.
@@ -398,7 +398,7 @@ if [ ! -e "$handoff" ] && ! (
   mkdir -p "$(dirname "$handoff")" && set -o noclobber && cat > "$handoff" <<EOF
 # Handoff: $role
 
-## Open, and who each item waits on
+## Open work, and the worker on it (what waits on the user is an ask, kept by waiting.sh)
 
 ## The user's decisions and constraints still in force
 
@@ -413,3 +413,4 @@ EOF
 else
   echo "$(handoff_line "$state") Read it before anything else, and keep it current."
 fi
+open_asks "$state"

@@ -39,7 +39,8 @@ Anderton hands that job to a Claude Code or Codex session in your repository. In
   Claude workers reporting to Claude use SendMessage. Codex workers and Claude workers
   reporting to Codex use their final replies, which the watch reads from the native runtime.
   You can open either worker's tab to see its work.
-- **Shows you what's waiting on you.** Before every status report it lists the sessions in the repo
+- **Shows you what's waiting on you.** Each question for you is kept once, with what it is, what a yes does and what the
+  Anderton recommends, and every status report repeats those words until you answer. It also lists the sessions in the repo
   that have stopped for a person: a finished reply, a permission prompt, a multiple-choice question,
   a tool call stuck for over a minute, a blocked background session. Its own workers report to it
   instead, unless one is stuck on a prompt and can't.
@@ -477,14 +478,15 @@ If the claim is refused because the old one still shows live, or its state can't
 tells you which session holds the role. It uses `--take-over` only when you say so.
 
 The new session starts from the role's handoff file, `~/.local/state/anderton/<role key>.md` (`ANDERTON_HANDOFF_DIR`
-names another directory, by absolute path): plain text the Anderton keeps current. It carries no approval, so the new session asks you again.
+names another directory, by absolute path): plain text the Anderton keeps current. What still waits on you is in `<role key>.asks.json`
+beside it, and the claim prints it. Neither carries an approval, so the new session asks you again.
 
 **How do I stop everything?**
 
 Ask the Anderton to retire its workers. A plain shell can also retire Claude workers with `retire.sh <name>`; it
 lives in the plugin's `skills/anderton/scripts/` folder under `~/.claude/plugins/cache/`. Then
 `/plugin uninstall agent-anderton@agent-anderton`. Uninstalling leaves `~/.claude/anderton/` (the role and
-worker records), `~/.local/state/anderton/` (the handoff files) and any worktree that was kept for unpushed work; delete those by hand.
+worker records), `~/.local/state/anderton/` (the handoff files and what waits on you) and any worktree that was kept for unpushed work; delete those by hand.
 
 **Can my Claude Code Anderton run a Codex worker?**
 
@@ -676,7 +678,15 @@ that may be it, else from when it was started. A line notes uncommitted work, or
 would keep. A Claude worker whose brief is still not in its transcript 5 minutes after it started
 (`ANDERTON_UNBEGUN_AFTER`, in seconds) is listed under `Never began its brief`, and the watch tells its Anderton once, then
 each hour it stays so, for up to a week. `--blocked` leaves these sections out. `--handoff` prints only the caller's role's handoff file and when it last
-changed.
+changed, then its open asks.
+
+It also keeps the role's asks, the questions only you can answer, in `<role key>.asks.json` beside the handoff file.
+`--ask '<what it is>' --yes '<what a yes does>' --recommend '<what the Anderton recommends>'` adds one, with
+`--where '<where to answer>'` when that isn't the Anderton's own tab. One that lacks a field, or says what it is in under 40 characters, is refused. A
+listing starts with the open ones, in those words, and `claim.sh` prints them to whoever holds the role next.
+`--answered <number> '<your words>'` closes one, and `--moot <number> '<why>'` closes one that no longer needs you. Nothing
+opens a closed ask again, and the same words are refused from the holder you answered. A later holder can ask them
+again, since an answer approves nothing for it. Only the role's holder adds or closes. A file that can't be read is said, and never written over.
 
 **`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at
