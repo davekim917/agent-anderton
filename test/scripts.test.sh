@@ -5424,5 +5424,35 @@ check "retire.sh holds an agy worker given no review, since nothing reads what i
 agy_retire agy-worker
 check "and retires one whose pane is gone once reviewed" eval '[ "$status" -eq 0 ] && [ ! -e "$work/wt-agy-worker" ] && [ ! -e "$agy_record" ]'
 
+# A session keeps the versioned plugin folder it started with, so after an update its scripts hand over to the installed one.
+cache="$CLAUDE_CONFIG_DIR/plugins/cache/example-market/agent-anderton"
+for version in 1a 2b 3c; do
+  mkdir -p "$cache/$version/skills/anderton/scripts"
+  cp "$scripts"/* "$cache/$version/skills/anderton/scripts/"
+done
+for script in owner.sh report-gate.sh; do
+  printf '#!/usr/bin/env bash\necho "installed: $* / $(cat)"\n' > "$cache/2b/skills/anderton/scripts/$script"
+done
+installed() { # installed <version>...: what Claude Code records as installed, beside another plugin
+  printf '%s\n' "$work/elsewhere/other/9z" "${@/#/$cache/}" |
+    jq -Rn '{version: 2, plugins: {"agent-anderton@example-market": [inputs | {scope: "user", installPath: .}]}}' \
+      > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+}
+from_1a() { out=$(printf 'input' | "$cache/1a/skills/anderton/scripts/$1" "${@:2}" 2>&1) || true; }
+installed 2b
+from_1a owner.sh --root "/example dir" key
+check "a script of an earlier version runs as the installed one, with its arguments and input" [ "$out" = "installed: --root /example dir key / input" ]
+from_1a report-gate.sh
+check "but not a hook that has read its input by then" [ -z "$out" ]
+installed 1a
+from_1a owner.sh -h
+check "a script of the installed version runs itself" contains "usage: owner.sh"
+installed 2b 3c
+from_1a owner.sh -h
+check "and so does an earlier one while two other versions are installed" contains "usage: owner.sh"
+installed 4d
+from_1a owner.sh -h
+check "or the installed one is not there" contains "usage: owner.sh"
+
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed"; exit 1; }
 echo "all checks passed"

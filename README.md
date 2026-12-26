@@ -846,7 +846,7 @@ hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code 
 One watch runs per role. A later `Stop`'s watch does not signal a running watch of this version: it waits for the
 role's lock until that watch ends. A waiting watch leaves once a newer one, still running, has named itself, so
 normally only the newest waits. The exception is a watch from a version that took no lock: after a plugin update and
-`/reload-plugins`, the next `Stop`'s watch stops a Claude one (and an agy re-claim's watch stops its own role's agy
+`/reload-plugins` (or without it, once the running session has this version or a later one), the next `Stop`'s watch stops a Claude one (and an agy re-claim's watch stops its own role's agy
 one), so that update reaches a live role without a restart. From then on, a Claude watch from an earlier install runs
 until its next wake or until its session ends, and a waiting watch takes over then; an agy or Codex one keeps watching
 after it stages a notice, and runs until its role moves or its session ends.
@@ -950,6 +950,12 @@ sessions, its session resumed in a new process included, sessions that share the
 sessions whose Anderton runs on Codex or agy, and sessions no live Anderton answers for, get no decision at once. `waiting.sh` lists a request the hook holds while
 its session reads busy, as a sub-agent's can, so the watch hears of it. Hooks load at session start, so a session already running when the plugin updates gets
 this only after it restarts.
+
+**Updates reach open sessions.** A Claude Code session keeps the plugin folder it started with. Started from there, a
+script hands over to the same script of the version Claude Code has installed now, so a fix reaches a running session at
+the next call. It stays with its own version when that is not clear: two other versions installed, or the folder gone. Not
+covered until `/reload-plugins` or a restart: the skill's text, a hook added or declared differently in `hooks.json`,
+and `report-gate.sh` and `subagent-gate.sh`, which have read their input before they load the shared code.
 
 **`prompt.sh <name> [yes|no <fingerprint>]`** shows the requests that session's hook is waiting on, each with its full
 tool input and fingerprint, and answers one on your word. It runs only under a Claude Code Anderton. Only
