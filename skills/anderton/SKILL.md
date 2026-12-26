@@ -131,10 +131,10 @@ approval: a successor asks the user again.
 
 When the user asks whether they can exit, run the check rather than answering yes:
 `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex), in the session that
-holds the role. It claims, changes and repairs nothing. Report on the file
+holds the role. It changes nothing. Report on the file and the asks
 `scripts/waiting.sh --handoff` prints:
-1. **Freshness:** whether the file is older than the last change in the role's state (a worker,
-   a PR, an answer from the user, a message or probe item), and what it says that no longer holds.
+1. **Freshness:** whether the file is older than the last change in what it records (a worker, a PR,
+   a decision, a probe item), what in it or the asks no longer holds, and asks that can't be read.
 2. **Session-only state:** every scratchpad path the file names, every background job and
    scheduled check this session started or the file records, each checked by its job handle, or
    by its PID and start time, every unsent draft, and every live worker
@@ -160,8 +160,8 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    if it has one). Lead every status report with what waits on the user, as `scripts/waiting.sh`
    prints it: your open asks, pasted as they stand, then each live session you answer for with an
    unanswered message or an open prompt (`--all`: every repository here). Check each against its
-   source first: the user may have answered elsewhere. Add an ask when it comes up (`--ask`; the usage names
-   its fields) and close it in the turn it is settled (`--answered`, in the user's words, or `--moot`).
+   source first: the user may have answered elsewhere. Add an ask when it comes up (`--ask`; usage names
+   its fields); close it in the turn it is settled (`--answered`, in the user's words, or `--moot`).
    Claude Code starts its Stop hook when the claim turn ends. Codex starts the
    same watch when it claims and queues alerts to its thread; agy starts it when
    it claims and hands alerts to the inbox listener you run as a background task
@@ -434,7 +434,7 @@ Never block on the user for reversible work. Ask only at real gates: merge polic
 restart, production data, outward messages, public repos, spending. That covers how to
 do work already given, not whether to start new work. A question a session addresses
 to the user, and a decision a brief reserves for them, go to the user even when the work
-is reversible: make it an ask (section 2), never answer it yourself.
+is reversible: make it an ask (section 2), never answer it.
 
 ### 3a. Domain knowledge
 

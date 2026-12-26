@@ -33,12 +33,13 @@ case ${1:-} in
   --ask)
     ask_op=ask
     while [ $# -gt 0 ]; do
-      [ $# -ge 2 ] || ask_usage
+      # A flag where a field's words belong is a field left out.
+      if [ $# -lt 2 ] || option_only "$2"; then ask_usage; fi
       case $1 in
         --ask) ask_text=$2 ;;
         --yes) ask_yes=$2 ;;
         --recommend) ask_recommend=$2 ;;
-        --where) ask_where=$2 ;;
+        --where) [ -n "${2//[[:space:]]/}" ] || ask_usage; ask_where=$2 ;;
         *) ask_usage ;;
       esac
       shift 2
@@ -79,23 +80,28 @@ records=$(project_holders "$root")
 # for a project's workers once that project's Anderton is gone. A session nobody started is a tab the user opened and
 # reads, so it reports to no Anderton; only its permission prompt reaches the repository's, under --blocked.
 anderton_watch_reads=1
+# The role is looked up under the lock a take-over needs, so a session just displaced can't close its successor's ask.
+[ -z "$ask_op" ] || take_repository_lock "$root"
 mine=$(caller_claim "$root")
 if [ -n "$ask_op" ]; then
   if [ -z "$mine" ]; then
     echo "Nothing kept: this session holds no Anderton role in $root." >&2
     exit 1
   fi
+  # An earlier version's claim has no id, and can be in a file claim.sh moves, whose asks would stay behind.
+  if ! claim=$(jq -er '.claimId | select(. != "")' "$mine"); then
+    echo "Nothing kept: an earlier version made this session's claim. Run claim.sh again, then repeat this." >&2
+    exit 1
+  fi
   asks=$(asks_path "$mine")
-  take_repository_lock "$root"
   kept="[]"
   if [ -e "$asks" ]; then kept=$(cat "$asks") || kept=""; fi
   # An answer counts only for the claim it was given to, so a successor may put the same words to the user again.
   if ! result=$(printf '%s' "$kept" | jq -sc --arg op "$ask_op" --arg number "$ask_number" --arg text "$ask_text" \
     --arg yes "$ask_yes" --arg recommend "$ask_recommend" --arg where "$ask_where" \
-    --arg claim "$(jq -r '.claimId // empty' "$mine")" '
+    --arg claim "$claim" "$ask_list"'
     def clean: gsub("[[:space:][:cntrl:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
-    (if length == 1 and (.[0] | type) == "array" then .[0] else error("not the asks") end) as $asks
-    | ($number | tonumber) as $n | ($text | clean) as $text | ($yes | clean) as $yes | ($recommend | clean) as $recommend
+    ask_list as $asks | ($number | tonumber) as $n | ($text | clean) as $text | ($yes | clean) as $yes | ($recommend | clean) as $recommend
     | ($where | clean) as $where | (now | floor | todate) as $at
     | if $op == "ask" then
         [(if $text == "" then "what it is (--ask)" else empty end), (if $yes == "" then "what a yes does (--yes)" else empty end),
@@ -126,7 +132,7 @@ if [ -n "$ask_op" ]; then
   fi
   staged=""
   if ! mkdir -p "$(dirname "$asks")" || ! staged=$(mktemp "$asks.XXXXXX") ||
-    ! printf '%s' "$result" | jq .asks > "$staged" || ! mv -f "$staged" "$asks"; then
+    ! printf '%s' "$result" | jq -e '.asks | select(type == "array")' > "$staged" || ! mv -f "$staged" "$asks"; then
     [ -z "$staged" ] || rm -f "$staged"
     echo "Nothing kept: $asks could not be written." >&2
     exit 1

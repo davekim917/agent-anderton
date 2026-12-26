@@ -2798,6 +2798,7 @@ kept_ask="Ask 1: $ask_what
 - I recommend: $ask_rec
 - Answer it in: the tab of the worker named exports
 - Open since $(date -u +%Y-%m-%d) (under an hour)"
+explained() { [ "$status" -eq 0 ] && [[ "$out" == *"$kept_ask"* ]]; }
 refused_ask() { [ "$status" -ne 0 ] && contains "Not kept: $1" && [ ! -e "$asks_file" ]; }
 handed_waiting 2 --ask "" --yes "$ask_yes" --recommend "$ask_rec"
 check "an ask that doesn't say what it is is refused" refused_ask "the ask lacks what it is"
@@ -2807,20 +2808,35 @@ handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend " "
 check "and one without a recommendation" refused_ask "the ask lacks what you recommend"
 handed_waiting 2 --ask "exports ready" --yes "$ask_yes" --recommend "$ask_rec"
 check "and one that names it by a label alone" refused_ask '"exports ready" is a label'
+handed_waiting 2 --ask "$ask_what" --yes --recommend --recommend "$ask_rec"
+check "and one with a flag where a field's words belong" eval '[ "$status" -eq 2 ] && contains "usage: waiting.sh --ask" && [ ! -e "$asks_file" ]'
 handed_waiting 1 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
 check "a session that doesn't hold the role keeps none" eval '[ "$status" -ne 0 ] && contains "holds no Anderton role" && [ ! -e "$asks_file" ]'
 handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec" --where "the tab of the worker named exports"
 check "an ask with all of them is kept, for its user alone" eval '[ "$status" -eq 0 ] && [ "$(ls -l "$asks_file" | cut -c1-10)" = -rw------- ]'
 handed_waiting 2
-check "each later list explains it in the same words" contains "$kept_ask"
+check "each later list explains it in the same words" explained
 handed_waiting 2 --blocked
 check "which the watch, asking who is blocked, is not told" eval '[ "$status" -eq 0 ] && [ -s "$asks_file" ] && ! contains "Ask 1"'
 handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
 check "the same ask is not opened twice" eval '[ "$status" -ne 0 ] && contains "open already, as ask 1"'
 handed_waiting 3
 check "another role in the repository doesn't list it" eval '[ "$status" -eq 0 ] && [ -s "$asks_file" ] && ! contains "Ask 1"'
+cp "$(holder_path "$(project_root "$handed")")" "$work/displaced-claim"
 handed_claim 1 --take-over
-check "a successor is given it with the claim, in full" eval '[ "$status" -eq 0 ] && contains "$kept_ask"'
+check "a successor is given it with the claim, in full" explained
+# An answer the displaced holder sends while a take-over has the lock waits, and must then not close its successor's ask.
+handed_claim_file=$(holder_path "$(project_root "$handed")")
+cp "$handed_claim_file" "$work/taken-claim"
+cp "$work/displaced-claim" "$handed_claim_file"
+(take_repository_lock "$(project_root "$handed")" && : > "$work/handed-locked" &&
+  sleep 3 && cp "$work/taken-claim" "$handed_claim_file") &
+taking=$!
+for _ in $(seq 1 100); do [ ! -e "$work/handed-locked" ] || break; sleep 0.1; done
+handed_waiting 2 --answered 1 "yes"
+wait "$taking" || true
+check "which the holder it displaced can't close, even mid-take-over" eval '[ -e "$work/handed-locked" ] && [ "$status" -ne 0 ] &&
+  contains "holds no Anderton role" && jq -e ".[0].closed == null" "$asks_file" >/dev/null'
 handed_waiting 1 --answered 1 " "
 check "it is not closed without the user's words" eval '[ "$status" -ne 0 ] && contains "Not closed: say what the user said"'
 handed_waiting 1 --answered 1 "yes, delete them"
@@ -2839,6 +2855,9 @@ handed_waiting 2 --moot 2 "The user deleted them by hand."
 handed_waiting 2 --ask "$ask_what" --yes "$ask_yes" --recommend "$ask_rec"
 check "one closed without an answer can be asked again, under a new number" eval '[ "$status" -eq 0 ] &&
   contains "Waiting on the user, 1 open" && contains "Ask 3: $ask_what"'
+jq 'del(.[].recommend)' "$asks_file" > "$work/asks.tmp" && mv "$work/asks.tmp" "$asks_file"
+handed_waiting 2 --handoff
+check "an ask that lost a field is said to be unreadable, not shown without it" eval 'contains "could not be read: $asks_file" && ! contains "Ask 3"'
 printf '[{"number": 1' > "$asks_file"
 handed_waiting 2
 check "a list of asks that can't be read is said, not shown as none" contains "What waits on the user could not be read: $asks_file"

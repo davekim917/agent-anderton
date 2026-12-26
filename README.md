@@ -39,7 +39,7 @@ Anderton hands that job to a Claude Code or Codex session in your repository. In
   Claude workers reporting to Claude use SendMessage. Codex workers and Claude workers
   reporting to Codex use their final replies, which the watch reads from the native runtime.
   You can open either worker's tab to see its work.
-- **Shows you what's waiting on you.** Each question for you is kept once, with what it is, what a yes does and what the
+- **Shows you what's waiting on you.** Each question the Anderton has for you is kept once, with what it is, what a yes does and what the
   Anderton recommends, and every status report repeats those words until you answer. It also lists the sessions in the repo
   that have stopped for a person: a finished reply, a permission prompt, a multiple-choice question,
   a tool call stuck for over a minute, a blocked background session. Its own workers report to it
