@@ -1,6 +1,39 @@
 # shellcheck shell=bash
 # Sourced by the scripts beside it. Bash 3.2 and BSD userland: POSIX ps fields only.
 
+# The same script in the version of this plugin Claude Code has installed now, when that is another one than this. A
+# session keeps the versioned folder it started with, so after an update it would go on running this one. Prints nothing
+# for a script outside the plugin cache, or when the version is not clear.
+installed_script() {
+  local dir list root registered installed newer=""
+  dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 0
+  [ "$0" -ef "$dir/${0##*/}" ] || return 0
+  case $dir in */plugins/cache/*/*/*/skills/anderton/scripts) root=${dir%/skills/anderton/scripts} ;; *) return 0 ;; esac
+  list="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+  while IFS= read -r registered; do
+    registered=${registered%/}
+    # A registered folder that is gone still counts as another version, by the folder it would be in.
+    installed=$(cd "$registered" 2>/dev/null && pwd -P) ||
+      installed=$(cd "${registered%/*}" 2>/dev/null && pwd -P)/${registered##*/}
+    [ "${installed%/*}" = "${root%/*}" ] || continue
+    if [ "$installed" = "$root" ] || { [ -n "$newer" ] && [ "$installed" != "$newer" ]; }; then return 0; fi
+    newer=$installed
+  done <<EOF
+$(jq -r '.plugins[]?[]?.installPath // empty' "$list" 2>/dev/null)
+EOF
+  [ -n "$newer" ] || return 0
+  newer="$newer/skills/anderton/scripts"
+  if [ -f "$newer/session-lib.sh" ] && [ -r "$newer/session-lib.sh" ] &&
+    [ -f "$newer/${0##*/}" ] && [ -r "$newer/${0##*/}" ] && [ -x "$newer/${0##*/}" ]; then
+    printf '%s\n' "$newer/${0##*/}"
+  fi
+}
+# Not in a subshell: a hook that sources this there has already read its input, which the installed script would miss.
+if [ "$BASH_SUBSHELL" -eq 0 ]; then
+  installed_now=$(installed_script)
+  if [ -n "$installed_now" ]; then exec "$installed_now" "$@"; fi
+fi
+
 # Seconds since process $1 started, from POSIX `ps -o etime` ([[dd-]hh:]mm:ss); nothing when it is gone.
 proc_age() {
   local t d=0 h=0 m s a b c

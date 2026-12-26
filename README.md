@@ -953,6 +953,15 @@ sessions whose Anderton runs on Codex or agy, and sessions no live Anderton answ
 its session reads busy, as a sub-agent's can, so the watch hears of it. Hooks load at session start, so a session already running when the plugin updates gets
 this only after it restarts.
 
+**Updates reach open sessions.** A Claude Code session keeps the plugin folder it started with. Started from there, a
+script hands over to the same script of the version Claude Code has installed now, so a fix reaches a running session at
+the next call, once that session started on a version that can hand over. It stays with its own version when the
+installed one is not clear: two other versions registered, or that script or `session-lib.sh` missing from its folder.
+Links inside an installed version are followed: every script in that folder is trusted. Not covered until
+`/reload-plugins` or a restart: the skill's text, a hook added or declared differently in `hooks.json`, and
+`report-gate.sh`, `subagent-gate.sh` and `watch.sh --turn-start`, which have read their input before they load the
+shared code.
+
 **`prompt.sh <name> [yes|no <fingerprint>]`** shows the requests that session's hook is waiting on, each with its full
 tool input and fingerprint, and answers one on your word. It runs only under a Claude Code Anderton. Only
 the Anderton that answers for the session answers: the one that started or adopted it, or the repository's Anderton for
