@@ -846,7 +846,7 @@ hour counts as ended, and so does a turn interrupted or a sub-agent Claude Code 
 One watch runs per role. A later `Stop`'s watch does not signal a running watch of this version: it waits for the
 role's lock until that watch ends. A waiting watch leaves once a newer one, still running, has named itself, so
 normally only the newest waits. The exception is a watch from a version that took no lock: after a plugin update and
-`/reload-plugins` (or without it, once the running session has this version or a later one), the next `Stop`'s watch stops a Claude one (and an agy re-claim's watch stops its own role's agy
+`/reload-plugins`, the next `Stop`'s watch stops a Claude one (and an agy re-claim's watch stops its own role's agy
 one), so that update reaches a live role without a restart. From then on, a Claude watch from an earlier install runs
 until its next wake or until its session ends, and a waiting watch takes over then; an agy or Codex one keeps watching
 after it stages a notice, and runs until its role moves or its session ends.
