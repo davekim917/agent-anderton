@@ -5,7 +5,7 @@
 # session keeps the versioned folder it started with, so after an update it would go on running this one. Prints nothing
 # for a script outside the plugin cache, or when the version is not clear.
 installed_script() {
-  local dir list root installed other=""
+  local dir list root installed newer=""
   dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   [ "$0" -ef "$dir/${0##*/}" ] || return 0
   case $dir in */plugins/cache/*/*/*/skills/anderton/scripts) root=${dir%/skills/anderton/scripts} ;; *) return 0 ;; esac
@@ -13,15 +13,15 @@ installed_script() {
   while IFS= read -r installed; do
     installed=$(cd "$installed" 2>/dev/null && pwd -P) || continue
     [ "${installed%/*}" = "${root%/*}" ] || continue
-    if [ "$installed" = "$root" ] || { [ -n "$other" ] && [ "$installed" != "$other" ]; }; then return 0; fi
-    other=$installed
+    if [ "$installed" = "$root" ] || { [ -n "$newer" ] && [ "$installed" != "$newer" ]; }; then return 0; fi
+    newer=$installed
   done <<EOF
 $(jq -r '.plugins[]?[]?.installPath // empty' "$list" 2>/dev/null)
 EOF
-  other="$other/skills/anderton/scripts/${0##*/}"
-  if [ -x "$other" ]; then printf '%s\n' "$other"; fi
+  newer="$newer/skills/anderton/scripts/${0##*/}"
+  if [ -x "$newer" ]; then printf '%s\n' "$newer"; fi
 }
-# Not in a subshell: a hook that sources this there has already read its input, which the other script would miss.
+# Not in a subshell: a hook that sources this there has already read its input, which the installed script would miss.
 if [ "$BASH_SUBSHELL" -eq 0 ]; then
   installed_now=$(installed_script)
   if [ -n "$installed_now" ]; then exec "$installed_now" "$@"; fi

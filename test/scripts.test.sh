@@ -5428,10 +5428,10 @@ check "and retires one whose pane is gone once reviewed" eval '[ "$status" -eq 0
 cache="$CLAUDE_CONFIG_DIR/plugins/cache/example-market/agent-anderton"
 for version in 1a 2b 3c; do
   mkdir -p "$cache/$version/skills/anderton/scripts"
-  cp "$scripts"/* "$cache/$version/skills/anderton/scripts/"
+  cp "$scripts"/*.sh "$scripts"/*.py "$cache/$version/skills/anderton/scripts/"
 done
 for script in owner.sh report-gate.sh; do
-  printf '#!/usr/bin/env bash\necho "installed: $* / $(cat)"\n' > "$cache/2b/skills/anderton/scripts/$script"
+  printf '#!/usr/bin/env bash\nprintf "<%%s>" installed "$@" "$(cat)"\n' > "$cache/2b/skills/anderton/scripts/$script"
 done
 installed() { # installed <version>...: what Claude Code records as installed, beside another plugin
   printf '%s\n' "$work/elsewhere/other/9z" "${@/#/$cache/}" |
@@ -5441,7 +5441,7 @@ installed() { # installed <version>...: what Claude Code records as installed, b
 from_1a() { out=$(printf 'input' | "$cache/1a/skills/anderton/scripts/$1" "${@:2}" 2>&1) || true; }
 installed 2b
 from_1a owner.sh --root "/example dir" key
-check "a script of an earlier version runs as the installed one, with its arguments and input" [ "$out" = "installed: --root /example dir key / input" ]
+check "a script of an earlier version runs as the installed one, with its arguments and input" [ "$out" = "<installed><--root></example dir><key><input>" ]
 from_1a report-gate.sh
 check "but not a hook that has read its input by then" [ -z "$out" ]
 installed 1a
