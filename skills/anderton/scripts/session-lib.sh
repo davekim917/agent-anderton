@@ -11,6 +11,7 @@ installed_script() {
   case $dir in */plugins/cache/*/*/*/skills/anderton/scripts) root=${dir%/skills/anderton/scripts} ;; *) return 0 ;; esac
   list="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
   while IFS= read -r registered; do
+    registered=${registered%/}
     # A registered folder that is gone still counts as another version, by the folder it would be in.
     installed=$(cd "$registered" 2>/dev/null && pwd -P) ||
       installed=$(cd "${registered%/*}" 2>/dev/null && pwd -P)/${registered##*/}
@@ -22,7 +23,8 @@ $(jq -r '.plugins[]?[]?.installPath // empty' "$list" 2>/dev/null)
 EOF
   [ -n "$newer" ] || return 0
   newer="$newer/skills/anderton/scripts"
-  if [ -r "$newer/session-lib.sh" ] && [ -r "$newer/${0##*/}" ] && [ -x "$newer/${0##*/}" ]; then
+  if [ -f "$newer/session-lib.sh" ] && [ -r "$newer/session-lib.sh" ] &&
+    [ -f "$newer/${0##*/}" ] && [ -r "$newer/${0##*/}" ] && [ -x "$newer/${0##*/}" ]; then
     printf '%s\n' "$newer/${0##*/}"
   fi
 }

@@ -5456,10 +5456,16 @@ check "or the installed one is not there" contains "usage: owner.sh"
 installed 2b 4d
 from_1a owner.sh -h
 check "or one of two is not there" contains "usage: owner.sh"
+installed 2b 4d/
+from_1a owner.sh -h
+check "also when its registered path ends in a slash" contains "usage: owner.sh"
 mv "$cache/2b/skills/anderton/scripts/session-lib.sh" "$cache/2b/session-lib.sh"
 installed 2b
 from_1a owner.sh -h
 check "or the installed one is incomplete" contains "usage: owner.sh"
+mkdir "$cache/2b/skills/anderton/scripts/session-lib.sh"
+from_1a owner.sh -h
+check "or has a folder where a file belongs" contains "usage: owner.sh"
 installed
 out=$(bash -xc '. "$1"' "$cache/1a/skills/anderton/scripts/owner.sh" "$cache/1a/skills/anderton/scripts/session-lib.sh" 2>&1)
 check "and looks at no path outside the cache when none is installed" eval '! contains " /skills/anderton/scripts"'
