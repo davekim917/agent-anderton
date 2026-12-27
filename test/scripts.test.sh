@@ -2660,11 +2660,11 @@ check "a block one scan failed to read is told by the next" \
   eval '[ -e "$work/counted/failed" ] && grep -qF "=== spare-worker (worker)  $watched  (waiting: permission prompt" "$work/watch.out"'
 kill "$watcher_pid" 2>/dev/null || true
 rm "$work/counted/jq"
-restarted=0; claim_restarted "$holder_file" || restarted=$?
+restarted=$(claim_restart_state "$holder_file") || restarted=failed
 mv "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" "$work/wh-entry"
-unread=0; claim_restarted "$holder_file" || unread=$?
+unread=$(claim_restart_state "$holder_file") || unread=failed
 mv "$work/wh-entry" "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
-check "that a claim's holder has not restarted is told apart from not being able to tell" [ "$restarted:$unread" = 1:2 ]
+check "that a claim's holder has not restarted is told apart from not being able to tell" [ "$restarted:$unread" = no:failed ]
 for tool in git claude; do
   printf '#!/bin/sh\necho >> "%s"\nexec "%s" "$@"\n' "$work/counted/$tool.log" "$(command -v "$tool")" > "$work/counted/$tool"
   chmod +x "$work/counted/$tool"
@@ -2689,6 +2689,89 @@ check "but does once a process it decides by has ended" \
   eval '! kill -0 "$watcher_pid" 2>/dev/null && grep -qF "=== spare-worker (worker)  $watched  (waiting: permission prompt" "$work/watch.out"'
 kill "$watcher_pid" "$p_wx" 2>/dev/null || true
 wait "$p_wx" 2>/dev/null || true
+
+# Every read a look makes, failed once: the look then leaves nothing for the next one to skip, which scans again. A
+# change to the claim sets off one scan, so two show the redo. Without /proc every look scans, and nothing can be skipped.
+if [ -r "/proc/$$/stat" ]; then
+  mkdir -p "$work/reads"
+  for tool in jq git awk tail claude; do
+    # A line a look of the watch, and one a scan, which waiting.sh starts with this read; then, while $work/reads/fail
+    # holds a piece of this call, one failure.
+    cat > "$work/reads/$tool" <<FAKE
+#!/bin/sh
+call="$tool \$*"
+case \$call in
+  "jq -r .cwd // empty "*) [ -z "\$ANDERTON_LOOK" ] || echo >> "$work/reads/scans" ;;
+  "claude agents"*) [ -n "\$ANDERTON_LOOK" ] || echo >> "$work/reads/looks" ;;
+esac
+if [ -s "$work/reads/fail" ] && case \$call in *"\$(cat "$work/reads/fail")"*) true ;; *) false ;; esac && mv "$work/reads/fail" "$work/reads/failed" 2>/dev/null; then exit 1; fi
+exec "$(type -P "$tool")" "\$@"
+FAKE
+    chmod +x "$work/reads/$tool"
+  done
+  lines() { if [ -e "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+  looks_on() { # looks_on <n>: waits until the watch has looked that many times more, ten seconds at most
+    local from
+    from=$(lines "$work/reads/looks")
+    for _ in $(seq 1 200); do [ "$(lines "$work/reads/looks")" -lt "$((from + $1))" ] || return 0; sleep 0.05; done
+    return 1
+  }
+  redone() { # redone <piece of a call, or nothing>: how many scans a change to the claim sets off while that call fails once
+    local before
+    looks_on 3
+    before=$(lines "$work/reads/scans")
+    rm -f "$work/reads/failed"
+    jq -c '.touched = ((.touched // 0) + 1)' "$holder_file" > "$work/touched.tmp"
+    # Between two looks: a claim that changed in the middle of one would set off its scan in the next.
+    looks_on 1
+    sleep 0.1
+    if [ -n "$1" ]; then printf '%s' "$1" > "$work/reads/fail"; fi
+    mv "$work/touched.tmp" "$holder_file"
+    looks_on 4
+    if [ -n "$1" ] && [ ! -e "$work/reads/failed" ]; then echo "never read"; return; fi
+    echo $(($(lines "$work/reads/scans") - before))
+  }
+  date +%s > "${holder_file%.json}.finished-probe/last"
+  # The line a scan that cannot place its own claim ends in counts as told, or it would end the watch each time.
+  bash -c 'cd "$1" && CLAUDE_PID=1 ANDERTON_WATCH_CLAIM="$2" "$3/waiting.sh" --blocked' _ "$watched" "$holder_file" "$scripts" >> "${holder_file%.json}.$p_wh.reported"
+  (cd "$watched" && CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked) >> "${holder_file%.json}.$p_wh.reported"
+  ANDERTON_WATCH_TICK=0.4 PATH="$work/reads:$PATH" watch_start wh-1
+  check "with every read good, one look scans and the next ones do not" [ "$(redone "")" = 1 ]
+  while IFS='|' read -r what piece; do
+    again=$(redone "$piece")
+    check "a failed read of $what is made good by a second scan ($again)" eval '[ "$again" -ge 2 ] 2>/dev/null'
+  done <<'READS'
+the holder's claim|claimedAt
+where the holder works|.cwd // empty
+whether the holder restarted|// -1
+the role's probe|.probe.command
+the background sessions|claude agents
+the repository|git -C
+the claim's place|hash-object
+the claims of the repository|.scope != null
+the processes the claims name|(input_filename)"
+the claims of one process|awk
+the entries that wait|--arg pids
+an entry|.procStart // ""] | join
+an entry's status|.status // ""
+the worker of an entry|.claudeLaunchId == $sid
+who started a worker|has("spawnerScope")
+a transcript|tail
+what a transcript shows|--arg hint
+READS
+  echo '{"name":"no-one"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/no-one.json"
+  chmod 000 "$CLAUDE_CONFIG_DIR/anderton/workers/no-one.json"
+  looks_on 2
+  unread_scans=$(lines "$work/reads/scans")
+  looks_on 3
+  unread_scans=$(($(lines "$work/reads/scans") - unread_scans))
+  rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/no-one.json"
+  check "and while a worker record cannot be read, every look scans ($unread_scans)" [ "$unread_scans" -ge 2 ]
+  check "all without ending the watch or telling anything" eval 'kill -0 "$watcher_pid" && [ ! -s "$work/watch.out" ]'
+  kill "$watcher_pid" 2>/dev/null || true
+  wait "$watcher_pid" 2>/dev/null || true
+fi
+
 rm -f "$watcher_file" "$(holder_path "$(project_root "$watched")" spare)" "$CLAUDE_CONFIG_DIR/anderton/workers/spare-worker.json" \
   "$CLAUDE_CONFIG_DIR/sessions/$p_ws.json" "$CLAUDE_CONFIG_DIR/sessions/$p_wx.json"
 
@@ -3082,13 +3165,14 @@ check "a long report is cut, and says where the whole of it is" eval \
 
 # The watch keeps what it read of the probe while the claim is unchanged, but not a read that failed.
 mkdir -p "$work/once-jq"
-printf '#!/bin/sh\ncase "$*" in *.probe.command*) if [ ! -e "%s" ]; then : > "%s"; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
-  "$work/once-jq/failed" "$work/once-jq/failed" "$(command -v jq)" > "$work/once-jq/jq"
+printf '#!/bin/sh\ncase "$*" in *.probe.command*) if [ ! -e "%s" ]; then : > "%s"; echo "1 touch %s"; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
+  "$work/once-jq/failed" "$work/once-jq/failed" "$work/once-jq/wrong" "$(command -v jq)" > "$work/once-jq/jq"
 chmod +x "$work/once-jq/jq"
 echo news > "$work/probe.mode"
 PATH="$work/once-jq:$PATH" probe_run
 check "a probe whose command could not be read once runs on the next look" \
   eval '[ -e "$work/once-jq/failed" ] && [ "$status" -eq 2 ] && contains "Anderton watch: your probe found something new"'
+check "and nothing the failed read printed is run" [ ! -e "$work/once-jq/wrong" ]
 
 echo 4 > "$bookmark"
 echo fail > "$work/probe.mode"

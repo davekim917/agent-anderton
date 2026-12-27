@@ -384,13 +384,14 @@ still_holds_role() {
     codex) caller_matches_claim "$record" ;;
     *)
       # Judged again only when either file has changed since it last said yes, or the process no longer runs.
-      read_text "$reg"
+      read_text "$reg" || read_failed
       role_files=$text
-      read_text "$record"
+      read_text "$record" || read_failed
       role_files+=$text
       if [ "$role_files" = "$role_confirmed" ] && process_start_matches "$pid" "$role_start"; then return 0; fi
       role_start=$(proc_start "$pid")
-      is_holder "$reg" "$record" && role_confirmed=$role_files
+      # A no is asked twice, since one read that fails says no too, and this ends the watch.
+      { is_holder "$reg" "$record" || is_holder "$reg" "$record"; } && role_confirmed=$role_files
       ;;
   esac
 }
@@ -1067,7 +1068,7 @@ may_have_workers() {
   case $mailbox_scope in '' | *[!A-Za-z0-9:./_-]*) return 0 ;; esac
   for f in "$holders"/workers/*.json; do
     [ -f "$f" ] || continue
-    read_text "$f"
+    read_text "$f" || return 0
     [[ $text =~ $spawner_scope_field ]] && [ "${BASH_REMATCH[2]}" != "$mailbox_scope" ] || return 0
   done
   return 1
@@ -1098,7 +1099,7 @@ scan_inputs() {
   fi
   for f in "$holders"/*.json "$holders"/workers/*.json "$holders"/workers/*.held "$holders"/requests/*.json "$sessions"/*.json; do
     [ -f "$f" ] || continue
-    read_text "$f"
+    read_text "$f" || read_failed
     if [[ $text =~ $other_provider ]]; then return 1; fi
     case $f in "$sessions"/*)
       if [[ $text =~ $waits_on_person ]]; then
@@ -1124,7 +1125,7 @@ session_id_field='"sessionId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]+)"'
 passing_field='"(status|updatedAt|statusUpdatedAt|promptedAt)"[[:space:]]*:[[:space:]]*("[a-z]*"|[0-9]+)'
 reports_by_transcript='"(reportTransport|spawnerProvider)"[[:space:]]*:[[:space:]]*"(transcript|codex)"'
 pid_field='"(pid|hookPid)"[[:space:]]*:[[:space:]]*"?([0-9]+)'
-scan_state="" scanned_state="" scanned_at=0 scans=0
+scan_state="" scanned_state="" scanned_at=0
 # In seconds; nine minutes, since the look that finds it due can come most of a minute later. Tests set a shorter one.
 scan_every=${ANDERTON_SCAN_EVERY:-540}
 
@@ -1164,7 +1165,7 @@ message() {
 next_peer() {
   local slot="" slot_id="" f found=""
   peer="" peer_file=""
-  read_text "$record"
+  read_text "$record" || read_failed
   case $text in *'"peerMessage"'*)
     slot=$(jq -c '.peerMessage // empty' "$record" 2>/dev/null)
     slot_id=$(printf '%s' "$slot" | jq -r '.id // empty' 2>/dev/null)
@@ -1317,11 +1318,12 @@ claim_id_field='"claimId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]+)"'
 emit_statuses() {
   local claim scope w name wsid st last statuses="" mine=""
   [ -n "${ANDERTON_EVENT_COMMAND:-}" ] || return 0
-  read_text "$record"
+  read_text "$record" || read_failed
   if [[ $text =~ $claim_id_field ]]; then
     claim=${BASH_REMATCH[1]}
     for w in "$holders"/workers/*.json; do
-      read_text "$w"
+      [ -f "$w" ] || continue
+      read_text "$w" || read_failed
       case $text in *"$claim"*) mine=1 ;; esac
     done
     if [ -z "$mine" ] && [ ! -s "$status_seen" ]; then return 0; fi
@@ -1353,12 +1355,24 @@ custom_from="" custom_probe="" custom_every=""
 whole_tick=${tick%%.*}
 ANDERTON_AGENTS_MAX_AGE=$((${whole_tick:-0} * 2 / 3))
 export ANDERTON_AGENTS_MAX_AGE
-while still_holds_role; do
+# The marks by which a look skips what the one before it found: the role confirmed, no restart, the state scanned, the
+# probe read. new_look, at the start of each, drops them all unless the look before read everything it asked for, so
+# that nothing is skipped on the strength of a read that failed.
+ANDERTON_LOOK="$watcher.look"
+export -n ANDERTON_LOOK
+note_failed_reads
+new_look() {
+  if ! read_text "$ANDERTON_LOOK" || [ "$text" != ok ]; then
+    role_confirmed="" role_not_restarted="" scanned_state="" custom_from=""
+  fi
+  { printf ok > "$ANDERTON_LOOK"; } 2>/dev/null || true
+}
+while new_look; still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
   # A restart in place can write its new start time after this watch began.
   if [ "$runtime" = claude ] && [ "$role_files" != "$role_not_restarted" ]; then
-    claim_restarted "$record"
-    case $? in 0) rebind "$record" "$pid" || true ;; 1) role_not_restarted=$role_files ;; esac
+    restarted=$(claim_restart_state "$record") || restarted=""
+    case $restarted in yes) rebind "$record" "$pid" || true ;; no) role_not_restarted=$role_files ;; *) read_failed ;; esac
   fi
   clock
   if [ "$runtime" != claude ] && [ "$((now_s - last_liveness_check))" -ge 60 ]; then
@@ -1404,14 +1418,18 @@ while still_holds_role; do
   # With nothing changed since the last scan its answer stands. One is made every scan_every seconds all the same, should
   # something scan_inputs does not read ever decide.
   scan_inputs || scan_state=""
-  if [ "$scan_state" != "$scanned_state" ] || [ "$((now_s - scanned_at))" -ge "$scan_every" ]; then scans=0; fi
-  if [ -z "$scan_state" ] || [ "$scans" -lt 2 ]; then
-    # An answer stands from its second scan on, since a read that fails once can leave a session out without a word; and
-    # never one cut short, or that says what it could not tell.
-    scanned_state=$scan_state scanned_at=$now_s scans=$((scans + 1))
-    now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null) || scans=0
-    case $now in *"(its watch "* | *"=== Background sessions could not be listed"*) scans=0 ;; esac
-    now=$(printf '%s\n' "$now" | grep '^=== ')
+  if [ -z "$scan_state" ] || [ "$scan_state" != "$scanned_state" ] || [ "$((now_s - scanned_at))" -ge "$scan_every" ]; then
+    scanned_state=$scan_state scanned_at=$now_s
+    # Whatever it says on stderr goes into the look's file, so an answer with a complaint is not a whole one either.
+    complaints=$ANDERTON_LOOK
+    [ -w "$complaints" ] || complaints=/dev/null
+    answer=$(cd "$cwd" 2>/dev/null && ANDERTON_LOOK="$ANDERTON_LOOK" ANDERTON_WATCH_CLAIM="$record" \
+      "$scripts/waiting.sh" --blocked 2>>"$complaints") || read_failed
+    now=""
+    while IFS= read -r line; do
+      case $line in '=== '*) now="$now${now:+
+}$line" ;; esac
+    done <<< "$answer"
   fi
   still_holds_role || exit 0
   holds_lock || exit 0
@@ -1442,12 +1460,17 @@ while still_holds_role; do
     elif [ "$source" = codex ]; then
       every=${tick%%.*} probe_dir="$holders/$key.codex-probe"
     else
-      read_text "$record"
+      read_text "$record" || read_failed
       if [ "$text" != "$custom_from" ]; then
-        # A read that fails is made again on the next look.
-        custom_from=""
-        if custom_probe=$(jq -r '.probe.command // empty' "$record" 2>/dev/null) &&
-          custom_every=$(jq -r '.probe.every // 60 | floor' "$record" 2>/dev/null); then custom_from=$text; fi
+        # "<seconds> <command>" from one read, and only from one that succeeded; "0 " for a role without a probe.
+        custom_probe=""
+        if custom=$(jq -r 'if .probe.command then
+            "\(.probe.every // 60 | if type == "number" then floor else 60 end) \(.probe.command)" else "0 " end' "$record" 2>/dev/null) &&
+          [ -n "$custom" ]; then
+          custom_every=${custom%% *} custom_probe=${custom#* } custom_from=$text
+        else
+          read_failed
+        fi
       fi
       probe=$custom_probe every=$custom_every
       [ -n "$probe" ] || continue

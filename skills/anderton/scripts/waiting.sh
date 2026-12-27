@@ -16,6 +16,7 @@ bound_agy=${ANDERTON_AGY_WATCH_CLAIM:-} bound_holder=${ANDERTON_AGY_WATCH_HOLDER
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools waiting.sh
+if [ -n "${ANDERTON_LOOK:-}" ]; then note_failed_reads; fi
 # prompt.sh answers only under a Claude Code Anderton; under Codex or agy the user answers in the session's tab.
 if [ "$(invoking_provider)" = claude ]; then prompt_hint=prompt; else prompt_hint=tab; fi
 
@@ -60,6 +61,8 @@ if [ -n "$bound" ] && { [ -z "$mine" ] || ! [ "$mine" -ef "$bound" ]; }; then
   else
     why="cannot confirm it still serves this role, so it reports no session until it can; if this lasts, run $reclaim again, which restarts it"
   fi
+  # What it could not confirm it asks again on the watch's next look.
+  read_failed
   printf '=== Anderton %s (its watch %s)\n' "$(claim_name "$bound" 2>/dev/null || true)" "$why"
   exit 0
 fi

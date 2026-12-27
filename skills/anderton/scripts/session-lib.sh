@@ -59,10 +59,52 @@ proc_parent() {
   fi
 }
 
-# Sets text to file $1's content and starts no process; empty when it cannot be read.
+# Sets text to file $1's content and starts no process. False, with text empty, when it cannot be read.
 read_text() {
   text=""
-  { IFS= read -r -d '' text < "$1"; } 2>/dev/null || true
+  { IFS= read -r -d '' text || true; } 2>/dev/null < "$1"
+}
+
+# One look of the watch, its waiting.sh included, holds one flag: the file ANDERTON_LOOK says "ok" for as long as
+# everything the look read was read. Only then may the next look skip what this one found (new_look in watch.sh). Emptying
+# the file starts no process and needs no space on the disk, so it works where little else does. Without that variable,
+# nothing is noted.
+read_failed() { if [ -n "${ANDERTON_LOOK:-}" ]; then { : > "$ANDERTON_LOOK"; } 2>/dev/null || true; fi; }
+
+# From here on, a read through jq, git, awk or tail that fails is noted, wherever its caller hides the failure. For the
+# two scripts a look runs in.
+note_failed_reads() {
+  jq() {
+    local arg out exits="" status=0
+    for arg; do case $arg in --) break ;; --*) ;; -*e*) exits=1 ;; esac; done
+    if [ -n "$exits" ]; then
+      # With -e, 1 and 4 are answers: a last value of false or null, which it printed, or none at all.
+      out=$(command jq "$@") || status=$?
+      [ -z "$out" ] || printf '%s\n' "$out"
+      case $status in 0 | 4) ;; 1) [ -n "$out" ] || read_failed ;; *) read_failed ;; esac
+    else
+      command jq "$@" || { status=$?; read_failed; }
+    fi
+    return "$status"
+  }
+  git() {
+    local status=0
+    command git "$@" || status=$?
+    # 128 also says that a folder is in no repository.
+    case $status in 0) ;; 128) if [ "$1" != -C ] || in_repository "$2"; then read_failed; fi ;; *) read_failed ;; esac
+    return "$status"
+  }
+  awk() { command awk "$@" || { read_failed; return 1; }; }
+  tail() { command tail "$@" || { read_failed; return 1; }; }
+}
+in_repository() {
+  local dir=$1
+  [ -d "$dir" ] || return 1
+  while [ -n "$dir" ]; do
+    [ ! -e "$dir/.git" ] || return 0
+    case $dir in */*) dir=${dir%/*} ;; *) return 1 ;; esac
+  done
+  return 1
 }
 
 # Sets now_s to the current time in epoch seconds; bash before 4.2 asks date.
@@ -74,13 +116,13 @@ clock() { printf -v now_s '%(%s)T' -1 2>/dev/null || now_s=$(date +%s); }
 list_blocked_agents() {
   local text at now_s listed staged cache="$holders/.blocked-agents"
   clock
-  read_text "$cache"
+  read_text "$cache" || true
   at=${text%%$'\n'*} blocked_agents=${text#*$'\n'}
   case $at in '' | *[!0-9]*) ;; *)
     if [ "$((now_s - at))" -ge 0 ] && [ "$((now_s - at))" -lt "${ANDERTON_AGENTS_MAX_AGE:-0}" ]; then return 0; fi ;;
   esac
   # Not one pipeline: a listing that fails after printing is no answer, whether or not the caller has pipefail set.
-  listed=$(claude agents --json 2>/dev/null) || return 1
+  listed=$(claude agents --json 2>/dev/null) || { read_failed; return 1; }
   blocked_agents=$(printf '%s' "$listed" |
     jq -ec 'select(type == "array") | map(select(.kind == "background" and .state == "blocked"))' 2>/dev/null) || return 1
   if [ -n "${ANDERTON_AGENTS_MAX_AGE:-}" ] && staged=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
@@ -1279,7 +1321,8 @@ is_holder() {
            or (if $s.startedAt == null then true
                elif $r.startedAt != null then ($s.startedAt | floor) == ($r.startedAt | floor)
                else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
-               end)) then $r.procStart // "" else error("not the holder") end' 2>/dev/null) || return 1
+               end)) then "yes \($r.procStart // "")" else "no" end' 2>/dev/null) || return 1
+  case $claimed in "yes "*) claimed=${claimed#yes } ;; *) return 1 ;; esac
   if [ -n "$claimed" ]; then
     process_start_matches "$(jq -r '.pid // empty' "$2" 2>/dev/null)" "$claimed"
   else
@@ -1297,17 +1340,19 @@ claim_process_live() {
   if [ -n "$claimed" ]; then process_start_matches "$p" "$claimed"; else [ -n "$(proc_age "$p")" ]; fi
 }
 
-# True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:
-# its process was exec'd or restarted in place since it claimed. claim.sh --rebind records the new one. 1 when it has not;
-# more than 1 when that could not be read.
-claim_restarted() {
+# "yes" when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record: its
+# process was exec'd or restarted in place since it claimed. claim.sh --rebind records the new one. "no" when it has not;
+# anything else, or a failure, says that it could not be read.
+claim_restart_state() {
   local p
-  [ "$(record_provider "$1")" = claude ] || return 2
+  [ "$(record_provider "$1")" = claude ] || return 1
   p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
-  [ -n "$p" ] && is_holder "$sessions/$p.json" "$1" || return 2
-  jq -en --slurpfile reg "$sessions/$p.json" --slurpfile rec "$1" '
-    ($reg[0].startedAt | type) == "number" and ($reg[0].startedAt | floor) != (($rec[0].startedAt // -1) | floor)' >/dev/null 2>&1
+  [ -n "$p" ] && is_holder "$sessions/$p.json" "$1" || return 1
+  jq -rn --slurpfile reg "$sessions/$p.json" --slurpfile rec "$1" '
+    if ($reg[0].startedAt | type) == "number" and ($reg[0].startedAt | floor) != (($rec[0].startedAt // -1) | floor)
+    then "yes" else "no" end' 2>/dev/null
 }
+claim_restarted() { [ "$(claim_restart_state "$1")" = yes ]; }
 
 # The mailbox of repository $1's role, or of its scope $2's: one file per message another Anderton sent it, named
 # <19-digit UTC nanoseconds>-<id>.json, so a sorted listing is oldest first. It is keyed like the role's claim file
