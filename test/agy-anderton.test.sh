@@ -77,7 +77,7 @@ eventually() { # eventually <command...>: true once it is, within five seconds
   return 1
 }
 
-export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_WATCH_TICK=0.2
+export HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" ANDERTON_WORKTREES="$tmp/worktrees" ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0.2
 export FAKE="$tmp/fake"
 mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli/presence" "$tmp/bin" "$FAKE" "$CLAUDE_CONFIG_DIR/sessions" \
   "$tmp/guard/plugins/workflow-agents/hooks" "$tmp/repo"
@@ -515,10 +515,8 @@ check "while --mode auto starts one in auto mode, still refusing bypassPermissio
   [ "$(grep -A1 -x -- --settings "$FAKE/start" | tail -n 1 | jq -c .permissions)" = "$no_bypass" ] && contains "(auto)"'
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/auto-claude.json"
 git -C "$repo" worktree remove --force "$ANDERTON_WORKTREES/wt-auto-claude"
-agent_in w9:p5 agy
+agent_in w9:p5 agy idle conv-w9 "$ANDERTON_WORKTREES/wt-lead-agy"
 in_agy "$lead_jobs" --stdin "$tmp/brief.md" "${lead[@]}" -- "$scripts/spawn.sh" --provider agy --model default --effort low lead-agy
-jq -c --arg cwd "$ANDERTON_WORKTREES/wt-lead-agy" '.result.agent.cwd = $cwd' "$FAKE/agent-get.w9:p5" > "$FAKE/agent-get.tmp"
-mv "$FAKE/agent-get.tmp" "$FAKE/agent-get.w9:p5"
 check "and an agy worker" eval '[ "$status" -eq 0 ] && grep -qx -- agy "$FAKE/start" &&
   [ "$(jq -r .spawnerProvider "$CLAUDE_CONFIG_DIR/anderton/workers/lead-agy.json")" = agy ]'
 : > "$FAKE/prompts"
@@ -528,10 +526,6 @@ check "which it directs through the worker's pane" eval '[ "$status" -eq 0 ] && 
 : > "$FAKE/prompts"
 worker_log="$HOME/.gemini/antigravity-cli/brain/conv-w9/.system_generated/logs"
 mkdir -p "$worker_log"
-jq -c '.agyInstance = "conv-w9"' "$CLAUDE_CONFIG_DIR/anderton/workers/lead-agy.json" > "$tmp/lead-agy.json"
-mv "$tmp/lead-agy.json" "$CLAUDE_CONFIG_DIR/anderton/workers/lead-agy.json"
-jq -c '.result.agent.agent_session.value = "conv-w9"' "$FAKE/agent-get.w9:p5" > "$FAKE/agent-get.tmp"
-mv "$FAKE/agent-get.tmp" "$FAKE/agent-get.w9:p5"
 printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"RESULT: done"}' > "$worker_log/transcript_full.jsonl"
 check "whose ended turn its watch stages for the Anderton's inbox listener" \
   eventually grep -qF "agy worker lead-agy ended a turn; read it with worker.sh output lead-agy." "$lead_pending/message"

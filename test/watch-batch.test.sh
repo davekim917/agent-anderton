@@ -10,6 +10,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 scripts="$root/skills/anderton/scripts"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-watch-batch.XXXXXX")
+work=$(cd "$work" && pwd -P)
 sleepers=""
 cleanup() {
   for p in $sleepers; do kill "$p" 2>/dev/null || true; done
