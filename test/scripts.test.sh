@@ -2643,7 +2643,7 @@ check "a session holding no role still sees every blocked session" contains "===
 registry "$p_ww" idle
 
 # While nothing a scan decides by changes, the watch looks again each tick and scans no more. git runs only in a scan.
-spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead
+spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead "$(date +%s)000"
 spawn; p_wx=$pid; session "$p_wx" wx-1 "$watched" spare-worker "$(date +%s)000"
 (cd "$watched" && env CLAUDE_PID="$p_ws" CLAUDE_CODE_SESSION_ID=ws-1 "$scripts/claim.sh" --scope spare >/dev/null)
 jq -nc --arg d "$watched" '{name: "spare-worker", dir: $d, spawner: "spare-lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/spare-worker.json"
@@ -2695,7 +2695,7 @@ rm -f "$watcher_file" "$(holder_path "$(project_root "$watched")" spare)" "$CLAU
 # What no file it reads shows is found by the scan made every so often all the same: here, a blocked session's folder
 # becomes part of the repository.
 mkdir -p "$work/later"
-spawn; p_lt=$pid; session "$p_lt" lt-1 "$work/later" later-tab
+spawn; p_lt=$pid; session "$p_lt" lt-1 "$work/later" later-tab "$(date +%s)000"
 transcript lt-1 "$recent" asking "Before the later question."
 registry "$p_lt" waiting "permission prompt"
 ANDERTON_SCAN_EVERY=1 watch_start wh-1
@@ -2735,8 +2735,8 @@ rm -f "$watcher_file"
 unproc="$work/unproc"
 mkdir -p "$unproc" "$work/other-start"
 git -C "$unproc" init -q
-spawn; p_uh=$pid; session "$p_uh" uh-1 "$unproc" unproc-holder
-spawn; p_ul=$pid; session "$p_ul" ul-1 "$unproc" unproc-lead
+spawn; p_uh=$pid; session "$p_uh" uh-1 "$unproc" unproc-holder "$(date +%s)000"
+spawn; p_ul=$pid; session "$p_ul" ul-1 "$unproc" unproc-lead "$(date +%s)000"
 spawn; p_uw=$pid; session "$p_uw" uw-1 "$unproc" unproc-worker "$(date +%s)000"
 transcript uw-1 "$recent" asking "Before the question."
 registry "$p_uw" waiting "permission prompt"
