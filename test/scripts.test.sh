@@ -2669,8 +2669,8 @@ rm -f "$watcher_file"
 spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead "$(date +%s)000"
 (cd "$watched" && env CLAUDE_PID="$p_ws" CLAUDE_CODE_SESSION_ID=ws-1 "$scripts/claim.sh" --scope spare >/dev/null)
 spare_file=$(holder_path "$(project_root "$watched")" spare)
-mkdir "$work/other-workers"
-mv "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json "$work/other-workers/"
+mkdir "$work/workers-aside"
+mv "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json "$work/workers-aside/"
 jq -nc --arg d "$watched" '{name: "theirs", dir: $d, root: $d, spawnerScope: "lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/theirs.json"
 checks_finished() { # checks_finished: whether the project's watch, once the check is due, runs it (it makes a bookmarks folder)
   local finished="${spare_file%.json}.finished-probe"
@@ -2688,7 +2688,7 @@ check "and runs it once one is its own" checks_finished
 echo '{"name": "half' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
 check "or cannot be read" checks_finished
 rm -f "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json
-mv "$work/other-workers"/*.json "$CLAUDE_CONFIG_DIR/anderton/workers/"
+mv "$work/workers-aside"/*.json "$CLAUDE_CONFIG_DIR/anderton/workers/"
 kill "$p_ws" 2>/dev/null || true
 wait "$p_ws" 2>/dev/null || true
 rm -f "$watcher_file" "$spare_file" "$CLAUDE_CONFIG_DIR/sessions/$p_ws.json"
