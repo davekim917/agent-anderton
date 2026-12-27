@@ -708,10 +708,12 @@ probe_pid=""
 # A probe runs in its own process group, so a watch that ends must end it too; ending the helper frees the lock at once.
 # Its file goes while it still holds the lock, so no later watch's can be the one removed.
 trap '[ -z "$probe_pid" ] || kill -TERM "$probe_pid" 2>/dev/null
+  ! declare -F cleanup_batch_probes >/dev/null 2>&1 || cleanup_batch_probes
   if [ -n "$lock_pid" ]; then
     { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
     kill -TERM "$lock_pid" 2>/dev/null
   fi' EXIT
+trap 'exit 143' TERM HUP INT
 publish_watch() {
   printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
   [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
@@ -771,20 +773,31 @@ coalesce_sec=${ANDERTON_COALESCE_SEC:-2}
 if ! awk -v v="$coalesce_sec" 'BEGIN { exit !(v ~ /^[0-9]+([.][0-9]+)?$/ && v >= 0) }'; then coalesce_sec=2; fi
 coalesce_enabled() { awk -v v="$coalesce_sec" 'BEGIN { exit !(v + 0 > 0) }'; }
 probe_news="" probe_alert="" probe_why="" probe_run="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
-probe_flagged="" probe_flagged_set="" probe_routed=""
+probe_flagged="" probe_flagged_set="" probe_routed="" probe_prev_last=""
 peers=() peer_files=() notice_body=""
 batch_probe_sources=() batch_probe_dirs=() batch_probe_runs=() batch_probe_news=() batch_probe_tolds=()
 batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
-batch_probe_commands=() batch_probe_routed=()
+batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=()
 reset_batch_probes() {
   batch_probe_sources=() batch_probe_dirs=() batch_probe_runs=() batch_probe_news=() batch_probe_tolds=()
   batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
-  batch_probe_commands=() batch_probe_routed=()
+  batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=()
 }
 cleanup_batch_probes() {
-  local r
-  for r in ${batch_probe_runs[@]+"${batch_probe_runs[@]}"}; do
+  local i=0 r d prev
+  while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
+    r=${batch_probe_runs[$i]}
+    d=${batch_probe_dirs[$i]}
+    prev=${batch_probe_prev_lasts[$i]}
     [ -z "$r" ] || rm -rf "$r"
+    if [ -n "$d" ]; then
+      if [ -n "$prev" ]; then
+        printf '%s\n' "$prev" > "$d/last" 2>/dev/null || true
+      else
+        rm -f "$d/last" 2>/dev/null || true
+      fi
+    fi
+    i=$((i + 1))
   done
   reset_batch_probes
 }
@@ -801,6 +814,7 @@ append_batch_probe() {
   batch_probe_commits+=("$probe_commit")
   batch_probe_commands+=("${2:-}")
   batch_probe_routed+=("$probe_routed")
+  batch_probe_prev_lasts+=("$probe_prev_last")
   probe_run=""
 }
 commit_batch_probes() {
@@ -815,7 +829,11 @@ commit_batch_probes() {
     probe_alert=${batch_probe_alerts[$i]}
     probe_why=${batch_probe_whys[$i]}
     probe_commit=${batch_probe_commits[$i]}
-    if ! commit_probe; then rc=1; fi
+    if commit_probe; then
+      batch_probe_dirs[i]="" batch_probe_runs[i]=""
+    else
+      rc=1
+    fi
     i=$((i + 1))
   done
   reset_batch_probes
@@ -823,7 +841,7 @@ commit_batch_probes() {
 }
 filter_replaced_custom_probes() {
   local i=0 cur_cmd=""
-  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=() kro=()
+  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=() kro=() kpl=()
   while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
     if [ "${batch_probe_sources[$i]}" = custom ]; then
       if cur_cmd=$(jq -r '.probe.command // empty' "$record" 2>/dev/null) && [ "$cur_cmd" != "${batch_probe_commands[$i]}" ]; then
@@ -845,6 +863,7 @@ filter_replaced_custom_probes() {
     kc+=("${batch_probe_commits[$i]}")
     kcmd+=("${batch_probe_commands[$i]}")
     kro+=("${batch_probe_routed[$i]}")
+    kpl+=("${batch_probe_prev_lasts[$i]}")
     i=$((i + 1))
   done
   batch_probe_sources=(${ks[@]+"${ks[@]}"})
@@ -859,22 +878,38 @@ filter_replaced_custom_probes() {
   batch_probe_commits=(${kc[@]+"${kc[@]}"})
   batch_probe_commands=(${kcmd[@]+"${kcmd[@]}"})
   batch_probe_routed=(${kro[@]+"${kro[@]}"})
+  batch_probe_prev_lasts=(${kpl[@]+"${kpl[@]}"})
+}
+text_has_human_block() {
+  # shellcheck disable=SC2016 # literal backtick characters in regex classes
+  awk '
+    /waiting on (approval|user input)|blocked on a person/ { found=1; exit 0 }
+    saw_blocked && /[^ \t\r*_#>`~-]/ { found=1; exit 0 }
+    /^[ \t*_#`-]*BLOCKED[*_`]*:[ \t*_#>`~-]*[^ \t\r*_#>`~-]/ { found=1; exit 0 }
+    /^[ \t*_#`-]*BLOCKED[*_`]*:[ \t\r*_#>`~-]*$/ { saw_blocked=1 }
+    END { exit (found ? 0 : 1) }
+  '
 }
 has_fast_human_block() {
   local i=0 out_file
-  # shellcheck disable=SC2016 # literal backtick characters in regex classes
-  local pat='waiting on (approval|user input)|blocked on a person|^[[:space:]*_#`-]*BLOCKED[*_`]*:[[:space:]]*[^[:space:]]'
   while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
     out_file="${batch_probe_runs[$i]}/out"
-    if [ -f "$out_file" ] && grep -qE "$pat" "$out_file" 2>/dev/null; then
+    if [ -f "$out_file" ] && text_has_human_block < "$out_file"; then
       return 0
     fi
-    if printf '%s\n' "${batch_probe_news[$i]}" | grep -qE "$pat"; then
+    if printf '%s\n' "${batch_probe_news[$i]}" | text_has_human_block; then
       return 0
     fi
     i=$((i + 1))
   done
   return 1
+}
+# Returns 0 if file has [key ...] lines, 1 if not, 2 on grep error (fail closed).
+probe_has_keys() {
+  local rc=0
+  grep -q '^\[key ' "$1" 2>/dev/null || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then return "$rc"; fi
+  return 2
 }
 cut_utf8_bytes() {
   python3 -c 'import sys; data = sys.stdin.buffer.read(max(0, int(sys.argv[1]))); sys.stdout.buffer.write(data.decode("utf-8", errors="ignore").encode("utf-8"))' "$1"
@@ -1010,9 +1045,9 @@ if os.WIFSIGNALED(status):
 sys.exit(os.WEXITSTATUS(status))
 '
 run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
-  local p d status=0 fails="" me_start=${watch_token#"$$ "} run_limit=${2:-$probe_timeout}
+  local p d status=0 fails="" key_rc=1 me_start=${watch_token#"$$ "} run_limit=${2:-$probe_timeout}
   probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
-  probe_flagged="" probe_flagged_set="" probe_routed=""
+  probe_flagged="" probe_flagged_set="" probe_routed="" probe_prev_last=""
   mkdir -p "$probe_dir/bookmarks" 2>/dev/null || return 0
   # A run whose watch was killed outright: its supervisor has ended what it started, or will once it notices.
   for d in "$probe_dir"/run.*; do
@@ -1021,6 +1056,7 @@ run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $
   probe_run="$probe_dir/run.$$"
   rm -rf "$probe_run"
   mkdir -p "$probe_run/stage" 2>/dev/null || return 0
+  if [ -f "$probe_dir/last" ]; then probe_prev_last=$(cat "$probe_dir/last" 2>/dev/null || true); fi
   date +%s > "$probe_dir/last"
   [ -n "$me_start" ] && [ "$me_start" != "$watch_token" ] || me_start=$(proc_start $$)
   # Under its supervisor, which ends whatever the probe started: when it is done, on a signal from this watch, and once
@@ -1056,10 +1092,21 @@ run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $
     probe_why=${probe_why:-exit $status with no message}
     probe_commit=1
   fi
-  trap - TERM HUP INT
+  trap 'exit 143' TERM HUP INT
   if [ -s "$probe_run/out" ]; then
-    probe_news=$(cut_utf8_bytes "$probe_out_max" < "$probe_run/out")
-    if [ "$(wc -c < "$probe_run/out")" -gt "$probe_out_max" ] && ! grep -q '^\[key ' "$probe_run/out" 2>/dev/null; then
+    if ! probe_news=$(cut_utf8_bytes "$probe_out_max" < "$probe_run/out"); then
+      rm -rf "$probe_run"
+      probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
+      return 1
+    fi
+    key_rc=0
+    probe_has_keys "$probe_run/out" || key_rc=$?
+    if [ "$key_rc" -ge 2 ]; then
+      rm -rf "$probe_run"
+      probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
+      return 1
+    fi
+    if [ "$(wc -c < "$probe_run/out")" -gt "$probe_out_max" ] && [ "$key_rc" -eq 1 ]; then
       if ! copy_file_atomic "$probe_run/out" "$probe_dir/last-output"; then
         rm -rf "$probe_run"
         probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
@@ -1084,7 +1131,7 @@ run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $
   if [ "$status" = 0 ]; then
     # A run with keyed lines has succeeded only once they are routed (route_probe); one repeating them unrouted, as
     # already told, keeps the count where it was.
-    grep -q '^\[key ' "$probe_run/out" 2>/dev/null || rm -f "$probe_dir/failures"
+    [ "$key_rc" -eq 0 ] || rm -f "$probe_dir/failures"
     return 0
   fi
   count_probe_failure
@@ -1116,11 +1163,26 @@ count_probe_failure() {
 # lines last told are kept in flagged, committed with the run. Runs with any flagged item count. Bookmarks are never
 # held back. What owner.sh says on stderr is logged in route.log.
 route_probe() {
-  local routed why flagged rest fresh n log="$probe_dir/not-routed.log"
-  grep -q '^\[key ' "$probe_run/out" 2>/dev/null || return 0
+  local routed why flagged rest fresh n key_rc=0 log="$probe_dir/not-routed.log"
+  probe_has_keys "$probe_run/out" || key_rc=$?
+  if [ "$key_rc" -eq 1 ]; then return 0; fi
+  if [ "$key_rc" -ge 2 ]; then
+    rm -rf "$probe_run"
+    probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
+    return 1
+  fi
   if ! routed=$("$scripts/owner.sh" --route "$record" < "$probe_run/out" 2> "$probe_run/route-err"); then
     why=$(grep . "$probe_run/route-err" 2>/dev/null | tail -n 1 | cut -c 1-300)
     if [ "${1:-}" != check ]; then
+      if [ "$(wc -c < "$probe_run/out")" -gt "$probe_out_max" ]; then
+        if ! copy_file_atomic "$probe_run/out" "$probe_dir/last-output"; then
+          rm -rf "$probe_run"
+          probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
+          return 1
+        fi
+        probe_news="$probe_news
+(cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
+      fi
       grep '^\[key ' "$probe_run/out" | sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) router failed: /" >> "$log" 2>/dev/null
       probe_news="NOT ROUTED (the router failed: ${why:-no reason given}; hand each [key ...] line to its owner with role-message.sh, and never report one to the user as your own news; they are also in $log):
 $probe_news"
@@ -1157,7 +1219,15 @@ $probe_news"
       printf '%s\n' "$flagged" | sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) /" >> "$log" 2>/dev/null
       tail -n 1000 "$log" > "$log.tmp" 2>/dev/null && mv -f "$log.tmp" "$log"
     fi
-    probe_news=$(printf '%s' "$rest" | cut_utf8_bytes "$probe_out_max")
+    if [ -n "$rest" ]; then
+      if ! probe_news=$(printf '%s' "$rest" | cut_utf8_bytes "$probe_out_max"); then
+        rm -rf "$probe_run"
+        probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
+        return 1
+      fi
+    else
+      probe_news=""
+    fi
     if [ "$(printf '%s' "$rest" | wc -c)" -gt "$probe_out_max" ]; then
       if ! copy_file_atomic "$probe_run/routed-out" "$probe_dir/last-output"; then
         rm -rf "$probe_run"
@@ -1253,7 +1323,7 @@ prepare_notice() {
   local i=0 j=0 n_probes=${#batch_probe_sources[@]} p_dir p_run p_news p_alert
   local fixed_bytes=0 rem=0 avail=0 block="" kept_normal="" nl_norm=""
   local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 header_overhead=0
-  local total_normal=0 min_normal=0 short_min_normal=0 future_min=0 budget_i=0 this_min=0
+  local total_normal=0 min_normal=0 future_min=0 budget_i=0 this_min=0 omitted_spills=0 extra extra_len
 
   # "Anderton notice <36-char-uuid>.\n\n" is 55 bytes.
   if [ "$runtime" = agy ]; then header_overhead=55; fi
@@ -1308,11 +1378,6 @@ $(printf '%s\n' "$new" | cut -f1)
           min_normal=$((min_normal + p_block_len[i]))
         else
           min_normal=$((min_normal + p_ptr_len[i]))
-        fi
-        if [ "${p_block_len[$i]}" -lt "${p_short_len[$i]}" ]; then
-          short_min_normal=$((short_min_normal + p_block_len[i]))
-        else
-          short_min_normal=$((short_min_normal + p_short_len[i]))
         fi
       else
         p_block_len[i]=0
@@ -1374,7 +1439,7 @@ $(printf '%s\n' "$new" | cut -f1)
 
   rem=$((notice_max_bytes - fixed_bytes))
   if [ "$rem" -lt 0 ]; then rem=0; fi
-  if [ "$has_normal" -eq 1 ] && [ "$total_normal" -gt "$rem" ] && [ "$min_normal" -gt "$rem" ] && [ "$short_min_normal" -le "$rem" ]; then
+  if [ "$has_normal" -eq 1 ] && [ "$total_normal" -gt "$rem" ] && [ "$min_normal" -gt "$rem" ]; then
     i=0
     while [ "$i" -lt "$n_probes" ]; do
       if [ -n "${p_normal[$i]}" ]; then
@@ -1436,19 +1501,43 @@ $(printf '%s\n' "$new" | cut -f1)
       avail=$((budget_i - ptr_len - 1))
       if [ "$avail" -gt 0 ]; then
         local cut_part chunk
-        cut_part=$(printf '%s' "$nl_norm" | cut_utf8_bytes "$avail")
+        if ! cut_part=$(printf '%s' "$nl_norm" | cut_utf8_bytes "$avail"); then return 1; fi
         chunk="${cut_part}
 ${ptr}"
         kept_normal="${kept_normal}${chunk}"
         rem=$((rem - $(byte_len "$chunk")))
-      else
+      elif [ "$ptr_len" -le "$rem" ]; then
         kept_normal="${kept_normal}${ptr}"
         rem=$((rem - ptr_len))
-        if [ "$rem" -lt 0 ]; then rem=0; fi
+      else
+        omitted_spills=$((omitted_spills + 1))
       fi
     fi
     i=$((i + 1))
   done
+  if [ "$omitted_spills" -gt 0 ] && [ "$rem" -gt 0 ]; then
+    extra="($omitted_spills more probe output(s) saved to last-output)
+"
+    extra_len=$(byte_len "$extra")
+    if [ "$extra_len" -le "$rem" ]; then
+      kept_normal="${kept_normal}${extra}"
+      rem=$((rem - extra_len))
+    else
+      extra="(+$omitted_spills cut)
+"
+      extra_len=$(byte_len "$extra")
+      if [ "$extra_len" -le "$rem" ]; then
+        kept_normal="${kept_normal}${extra}"
+        rem=$((rem - extra_len))
+      elif [ "$rem" -ge 2 ]; then
+        if extra=$(printf '%s' "(+$omitted_spills cut)" | cut_utf8_bytes "$((rem - 1))"); then
+          kept_normal="${kept_normal}${extra}
+"
+          rem=0
+        fi
+      fi
+    fi
+  fi
 
   notice_body=""
   i=0

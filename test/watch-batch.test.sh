@@ -60,6 +60,10 @@ if [ "${FAKE_OWNER_MODE:-}" = forward ]; then
   grep -v '^\[key example:other\]'
   exit 0
 fi
+if [ "${FAKE_OWNER_MODE:-}" = fail ]; then
+  echo "simulated router outage" >&2
+  exit 1
+fi
 exec "$(dirname "$0")/real-owner.sh" "$@"
 EOF
 chmod +x "$fake_bin/watch.sh" "$fake_bin/claude-worker.py" "$fake_bin/owner.sh" "$fake_bin/real-owner.sh"
@@ -380,9 +384,11 @@ EOF
 chmod +x "$work/route-probe.sh"
 # Ownership map intentionally missing so owner.sh flags the keyed line NOT ROUTED.
 write_codex_claim "$(jq -nc --arg c "$work/route-probe.sh" '{command:$c, every:60}')"
-run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=600 FAKE_NOTICE_ACK=0 || true
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=1000 FAKE_NOTICE_ACK=0 || true
 check_d_route() {
-  grep -qF "NOT ROUTED (" "$pending/message" &&
+  [ -f "$pending/message" ] &&
+    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le 1000 ] &&
+    grep -qF "NOT ROUTED (" "$pending/message" &&
     grep -qF "UNCUT-ROUTING-MARKER-ALPHA-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ" "$pending/message" &&
     grep -qF "last-output" "$pending/message" &&
     [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
@@ -489,7 +495,7 @@ reset_state
 spawn; p_clf=$pid
 clf_sid="claude-stderr-fail"
 clf_claim="$CLAUDE_CONFIG_DIR/anderton/$key.json"
-clf_reported="$CLAUDE_CONFIG_DIR/anderton/$key.$clf_sid.reported"
+clf_reported="$CLAUDE_CONFIG_DIR/anderton/$key.$p_clf.reported"
 clf_transcript="$CLAUDE_CONFIG_DIR/projects/example/$clf_sid.jsonl"
 mkdir -p "$(dirname "$clf_transcript")"
 jq -nc --argjson pid "$p_clf" --arg sid "$clf_sid" --arg cwd "$repo_root" \
@@ -526,7 +532,6 @@ check_h_failed() {
     [ ! -e "$mailbox/.attempt-clf-peer" ]
 }
 assert_ok "(h) Claude aborted stderr write leaves blockers, probe bookmarks, and peer attempts uncommitted" check_h_failed
-echo 0 > "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe/last"
 set +e
 jq -nc --arg sid "$clf_sid" --arg cwd "$repo_root" --arg t "$clf_transcript" \
   '{session_id:$sid, cwd:$cwd, transcript_path:$t, hook_event_name:"Stop"}' |
@@ -536,6 +541,7 @@ set -e
 check_h_replay() {
   [ "$clf_ok_rc" -eq 2 ] &&
     grep -qF "=== clf-block" "$work/clf-ok.out" &&
+    grep -qF "=== clf-block" "$clf_reported" &&
     grep -qF "Worker w1 has been idle 25m" "$work/clf-ok.out" &&
     grep -qF "Peer message clf-peer" "$work/clf-ok.out" &&
     [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe/bookmarks/finished-w1" ] &&
@@ -550,6 +556,8 @@ real_jq=$(command -v jq)
 real_mktemp=$(command -v mktemp)
 real_cp=$(command -v cp)
 real_mv=$(command -v mv)
+real_python3=$(command -v python3)
+real_grep=$(command -v grep)
 cat > "$fault_bin/jq" <<EOF
 #!/usr/bin/env bash
 if [ -e "$work/fail-peer2-text" ]; then
@@ -602,7 +610,25 @@ if [ -e "$work/fail-mv-peer1" ]; then
 fi
 exec "$real_mv" "\$@"
 EOF
-chmod +x "$fault_bin/jq" "$fault_bin/mktemp" "$fault_bin/cp" "$fault_bin/mv"
+cat > "$fault_bin/python3" <<EOF
+#!/usr/bin/env bash
+if [ -e "$work/fail-cut-utf8" ]; then
+  case "\$*" in
+    *sys.stdin.buffer.read*) exit 1 ;;
+  esac
+fi
+exec "$real_python3" "\$@"
+EOF
+cat > "$fault_bin/grep" <<EOF
+#!/usr/bin/env bash
+if [ -e "$work/fail-key-grep" ]; then
+  case "\$*" in
+    *"^\\[key "*) exit 2 ;;
+  esac
+fi
+exec "$real_grep" "\$@"
+EOF
+chmod +x "$fault_bin/jq" "$fault_bin/mktemp" "$fault_bin/cp" "$fault_bin/mv" "$fault_bin/python3" "$fault_bin/grep"
 
 reset_state
 write_codex_claim null
@@ -611,7 +637,9 @@ put_peer "fail-body-2" "FULL-BODY-TWO"
 : > "$work/fail-peer2-text"
 PATH="$fault_bin:$PATH" run_codex_watch_until 40 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
 check_i_fail_closed() {
-  ! grep -qF "fail-body-2" "$pending/peers" 2>/dev/null &&
+  [ -f "$pending/peers" ] &&
+    grep -qF "fail-body-1" "$pending/peers" &&
+    ! grep -qF "fail-body-2" "$pending/peers" &&
     ls "$mailbox"/*-fail-body-2.json >/dev/null 2>&1
 }
 assert_ok "(i) failed second peer body read keeps peer-2 queued and unstaged" check_i_fail_closed
@@ -731,6 +759,13 @@ python3 -c 'print("P" * 6500); print("w1 (Codex t) is waiting on approval. Open 
 run_codex_watch_until 40 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
 assert_ok "(l) approval text past byte 6000 prevents starting slow custom probe" check_l_gated
 
+reset_state
+rm -f "$work/gate-probe.ran"
+write_codex_claim "$(jq -nc --arg c "$work/gate-probe.sh" '{command:$c, every:60}')"
+printf 'Worker w1 report:\nBLOCKED:\nI need a decision on the next line.\n' > "$FAKE_FINISHED_OUT"
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(l) multi-line BLOCKED: report prevents starting slow custom probe" check_l_gated
+
 # (m) 3 spilling probes strictly obey ANDERTON_NOTICE_MAX_BYTES on Codex and agy (including agy's 55-byte prefix).
 cat > "$work/spill-custom.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -781,6 +816,24 @@ check_m_agy() {
 }
 assert_ok "(m) 3 spills on agy obey ANDERTON_NOTICE_MAX_BYTES=900 including agy notice prefix" check_m_agy
 rm -rf "$agy_pending" "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
+
+reset_state
+write_codex_claim "$(jq -nc --arg c "$work/spill-custom.sh" '{command:$c, every:60}')"
+printf '%s\n' "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json" > "$FAKE_CODEX_WORKERS"
+printf '{"name":"w1","provider":"codex"}\n' > "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
+python3 -c 'print("C" * 700)' > "$FAKE_CODEX_OUT"
+python3 -c 'print("F" * 700)' > "$FAKE_FINISHED_OUT"
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=400 FAKE_NOTICE_ACK=0 || true
+check_m_tiny() {
+  [ -f "$pending/message" ] &&
+    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le 400 ] &&
+    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/last-output" ] &&
+    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe/last-output" ] &&
+    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
+    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message"
+}
+assert_ok "(m) 3 spills under tight 400-byte cap obey cap and write all 3 last-output files" check_m_tiny
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
 
 # (n) Final peer block always has a blank-line boundary before the next section (with and without reply command).
 reset_state
@@ -869,6 +922,80 @@ check_o_jq_done() {
     [ "$(wc -l < "$o_jq_log" | tr -d ' ')" -eq 1 ]
 }
 assert_ok "(o) retry after claim-read fault commits custom probe bookmark without duplicate submission" check_o_jq_done
+
+# (p) Failed cut_utf8_bytes on non-empty probe output fails closed and never advances bookmarks.
+reset_state
+cat > "$work/cut-probe.sh" <<EOF
+#!/usr/bin/env bash
+: > "$work/cut-probe.ran"
+printf 'bm-cut\n' > "\$ANDERTON_PROBE_STAGE/cut-bm"
+echo "CUT-MUST-NOT-DISAPPEAR"
+EOF
+chmod +x "$work/cut-probe.sh"
+cut_probe_done() {
+  [ -e "$work/cut-probe.ran" ] && ! ls -d "$CLAUDE_CONFIG_DIR/anderton/$key.probe"/run.* >/dev/null 2>&1
+}
+rm -f "$work/cut-probe.ran"
+: > "$work/fail-cut-utf8"
+write_codex_claim "$(jq -nc --arg c "$work/cut-probe.sh" '{command:$c, every:60}')"
+PATH="$fault_bin:$PATH" run_codex_watch_until 100 cut_probe_done ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+rm -f "$work/fail-cut-utf8"
+check_p_cut_fail() {
+  [ -e "$work/cut-probe.ran" ] &&
+    [ ! -d "$pending" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/cut-bm" ]
+}
+assert_ok "(p) failed cut_utf8_bytes on non-empty output never commits bookmark" check_p_cut_fail
+
+# (q) Failed key-scan grep (exit 2) on oversized keyed output fails closed with no raw spill leak.
+reset_state
+cat > "$work/keygrep-probe.sh" <<EOF
+#!/usr/bin/env bash
+: > "$work/keygrep-probe.ran"
+printf 'bm-grep\n' > "\$ANDERTON_PROBE_STAGE/grep-bm"
+printf '[key example:other] FOREIGN-SECRET-LEAK\n'
+python3 -c 'print("G" * 6200)'
+EOF
+chmod +x "$work/keygrep-probe.sh"
+keygrep_probe_done() {
+  [ -e "$work/keygrep-probe.ran" ] && ! ls -d "$CLAUDE_CONFIG_DIR/anderton/$key.probe"/run.* >/dev/null 2>&1
+}
+rm -f "$work/keygrep-probe.ran"
+: > "$work/fail-key-grep"
+write_codex_claim "$(jq -nc --arg c "$work/keygrep-probe.sh" '{command:$c, every:60}')"
+PATH="$fault_bin:$PATH" FAKE_OWNER_MODE=forward run_codex_watch_until 100 keygrep_probe_done ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+rm -f "$work/fail-key-grep"
+check_q_grep_fail() {
+  [ -e "$work/keygrep-probe.ran" ] &&
+    [ ! -d "$pending" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/grep-bm" ]
+}
+assert_ok "(q) failed key-scan grep (exit 2) prevents raw spill leak and bookmark commit" check_q_grep_fail
+
+# (r) Router failure on oversized keyed output writes last-output with full tail and keeps bookmark pre-ack.
+reset_state
+cat > "$work/rtfail-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'bm-rtfail\n' > "$ANDERTON_PROBE_STAGE/rtfail-bm"
+printf '[key example:other] KEYED-ITEM\n'
+python3 -c 'print("R" * 6200)'
+printf 'LOCAL-TAIL-SURVIVES\n'
+EOF
+chmod +x "$work/rtfail-probe.sh"
+write_codex_claim "$(jq -nc --arg c "$work/rtfail-probe.sh" '{command:$c, every:60}')"
+FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+check_r_router_fail() {
+  [ -f "$pending/message" ] &&
+    grep -qF "NOT ROUTED (the router failed:" "$pending/message" &&
+    grep -qF "$key.probe/last-output" "$pending/message" &&
+    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
+    grep -qF "LOCAL-TAIL-SURVIVES" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rtfail-bm" ]
+}
+assert_ok "(r) router failure on oversized keyed output preserves tail in last-output pre-ack" check_r_router_fail
+FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
+assert_ok "(r) router-fail bookmark commits after ack" test -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rtfail-bm"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-batch check(s) failed"
