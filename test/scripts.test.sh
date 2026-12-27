@@ -2658,6 +2658,20 @@ check "so the next one to ask sees a session blocked by then" contains '"bg-late
 echo '[]' > "$FAKE_AGENTS"
 out=$(list_agents)
 check "whose answer the ones after it read while it is fresh" contains '"bg-late"'
+echo '[{"kind":"background","name":"bg-new","sessionId":"bg-new","cwd":"/","state":"blocked"}]' > "$FAKE_AGENTS"
+for cached in "$(date +%s)" "$(date +%s)
+" "$(date +%s)
+[{\"name\":\"bg-la" "$(date +%s)
+[{\"name\":\"bg-la
+" "$(($(date +%s) - 20))
+[]
+"; do
+  printf '%s' "$cached" > "$agents_cache"
+  out=$(list_agents)
+  check "but not one cut off, or 20 seconds old though the watch looks once a minute ($(printf '%s' "$cached" | tr '\n' '|' | cut -c1-30))" \
+    contains '"bg-new"'
+done
+echo '[]' > "$FAKE_AGENTS"
 rm -f "$agents_cache"
 PATH="$work/bad-listing:$PATH" watch_start wh-1
 for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
@@ -2685,8 +2699,12 @@ checks_finished() { # checks_finished: whether the project's watch, once the che
 check "a project's watch leaves out the check for finished workers while every worker is another's" eval '! checks_finished && [ -s "${spare_file%.json}.finished-probe/last" ]'
 jq -nc --arg d "$watched" '{name: "ours", dir: $d, root: $d, spawnerScope: "spare"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
 check "and runs it once one is its own" checks_finished
-echo '{"name": "half' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
-check "or cannot be read" checks_finished
+printf '{"worktree":true,"spawnerScope":"lead"}{' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
+check "or is not whole JSON, whatever scope it seems to name" checks_finished
+rm -f "$watcher_file" "${spare_file%.json}.finished-probe/last"
+ANDERTON_PROBE_FAILURES=1 watch_start ws-1
+for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+check "and its holder hears that the check fails" grep -q "probe failing: " "$work/watch.out"
 rm -f "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json
 mv "$work/workers-aside"/*.json "$CLAUDE_CONFIG_DIR/anderton/workers/"
 kill "$p_ws" 2>/dev/null || true

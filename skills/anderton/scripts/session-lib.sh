@@ -59,32 +59,29 @@ proc_parent() {
   fi
 }
 
-# Sets text to file $1's content and starts no process. False, with text empty, when it cannot be read.
-read_text() {
-  text=""
-  { IFS= read -r -d '' text || true; } 2>/dev/null < "$1"
-}
-
 # Sets now_s to the current time in epoch seconds; bash before 4.2 asks date.
 clock() { printf -v now_s '%(%s)T' -1 2>/dev/null || now_s=$(date +%s); }
 
 # Sets blocked_agents to the background sessions `claude agents` lists as blocked, a JSON array; fails when it could not
 # list them. Listing starts Claude Code, so every watch of this Claude home reads one answer until it is
-# ANDERTON_AGENTS_MAX_AGE seconds old; without that variable, each call asks.
+# ANDERTON_AGENTS_MAX_AGE seconds old, 20 at most; without that variable, each call asks.
 list_blocked_agents() {
-  local text at now_s listed staged cache="$holders/.blocked-agents"
+  local at="" now_s listed staged cache="$holders/.blocked-agents" max_age=${ANDERTON_AGENTS_MAX_AGE:-0}
   clock
-  read_text "$cache" || true
-  at=${text%%$'\n'*} blocked_agents=${text#*$'\n'}
-  case $at in '' | *[!0-9]*) ;; *)
-    if [ "$((now_s - at))" -ge 0 ] && [ "$((now_s - at))" -lt "${ANDERTON_AGENTS_MAX_AGE:-0}" ]; then return 0; fi ;;
-  esac
+  [ "$max_age" -le 20 ] || max_age=20
+  # The time, then the array, a line each: anything less than both whole is no answer.
+  if { IFS= read -r at && IFS= read -r blocked_agents; } 2>/dev/null < "$cache"; then
+    case $at in '' | *[!0-9]*) ;; *)
+      if [ "$((now_s - at))" -ge 0 ] && [ "$((now_s - at))" -lt "$max_age" ] &&
+        printf '%s' "$blocked_agents" | jq -e 'type == "array"' >/dev/null 2>&1; then return 0; fi ;;
+    esac
+  fi
   # Not one pipeline: a listing that fails after printing is no answer, whether or not the caller has pipefail set.
   listed=$(claude agents --json 2>/dev/null) || return 1
   blocked_agents=$(printf '%s' "$listed" |
     jq -ec 'select(type == "array") | map(select(.kind == "background" and .state == "blocked"))' 2>/dev/null) || return 1
   if [ -n "${ANDERTON_AGENTS_MAX_AGE:-}" ] && staged=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
-    if ! printf '%s\n%s' "$now_s" "$blocked_agents" > "$staged" || ! mv -f "$staged" "$cache"; then rm -f "$staged"; fi
+    if ! printf '%s\n%s\n' "$now_s" "$blocked_agents" > "$staged" || ! mv -f "$staged" "$cache"; then rm -f "$staged"; fi
   fi
 }
 

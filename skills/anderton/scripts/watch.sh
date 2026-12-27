@@ -1041,20 +1041,17 @@ probe_last() {
   printf '%s\n' "$last"
 }
 
-# Whether a worker record could be this role's, read afresh each time: each names the project whose Anderton started it, and
-# one that names another project, or the repository's role, is never a project's. waiting.sh decides which are; a record
-# that cannot be read could be.
+# Whether a worker record could be this role's, asked afresh each time: each names the project whose Anderton started it,
+# and one that names another project, or the repository's role, is never a project's. waiting.sh decides which are; a
+# record that is not whole JSON could be.
 may_have_workers() {
   local f
-  case $mailbox_scope in '' | *[!A-Za-z0-9:./_-]*) return 0 ;; esac
-  for f in "$holders"/workers/*.json; do
-    [ -f "$f" ] || continue
-    read_text "$f" || return 0
-    [[ $text =~ $spawner_scope_field ]] && [ "${BASH_REMATCH[2]}" != "$mailbox_scope" ] || return 0
-  done
-  return 1
+  local -a records=()
+  [ -n "$mailbox_scope" ] || return 0
+  for f in "$holders"/workers/*.json; do if [ -f "$f" ]; then records+=("$f"); fi; done
+  [ "${#records[@]}" -gt 0 ] || return 1
+  ! jq -en --arg scope "$mailbox_scope" 'all(inputs; has("spawnerScope") and .spawnerScope != $scope)' "${records[@]}" >/dev/null 2>&1
 }
-spawner_scope_field='"spawnerScope"[[:space:]]*:[[:space:]]*(null|"([^"]*)")'
 # True when the probe $source is known to find nothing, so it need not run. A run after failed ones ends their count.
 nothing_to_tell() {
   [ ! -e "$probe_dir/failures" ] || return 1
