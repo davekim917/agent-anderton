@@ -4599,31 +4599,32 @@ set +e
 out=$(watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" 2>&1)
 status=$?
 set -e
-check "a due custom probe runs before a more recently checked Codex probe" eval \
-  '[ "$status" -eq 2 ] && contains "item " && ! contains "Codex milestone"'
+check "a due custom probe and a due Codex probe both report in the same wake" eval \
+  '[ "$status" -eq 2 ] && contains "item " && contains "Codex milestone"'
 
-# A session already blocked is reported at once, never held behind a Codex sweep that can run for minutes.
+# A session already blocked is reported at once, never held behind a slow custom probe that can run for minutes.
 cat >"$scheduler/waiting.sh" <<'FAKE'
 #!/usr/bin/env bash
 case $1 in
-  --codex-workers) echo worker.json ;;
   --blocked) echo "=== held-worker  /elsewhere  (waiting: permission, since 2026-01-01T00:00:00Z)" ;;
 esac
 FAKE
-cat >"$scheduler/codex-workers.sh" <<FAKE
+cat >"$work/slow-custom.sh" <<FAKE
 #!/usr/bin/env bash
-: >"$work/codex-sweep.ran"
+: >"$work/custom-probe.ran"
 sleep 5
-echo "Codex milestone"
+echo "Slow custom item"
 FAKE
-echo 0 >"${probe_record%.json}.codex-probe/last"
-date +%s >"$probe_dir/last"
+chmod +x "$work/slow-custom.sh"
+probe_claim --probe "$work/slow-custom.sh"
+echo 0 >"$probe_dir/last"
 set +e
 out=$(watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" 2>&1)
 status=$?
 set -e
-check "the watch reports a blocked session without running a due Codex sweep first" eval \
-  '[ "$status" -eq 2 ] && contains "=== held-worker" && [ ! -e "$work/codex-sweep.ran" ]'
+check "the watch reports a blocked session without running a due slow custom probe first" eval \
+  '[ "$status" -eq 2 ] && contains "=== held-worker" && [ ! -e "$work/custom-probe.ran" ]'
+probe_claim --probe "$work/probe.sh"
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/sched-codex.json"
 
 # retire.sh keeps what git worktree remove would delete, whatever git's display settings say, and a worktree git

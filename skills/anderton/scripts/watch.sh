@@ -761,9 +761,112 @@ printf -v finished_probe 'ANDERTON_WATCH_CLAIM=%q ANDERTON_AGY_WATCH_CLAIM=%q %q
   "${ANDERTON_AGY_WATCH_CLAIM:-}" "$scripts/waiting.sh"
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
+fast_probe_timeout=${ANDERTON_FAST_PROBE_TIMEOUT:-15}
 probe_fail_at=${ANDERTON_PROBE_FAILURES:-3}
+max_batch_peers=${ANDERTON_MAX_BATCH_PEERS:-20}
+case $max_batch_peers in '' | *[!0-9]* | 0) max_batch_peers=20 ;; esac
+notice_max_bytes=${ANDERTON_NOTICE_MAX_BYTES:-24000}
+case $notice_max_bytes in '' | *[!0-9]* | 0) notice_max_bytes=24000 ;; esac
+coalesce_sec=${ANDERTON_COALESCE_SEC:-2}
+if ! awk -v v="$coalesce_sec" 'BEGIN { exit !(v ~ /^[0-9]+([.][0-9]+)?$/ && v >= 0) }'; then coalesce_sec=2; fi
+coalesce_enabled() { awk -v v="$coalesce_sec" 'BEGIN { exit !(v + 0 > 0) }'; }
 probe_news="" probe_alert="" probe_why="" probe_run="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
 probe_flagged="" probe_flagged_set=""
+peers=() peer_files=() notice_body=""
+batch_probe_sources=() batch_probe_dirs=() batch_probe_runs=() batch_probe_news=() batch_probe_tolds=()
+batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
+batch_probe_commands=()
+reset_batch_probes() {
+  batch_probe_sources=() batch_probe_dirs=() batch_probe_runs=() batch_probe_news=() batch_probe_tolds=()
+  batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
+  batch_probe_commands=()
+}
+cleanup_batch_probes() {
+  local r
+  for r in ${batch_probe_runs[@]+"${batch_probe_runs[@]}"}; do
+    [ -z "$r" ] || rm -rf "$r"
+  done
+  reset_batch_probes
+}
+append_batch_probe() {
+  batch_probe_sources+=("$1")
+  batch_probe_dirs+=("$probe_dir")
+  batch_probe_runs+=("$probe_run")
+  batch_probe_news+=("$probe_news")
+  batch_probe_tolds+=("$probe_told")
+  batch_probe_flaggeds+=("$probe_flagged")
+  batch_probe_flagged_sets+=("$probe_flagged_set")
+  batch_probe_alerts+=("$probe_alert")
+  batch_probe_whys+=("$probe_why")
+  batch_probe_commits+=("$probe_commit")
+  batch_probe_commands+=("${2:-}")
+  probe_run=""
+}
+commit_batch_probes() {
+  local i=0 rc=0
+  while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
+    probe_dir=${batch_probe_dirs[$i]}
+    probe_run=${batch_probe_runs[$i]}
+    probe_news=${batch_probe_news[$i]}
+    probe_told=${batch_probe_tolds[$i]}
+    probe_flagged=${batch_probe_flaggeds[$i]}
+    probe_flagged_set=${batch_probe_flagged_sets[$i]}
+    probe_alert=${batch_probe_alerts[$i]}
+    probe_why=${batch_probe_whys[$i]}
+    probe_commit=${batch_probe_commits[$i]}
+    if ! commit_probe; then rc=1; fi
+    i=$((i + 1))
+  done
+  reset_batch_probes
+  return "$rc"
+}
+filter_replaced_custom_probes() {
+  local i=0 cur_cmd=""
+  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=()
+  while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
+    if [ "${batch_probe_sources[$i]}" = custom ]; then
+      cur_cmd=$(jq -r '.probe.command // empty' "$record" 2>/dev/null)
+      if [ "$cur_cmd" != "${batch_probe_commands[$i]}" ]; then
+        rm -rf "${batch_probe_runs[$i]}"
+        rm -f "${batch_probe_dirs[$i]}/failures" "${batch_probe_dirs[$i]}/told"
+        i=$((i + 1))
+        continue
+      fi
+    fi
+    ks+=("${batch_probe_sources[$i]}")
+    kd+=("${batch_probe_dirs[$i]}")
+    kr+=("${batch_probe_runs[$i]}")
+    kn+=("${batch_probe_news[$i]}")
+    kt+=("${batch_probe_tolds[$i]}")
+    kf+=("${batch_probe_flaggeds[$i]}")
+    kfs+=("${batch_probe_flagged_sets[$i]}")
+    ka+=("${batch_probe_alerts[$i]}")
+    kw+=("${batch_probe_whys[$i]}")
+    kc+=("${batch_probe_commits[$i]}")
+    kcmd+=("${batch_probe_commands[$i]}")
+    i=$((i + 1))
+  done
+  batch_probe_sources=(${ks[@]+"${ks[@]}"})
+  batch_probe_dirs=(${kd[@]+"${kd[@]}"})
+  batch_probe_runs=(${kr[@]+"${kr[@]}"})
+  batch_probe_news=(${kn[@]+"${kn[@]}"})
+  batch_probe_tolds=(${kt[@]+"${kt[@]}"})
+  batch_probe_flaggeds=(${kf[@]+"${kf[@]}"})
+  batch_probe_flagged_sets=(${kfs[@]+"${kfs[@]}"})
+  batch_probe_alerts=(${ka[@]+"${ka[@]}"})
+  batch_probe_whys=(${kw[@]+"${kw[@]}"})
+  batch_probe_commits=(${kc[@]+"${kc[@]}"})
+  batch_probe_commands=(${kcmd[@]+"${kcmd[@]}"})
+}
+has_fast_human_block() {
+  local n
+  for n in ${batch_probe_news[@]+"${batch_probe_news[@]}"}; do
+    if printf '%s\n' "$n" | grep -qE 'waiting on (approval|user input)|blocked on a person'; then
+      return 0
+    fi
+  done
+  return 1
+}
 stage_moves() { # true when this run's stage would change a bookmark
   local f
   for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
@@ -878,8 +981,8 @@ if os.WIFSIGNALED(status):
     sys.exit(128 + os.WTERMSIG(status))
 sys.exit(os.WEXITSTATUS(status))
 '
-run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
-  local p d status=0 fails="" me_start=${watch_token#"$$ "}
+run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $probe_why, $probe_run and $probe_commit
+  local p d status=0 fails="" me_start=${watch_token#"$$ "} run_limit=${2:-$probe_timeout}
   probe_news="" probe_alert="" probe_why="" probe_commit="" probe_told="" probe_counted="" probe_repeat=""
   probe_flagged="" probe_flagged_set=""
   mkdir -p "$probe_dir/bookmarks" 2>/dev/null || return 0
@@ -897,7 +1000,7 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
   # group of its own, so nothing aimed at this watch's group ends it first.
   set -m
   (cd "$cwd" && ANDERTON_PROBE_STATE="$probe_dir/bookmarks" ANDERTON_PROBE_STAGE="$probe_run/stage" ANDERTON_REPORTED_BLOCKS="$reported" \
-    exec python3 -c "$probe_supervisor" "$$" "$me_start" "$probe_timeout" "$1") \
+    exec python3 -c "$probe_supervisor" "$$" "$me_start" "$run_limit" "$1") \
     < /dev/null > "$probe_run/out" 2> "$probe_run/err" &
   p=$!
   set +m
@@ -909,7 +1012,7 @@ run_probe() { # run_probe <command>: sets $probe_news, $probe_alert, $probe_why,
   # 124 and 125 are the supervisor's: a timeout, and any other run it ended before the probe did. A probe that exits
   # either itself reads the same. Neither commits what the run staged.
   if [ "$status" -eq 124 ] || [ "$status" -eq 125 ]; then
-    if [ "$status" -eq 124 ]; then probe_why="timed out after ${probe_timeout}s"; else probe_why="ended before the probe finished"; fi
+    if [ "$status" -eq 124 ]; then probe_why="timed out after ${run_limit}s"; else probe_why="ended before the probe finished"; fi
     status=timeout
     # What it printed before it hung comes back unchanged next run, with its bookmark never moved: told once by the
     # failure alert rather than on every run.
@@ -1010,12 +1113,14 @@ $probe_news"
       probe_news=$fresh
     fi
   else
+    # Persist full post-routing output for this role so batch-cap spills never resurface forwarded items.
+    printf '%s\n' "$routed" > "$probe_run/routed-out" 2>/dev/null || true
     rest=$(printf '%s\n' "$routed" | grep -vE '^NOT (ROUTED|FORWARDED) \(') || rest=""
     if [ -n "$flagged" ]; then
       printf '%s\n' "$flagged" | sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) /" >> "$log" 2>/dev/null
       tail -n 1000 "$log" > "$log.tmp" 2>/dev/null && mv -f "$log.tmp" "$log"
     fi
-    probe_news=$(printf '%s' "$rest" | head -c "$probe_out_max")
+    probe_news=$(printf '%s' "$rest" | cut_utf8_bytes "$probe_out_max")
     if [ "$(printf '%s' "$rest" | wc -c)" -gt "$probe_out_max" ]; then
       printf '%s\n' "$routed" > "$probe_dir/last-output"
       probe_news="$probe_news
@@ -1039,17 +1144,21 @@ $probe_news}"; fi
 commit_probe() {
   local f
   [ -n "$probe_run" ] || return 0
-  if [ -n "$probe_told" ]; then printf '%s\n' "$probe_told" > "$probe_dir/told"; fi
+  if [ -n "$probe_told" ]; then printf '%s\n' "$probe_told" > "$probe_dir/told" || return 1; fi
   if [ -n "$probe_flagged_set" ]; then
-    if [ -n "$probe_flagged" ]; then printf '%s\n' "$probe_flagged" > "$probe_dir/flagged"; else rm -f "$probe_dir/flagged"; fi
+    if [ -n "$probe_flagged" ]; then
+      printf '%s\n' "$probe_flagged" > "$probe_dir/flagged" || return 1
+    else
+      rm -f "$probe_dir/flagged" || return 1
+    fi
   fi
-  if [ -n "$probe_alert" ]; then printf '%s\n' "$probe_why" > "$probe_dir/alerted"; fi
+  if [ -n "$probe_alert" ]; then printf '%s\n' "$probe_why" > "$probe_dir/alerted" || return 1; fi
   if [ -n "$probe_commit" ]; then
     for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
-      if [ -e "$f" ]; then mv -f "$f" "$probe_dir/bookmarks/"; fi
+      if [ -e "$f" ]; then mv -f "$f" "$probe_dir/bookmarks/" || return 1; fi
     done
   fi
-  rm -rf "$probe_run"
+  rm -rf "$probe_run" || return 1
   probe_run=""
 }
 
@@ -1076,42 +1185,203 @@ probe_last() {
   printf '%s\n' "$last"
 }
 
-message() {
-  local from where
-  if [ -n "$peer" ]; then
-    from=$(jq -r '.from // empty' "$peer_file")
-    where=$(jq -r 'if .fromRoot == null then "" else " (\(.fromScope // "repository") in \(.fromRoot))" end' "$peer_file")
-    printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$peer" "$from" "$where" \
-      "$(jq -r '.text // empty' "$peer_file")"
-    if [ -n "$where" ]; then
-      printf "\nTo reply: %q%s --root %q '<message>'\n" "$scripts/role-message.sh" \
-        "$(jq -r '.fromScope // empty | " --project \(@sh)"' "$peer_file")" "$(jq -r '.fromRoot' "$peer_file")"
-    fi
-  fi
-  if [ -n "$new" ]; then
-    echo "Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved."
-    printf '%s\n' "$new" | cut -f1
-    if [ "$runtime" = claude ]; then
-      echo "Run waiting.sh to see what each one is asking. Read a Claude permission prompt with prompt.sh <name> and put it to the user, who answers it in your tab."
-    else
-      echo "Run waiting.sh to see what each one is asking. The user answers a permission prompt in that session's tab."
-    fi
-  fi
-  if [ -n "$probe_news" ]; then
-    echo "Anderton watch: your probe found something new. Nothing has been answered or approved."
-    printf '%s\n' "$probe_news"
-  fi
-  if [ -n "$probe_alert" ]; then
-    echo "Anderton watch: $probe_alert. What it watches is not being checked; nothing new is not a quiet day."
+format_peer_block() {
+  local pid_msg=$1 pfile=$2 from where
+  from=$(jq -r '.from // empty' "$pfile")
+  where=$(jq -r 'if .fromRoot == null then "" else " (\(.fromScope // "repository") in \(.fromRoot))" end' "$pfile")
+  printf 'Peer message %s from Anderton %s%s. It carries no human approval.\n\n%s\n' "$pid_msg" "$from" "$where" \
+    "$(jq -r '.text // empty' "$pfile")"
+  if [ -n "$where" ]; then
+    printf "\nTo reply: %q%s --root %q '<message>'\n" "$scripts/role-message.sh" \
+      "$(jq -r '.fromScope // empty | " --project \(@sh)"' "$pfile")" "$(jq -r '.fromRoot' "$pfile")"
   fi
 }
 
-# The message being delivered, in peer and peer_file: the oldest in the role's mailbox. One an earlier version's sender
-# left in the claim's peerMessage moves into the mailbox first, ahead of the rest, from one read of the slot so its id
-# and text are one message's, and only once: not while a file or a finished delivery already has its id.
-next_peer() {
-  local slot slot_id f found=""
-  peer="" peer_file=""
+byte_len() { printf '%s' "$1" | wc -c | tr -d ' '; }
+
+cut_utf8_bytes() {
+  python3 -c 'import sys; data = sys.stdin.buffer.read(); n = max(0, int(sys.argv[1])); sys.stdout.buffer.write(data[:n].decode("utf-8", errors="ignore").encode("utf-8"))' "$1"
+}
+
+# Builds notice_body honoring ANDERTON_NOTICE_MAX_BYTES without ever cutting NOT ROUTED / NOT FORWARDED lines.
+# Accounts for peer separators and the agy notice prefix, pops trailing peers if needed (leaving them in $mailbox/),
+# cuts normal probe output on valid UTF-8 boundaries, and saves post-routing overflow to $probe_dir/last-output.
+prepare_notice() {
+  local blocked_section="" alert_section="" probe_header="" flagged_section=""
+  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=()
+  local i=0 n_probes=${#batch_probe_sources[@]} p_dir p_run p_news p_alert
+  local fixed_bytes=0 rem=0 avail=0 block="" kept_normal="" nl_norm=""
+  local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 header_overhead=0 first_ptr_bytes=0
+
+  # "Anderton notice <36-char-uuid>.\n\n" is 54 bytes.
+  if [ "$runtime" = agy ]; then header_overhead=54; fi
+
+  while [ "$i" -lt "${#peers[@]}" ]; do
+    peer_blocks+=("$(format_peer_block "${peers[$i]}" "${peer_files[$i]}")")
+    i=$((i + 1))
+  done
+
+  if [ -n "$new" ]; then
+    has_blocked=1
+    blocked_section="Anderton watch: a session you answer for is blocked on a person. Nothing has been answered or approved.
+$(printf '%s\n' "$new" | cut -f1)
+"
+    if [ "$runtime" = claude ]; then
+      blocked_section="${blocked_section}Run waiting.sh to see what each one is asking. Read a Claude permission prompt with prompt.sh <name> and put it to the user, who answers it in your tab.
+"
+    else
+      blocked_section="${blocked_section}Run waiting.sh to see what each one is asking. The user answers a permission prompt in that session's tab.
+"
+    fi
+  fi
+
+  i=0
+  while [ "$i" -lt "$n_probes" ]; do
+    p_news=${batch_probe_news[$i]}
+    p_alert=${batch_probe_alerts[$i]}
+    p_dir=${batch_probe_dirs[$i]}
+    if [ -n "$p_news" ]; then
+      probe_header="Anderton watch: your probe found something new. Nothing has been answered or approved.
+"
+      p_flagged[i]=$(printf '%s\n' "$p_news" | grep -E '^NOT (ROUTED|FORWARDED) \(' || true)
+      p_normal[i]=$(printf '%s\n' "$p_news" | grep -vE '^NOT (ROUTED|FORWARDED) \(' || true)
+      if [ -n "${p_flagged[$i]}" ]; then
+        has_flagged=1
+        flagged_section="${flagged_section}${p_flagged[$i]}
+"
+      fi
+      if [ -n "${p_normal[$i]}" ]; then
+        has_normal=1
+        p_pointer[i]="(cut at $notice_max_bytes bytes; the whole output is in $p_dir/last-output)"
+        local this_ptr_len
+        this_ptr_len=$(byte_len "${p_pointer[$i]}
+")
+        if [ "$this_ptr_len" -gt "$first_ptr_bytes" ]; then first_ptr_bytes=$this_ptr_len; fi
+      else
+        p_pointer[i]=""
+      fi
+    else
+      p_flagged[i]=""
+      p_normal[i]=""
+      p_pointer[i]=""
+    fi
+    if [ -n "$p_alert" ]; then
+      has_alert=1
+      alert_section="${alert_section}Anderton watch: $p_alert. What it watches is not being checked; nothing new is not a quiet day.
+"
+    fi
+    i=$((i + 1))
+  done
+
+  measure_fixed() {
+    local total=$header_overhead j=0
+    while [ "$j" -lt "${#peer_blocks[@]}" ]; do
+      if [ "$j" -gt 0 ]; then total=$((total + 1)); fi
+      total=$((total + $(byte_len "${peer_blocks[$j]}")))
+      j=$((j + 1))
+    done
+    total=$((total + $(byte_len "$blocked_section") + $(byte_len "$probe_header") + $(byte_len "$flagged_section") + $(byte_len "$alert_section")))
+    printf '%s\n' "$total"
+  }
+
+  fixed_bytes=$(measure_fixed)
+  local total_normal=0
+  i=0
+  while [ "$i" -lt "$n_probes" ]; do
+    if [ -n "${p_normal[$i]}" ]; then
+      total_normal=$((total_normal + $(byte_len "${p_normal[$i]}
+")))
+    fi
+    i=$((i + 1))
+  done
+
+  while [ "${#peers[@]}" -gt 0 ]; do
+    local needed=$fixed_bytes
+    if [ "$has_normal" -eq 1 ] && [ "$((fixed_bytes + total_normal))" -gt "$notice_max_bytes" ]; then
+      needed=$((fixed_bytes + first_ptr_bytes))
+    fi
+    if [ "$needed" -le "$notice_max_bytes" ]; then break; fi
+    if [ "${#peers[@]}" -eq 1 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$has_normal" -eq 0 ]; then
+      break
+    fi
+    local last_idx=$((${#peers[@]} - 1))
+    unset "peers[$last_idx]" "peer_files[$last_idx]" "peer_blocks[$last_idx]"
+    fixed_bytes=$(measure_fixed)
+  done
+
+  rem=$((notice_max_bytes - fixed_bytes))
+  if [ "$rem" -lt 0 ]; then rem=0; fi
+  i=0
+  while [ "$i" -lt "$n_probes" ]; do
+    nl_norm=${p_normal[$i]}
+    if [ -z "$nl_norm" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    p_dir=${batch_probe_dirs[$i]}
+    p_run=${batch_probe_runs[$i]}
+    block="${nl_norm}
+"
+    local blen
+    blen=$(byte_len "$block")
+    if [ "$blen" -le "$rem" ]; then
+      kept_normal="${kept_normal}${block}"
+      rem=$((rem - blen))
+    else
+      case $nl_norm in
+        *"(cut at "*" bytes; the whole output is in $p_dir/last-output)") ;;
+        *)
+          if [ -f "$p_run/routed-out" ]; then
+            cp "$p_run/routed-out" "$p_dir/last-output" || return 1
+          elif [ -f "$p_run/out" ]; then
+            cp "$p_run/out" "$p_dir/last-output" || return 1
+          else
+            printf '%s\n' "$nl_norm" > "$p_dir/last-output" || return 1
+          fi
+          ;;
+      esac
+      local ptr="${p_pointer[$i]}
+"
+      local ptr_len
+      ptr_len=$(byte_len "$ptr")
+      avail=$((rem - ptr_len - 1))
+      if [ "$avail" -gt 0 ]; then
+        local cut_part
+        cut_part=$(printf '%s' "$nl_norm" | cut_utf8_bytes "$avail")
+        kept_normal="${kept_normal}${cut_part}
+${ptr}"
+        rem=0
+      elif [ "$ptr_len" -le "$rem" ] || [ "$has_flagged" -eq 1 ]; then
+        kept_normal="${kept_normal}${ptr}"
+        rem=0
+      else
+        kept_normal="${kept_normal}${ptr}"
+        rem=0
+      fi
+    fi
+    i=$((i + 1))
+  done
+
+  notice_body=""
+  i=0
+  while [ "$i" -lt "${#peer_blocks[@]}" ]; do
+    if [ "$i" -gt 0 ]; then
+      notice_body="${notice_body}
+"
+    fi
+    notice_body="${notice_body}${peer_blocks[$i]}"
+    i=$((i + 1))
+  done
+  notice_body="${notice_body}${blocked_section}${probe_header}${flagged_section}${kept_normal}${alert_section}"
+}
+
+# Drains ready messages oldest-first from the role's mailbox into peers[] and peer_files[], up to ANDERTON_MAX_BATCH_PEERS
+# and ANDERTON_NOTICE_MAX_BYTES (always taking at least one peer so an oversized message cannot wedge the queue). One an
+# earlier version's sender left in the claim's peerMessage moves into the mailbox first, ahead of the rest, from one read
+# of the slot so its id and text are one message's, and only once: not while a file or a finished delivery already has its id.
+next_peers() {
+  local slot slot_id f id found="" total_bytes=0 block blen LC_ALL=C
+  peers=() peer_files=()
   slot=$(jq -c '.peerMessage // empty' "$record" 2>/dev/null)
   slot_id=$(printf '%s' "$slot" | jq -r '.id // empty' 2>/dev/null)
   case $slot_id in *[!A-Za-z0-9-]*) slot_id="" ;; esac
@@ -1130,16 +1400,25 @@ next_peer() {
       mv -f "$mailbox/.incoming-$slot_id" "$mailbox/0000000000000000000-$slot_id.json"
     fi
   fi
-  peer_file=$(mailbox_head "$mailbox")
-  [ -n "$peer_file" ] || return 0
-  peer=$(jq -r '.id // empty' "$peer_file" 2>/dev/null)
-  case $peer in
-    '' | *[!A-Za-z0-9-]*)
-      # Unreadable, it would hold every message behind it; it is kept aside, not deleted.
-      mv -f "$peer_file" "$mailbox/.unreadable-${peer_file##*/}"
-      peer="" peer_file=""
-      ;;
-  esac
+  for f in "$mailbox"/[0-9]*.json; do
+    [ -f "$f" ] || continue
+    id=$(jq -r '.id // empty' "$f" 2>/dev/null)
+    case $id in
+      '' | *[!A-Za-z0-9-]*)
+        # Unreadable, it would hold every message behind it; it is kept aside, not deleted.
+        mv -f "$f" "$mailbox/.unreadable-${f##*/}"
+        continue
+        ;;
+    esac
+    if [ "$runtime" = claude ] && ! claude_peer_ready "$id"; then continue; fi
+    if [ "${#peers[@]}" -ge "$max_batch_peers" ]; then break; fi
+    block=$(format_peer_block "$id" "$f")
+    blen=$(byte_len "$block")
+    if [ "${#peers[@]}" -gt 0 ] && [ "$((total_bytes + blen))" -gt "$notice_max_bytes" ]; then break; fi
+    peers+=("$id")
+    peer_files+=("$f")
+    total_bytes=$((total_bytes + blen))
+  done
 }
 
 # finish_peer <id> [locked]: its delivery is done. The file goes only now; the claim's copy is cleared under the
@@ -1167,17 +1446,17 @@ clear_slot() {
   jq 'del(.peerMessage)' "$record" > "$updated" && mv -f "$updated" "$record"
 }
 
-# True when the head is to be delivered now. Its receipt in the transcript finishes it, whoever delivered it, an earlier
+# True when peer $1 is to be delivered now. Its receipt in the transcript finishes it, whoever delivered it, an earlier
 # version's watch included; one sent a minute ago with no receipt is sent again.
 claude_peer_ready() {
-  local attempt status=0
+  local pid_msg=$1 attempt status=0
   case $claude_transcript in "$home"/projects/*/"$sid.jsonl") ;; *) return 1 ;; esac
   [ -r "$claude_transcript" ] || return 1
-  attempt=$(cat "$mailbox/.attempt-$peer" 2>/dev/null)
+  attempt=$(cat "$mailbox/.attempt-$pid_msg" 2>/dev/null)
   case $attempt in '' | *[!0-9]*) attempt=0 ;; esac
-  "$scripts/claude-worker.py" peer-received "$claude_transcript" "$sid" "$peer" || status=$?
+  "$scripts/claude-worker.py" peer-received "$claude_transcript" "$sid" "$pid_msg" || status=$?
   if [ "$status" = 0 ]; then
-    finish_peer "$peer"
+    finish_peer "$pid_msg"
     return 1
   fi
   [ "$attempt" != 0 ] || return 0
@@ -1185,7 +1464,7 @@ claude_peer_ready() {
 }
 
 mark_peer_attempt() {
-  date +%s > "$mailbox/.attempt-$peer"
+  date +%s > "$mailbox/.attempt-$1"
 }
 
 commit_blocked() {
@@ -1195,53 +1474,102 @@ commit_blocked() {
 }
 
 stage_delivery() {
-  local staged id
+  local staged id p_id i=0 source pdir
   staged=$(mktemp -d "$holders/.notice.XXXXXX") || return 1
   if [ "$runtime" = agy ]; then
-    id=$(new_claim_id) || return 1
-    printf '%s\n' "$id" > "$staged/id"
-    { printf 'Anderton notice %s.\n\n' "$id"; message; } > "$staged/message"
+    id=$(new_claim_id) || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+    printf '%s\n' "$id" > "$staged/id" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+    { printf 'Anderton notice %s.\n\n' "$id"; printf '%s' "$notice_body"; } > "$staged/message" ||
+      { rm -rf "$staged"; cleanup_batch_probes; return 1; }
   else
-    message > "$staged/message"
+    printf '%s' "$notice_body" > "$staged/message" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
   fi
-  printf '%s' "$peer" > "$staged/peer"
-  printf '%s' "$new" > "$staged/blocked"
-  if [ -n "$probe_run" ]; then
-    printf '%s' "$probe_dir" > "$staged/probe-dir"
-    printf '%s' "$probe_news" > "$staged/news"
-    printf '%s' "$probe_told" > "$staged/told"
-    printf '%s' "$probe_flagged" > "$staged/flagged"
-    printf '%s' "$probe_flagged_set" > "$staged/flagged-set"
-    printf '%s' "$probe_alert" > "$staged/alert"
-    printf '%s' "$probe_why" > "$staged/why"
-    printf '%s' "$probe_commit" > "$staged/commit"
-    mv "$probe_run" "$staged/probe" || return 1
+  if ! python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$staged/message" 2>/dev/null; then
+    rm -rf "$staged"
+    cleanup_batch_probes
+    return 1
   fi
-  mv "$staged" "$pending"
+  : > "$staged/peers" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+  for p_id in ${peers[@]+"${peers[@]}"}; do
+    printf '%s\n' "$p_id" >> "$staged/peers" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+  done
+  printf '%s' "$new" > "$staged/blocked" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+  if [ "${#batch_probe_sources[@]}" -gt 0 ]; then
+    mkdir -p "$staged/probes" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+    while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
+      source=${batch_probe_sources[$i]}
+      pdir="$staged/probes/$source"
+      mkdir -p "$pdir" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_dirs[$i]}" > "$pdir/probe-dir" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_news[$i]}" > "$pdir/news" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_tolds[$i]}" > "$pdir/told" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_flaggeds[$i]}" > "$pdir/flagged" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_flagged_sets[$i]}" > "$pdir/flagged-set" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_alerts[$i]}" > "$pdir/alert" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_whys[$i]}" > "$pdir/why" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_commits[$i]}" > "$pdir/commit" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      printf '%s' "${batch_probe_commands[$i]}" > "$pdir/probe-cmd" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      mv "${batch_probe_runs[$i]}" "$pdir/run" || { rm -rf "$staged"; cleanup_batch_probes; return 1; }
+      batch_probe_runs[i]=""
+      i=$((i + 1))
+    done
+  fi
+  if ! mv "$staged" "$pending"; then
+    rm -rf "$staged"
+    cleanup_batch_probes
+    return 1
+  fi
+  reset_batch_probes
+}
+
+commit_staged_probe() {
+  local pdir=$1 run_path=$2 expected_cmd=""
+  if [ -s "$pdir/probe-cmd" ]; then
+    expected_cmd=$(cat "$pdir/probe-cmd") || return 1
+    if [ "$(jq -r '.probe.command // empty' "$record" 2>/dev/null)" != "$expected_cmd" ]; then
+      rm -rf "$run_path" || return 1
+      return 0
+    fi
+  fi
+  probe_run=$run_path
+  probe_dir=$(cat "$pdir/probe-dir") || return 1
+  probe_news=$(cat "$pdir/news") || return 1
+  probe_flagged=$(cat "$pdir/flagged" 2>/dev/null) || probe_flagged=""
+  probe_flagged_set=$(cat "$pdir/flagged-set" 2>/dev/null) || probe_flagged_set=""
+  # A notice staged before routing has no told file: its own words are what was told.
+  probe_told=$(cat "$pdir/told" 2>/dev/null) || probe_told=""
+  if [ -z "$probe_told" ] && [ -n "$probe_news" ]; then probe_told=$(printf '%s' "$probe_news" | cksum); fi
+  probe_alert=$(cat "$pdir/alert") || return 1
+  probe_why=$(cat "$pdir/why") || return 1
+  probe_commit=$(cat "$pdir/commit") || return 1
+  commit_probe
 }
 
 deliver_pending() {
+  local p_id pdir
   (
     take_repository_lock "$(project_root "$cwd")"
     still_holds_role || exit 1
     if [ "$runtime" = agy ]; then agy_hand_over || exit 1; else "$scripts/codex-worker.py" notice "$record" "$pending" || exit 1; fi
+    if [ -s "$pending/peers" ]; then
+      while IFS= read -r p_id; do
+        [ -z "$p_id" ] || finish_peer "$p_id" locked
+      done < "$pending/peers"
+    fi
+    # Backward-compat fallback for single-peer pending notices staged before upgrade.
     if [ -s "$pending/peer" ]; then finish_peer "$(cat "$pending/peer")" locked; fi
   ) || return 1
-  new=$(cat "$pending/blocked")
+  new=$(cat "$pending/blocked" 2>/dev/null || true)
   commit_blocked || return 1
+  if [ -d "$pending/probes" ]; then
+    for pdir in "$pending/probes"/*; do
+      [ -d "$pdir/run" ] || continue
+      commit_staged_probe "$pdir" "$pdir/run" || return 1
+    done
+  fi
+  # Backward-compat fallback for single-probe pending notices staged before upgrade.
   if [ -d "$pending/probe" ]; then
-    probe_run="$pending/probe"
-    probe_dir=$(cat "$pending/probe-dir")
-    probe_news=$(cat "$pending/news")
-    probe_flagged=$(cat "$pending/flagged" 2>/dev/null) || probe_flagged=""
-    probe_flagged_set=$(cat "$pending/flagged-set" 2>/dev/null) || probe_flagged_set=""
-    # A notice staged before routing has no told file: its own words are what was told.
-    probe_told=$(cat "$pending/told" 2>/dev/null) || probe_told=""
-    if [ -z "$probe_told" ] && [ -n "$probe_news" ]; then probe_told=$(printf '%s' "$probe_news" | cksum); fi
-    probe_alert=$(cat "$pending/alert")
-    probe_why=$(cat "$pending/why")
-    probe_commit=$(cat "$pending/commit")
-    commit_probe
+    commit_staged_probe "$pending" "$pending/probe" || return 1
   fi
   rm -rf "$pending"
 }
@@ -1309,8 +1637,12 @@ while still_holds_role; do
   fi
   emit_statuses
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
+    pending_codex_stage="$pending/probes/codex/run/stage"
+    if [ ! -d "$pending_codex_stage" ] && [ -d "$pending/probe/stage" ]; then
+      pending_codex_stage="$pending/probe/stage"
+    fi
     now=$(cd "$cwd" 2>/dev/null &&
-      ANDERTON_PENDING_PROBE_STAGE="$pending/probe/stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
+      ANDERTON_PENDING_PROBE_STAGE="$pending_codex_stage" ANDERTON_BLOCKER_BOOKMARKS="$holders/$key.codex-probe/bookmarks" \
         ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
     # What a watch that lost the role, its lock or its file while waiting.sh ran found is not its to tell: waiting.sh,
     # unable to confirm the role, says only that. The loop's top names this watch again in its file, or ends it.
@@ -1336,25 +1668,24 @@ while still_holds_role; do
   named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
   [ "$named_now" = "$$" ] || continue
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
-  next_peer
-  if [ "$runtime" = claude ] && [ -n "$peer" ] && ! claude_peer_ready; then peer=""; fi
-  probe_news="" probe_alert="" probe_run="" probe_told=""
-  # A reporting probe ends this watch. Give the least recently run probe the first chance to wake it. A session already
-  # blocked is told now: a probe can run for minutes, and the next watch runs the probes this one skipped.
-  order="$(probe_last "$holders/$key.codex-probe") codex
-$(probe_last "$holders/$key.probe") custom"
+  next_peers
+  reset_batch_probes
+  custom_elapsed=0
+  # Run all due fast local probes first (even when peers or blocked sessions are present) with fast_probe_timeout,
+  # then run a due slow custom probe only when neither waiting.sh nor a fast probe reported a human blocker.
+  fast_order="$(probe_last "$holders/$key.codex-probe") codex"
   if [ -n "$subagent_probe" ] && [ -d "$subagent_dir" ]; then
-    order="$order
+    fast_order="$fast_order
 $(probe_last "$holders/$key.subagent-probe") subagents"
   fi
-  order="$order
+  fast_order="$fast_order
 $(probe_last "$holders/$key.finished-probe") finished"
   sources=()
   while read -r _ source; do sources+=("$source"); done <<EOF
-$(printf '%s\n' "$order" | sort -s -n -k1,1)
+$(printf '%s\n' "$fast_order" | sort -s -n -k1,1)
 EOF
-  [ -z "$new$peer" ] || sources=()
-  for source in ${sources[@]+"${sources[@]}"}; do
+  run_source() {
+    local source=$1 run_cmd="" this_timeout=$fast_probe_timeout
     if [ "$source" = subagents ]; then
       probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
     elif [ "$source" = finished ]; then
@@ -1363,17 +1694,22 @@ EOF
       every=${tick%%.*} probe_dir="$holders/$key.codex-probe"
     else
       probe=$(jq -r '.probe.command // empty' "$record" 2>/dev/null)
-      [ -n "$probe" ] || continue
+      [ -n "$probe" ] || return 0
+      run_cmd=$probe
+      this_timeout=$probe_timeout
       every=$(jq -r '.probe.every // 60 | floor' "$record" 2>/dev/null)
       probe_dir="$holders/$key.probe"
     fi
     last=$(probe_last "$probe_dir")
     # The interval holds across watches, so a busy source wakes the holder at most once per interval.
     if [ "$(( $(date +%s) - last ))" -ge "${every:-60}" ] && { [ "$source" != codex ] || select_worker_probe; }; then
-      if [ "$source" = codex ]; then run_probe "$probe"; else ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe"; fi
+      if [ "$source" = custom ]; then custom_began=$(date +%s); fi
+      if [ "$source" = codex ]; then run_probe "$probe" "$this_timeout"; else ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe" "$this_timeout"; fi
+      if [ "$source" = custom ]; then custom_elapsed=$(( $(date +%s) - custom_began )); fi
       # A run can take minutes: what it found is this holder's to hear only if the role and the watch are still its.
       if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then
         rm -rf "$probe_run"
+        cleanup_batch_probes
         exit 0
       fi
       # And only if it is still the role's probe: a run of the one just replaced or removed tells nothing.
@@ -1391,27 +1727,73 @@ EOF
           probe_news="" probe_alert="" probe_told=""
         fi
       fi
-      # Nothing to tell, so nothing a bookmark could pass unheard.
-      if [ -n "$probe_news" ] || [ -n "$probe_alert" ]; then break; fi
-      commit_probe
-      probe_run=""
+      # Reporting probes join the same wake; quiet ones commit immediately.
+      if [ -n "$probe_news" ] || [ -n "$probe_alert" ]; then
+        append_batch_probe "$source" "$run_cmd"
+      else
+        commit_probe || true
+        probe_run=""
+      fi
     fi
+  }
+  for source in ${sources[@]+"${sources[@]}"}; do
+    run_source "$source"
   done
-  if [ -n "$new$peer$probe_news$probe_alert" ]; then
+  if [ -z "$new" ] && ! has_fast_human_block; then
+    run_source custom
+  fi
+  if [ -n "$new" ] || [ "${#peers[@]}" -gt 0 ] || [ "${#batch_probe_sources[@]}" -gt 0 ]; then
+    # Optional short burst debounce when a fast trigger fired without a slow custom probe already running longer.
+    if coalesce_enabled && awk -v e="$custom_elapsed" -v c="$coalesce_sec" 'BEGIN { exit !(e + 0 <= c + 0) }'; then
+      sleep "$coalesce_sec"
+      if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then
+        cleanup_batch_probes
+        exit 0
+      fi
+      named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
+      if [ "$named_now" != "$$" ]; then
+        cleanup_batch_probes
+        continue
+      fi
+      now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
+      if ! still_holds_role || ! holds_lock; then
+        cleanup_batch_probes
+        exit 0
+      fi
+      named_now=""; { read -r named_now _ <"$watcher"; } 2>/dev/null
+      if [ "$named_now" != "$$" ]; then
+        cleanup_batch_probes
+        continue
+      fi
+      new=$( { printf '%s\n' "$new"; printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
+      next_peers
+      filter_replaced_custom_probes
+      if [ -z "$new" ] && [ "${#peers[@]}" -eq 0 ] && [ "${#batch_probe_sources[@]}" -eq 0 ]; then
+        sleep "$tick"
+        continue
+      fi
+    fi
+    if ! prepare_notice; then
+      cleanup_batch_probes
+      sleep "$tick"
+      continue
+    fi
     if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
       # Staged once, then committed under the repository lock for the claim this watch serves once it has the notice;
       # the block and probe bookmarks advance only then, and until then it stays staged for the next pass.
       if stage_delivery; then
         rm -f "$blocked_backlog"
-        deliver_pending
+        deliver_pending || true
       fi
     else
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
-      still_holds_role || exit 0
-      if [ -n "$peer" ]; then mark_peer_attempt; fi
-      message >&2
+      still_holds_role || { cleanup_batch_probes; exit 0; }
+      for p_id in ${peers[@]+"${peers[@]}"}; do
+        mark_peer_attempt "$p_id"
+      done
+      printf '%s' "$notice_body" >&2
       commit_blocked
-      commit_probe
+      commit_batch_probes || true
       exit 2
     fi
   fi
