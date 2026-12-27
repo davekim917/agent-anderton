@@ -2155,7 +2155,7 @@ lock_worker() {
 take_repository_lock() {
   mkdir -p "$holders" || exit 1
   repository_lock="$(holder_path "$1").lock"
-  local tries=0 owner status err timeout_status=${2:-1}
+  local tries=0 owner status timeout_status=${2:-1}
   if command -v flock >/dev/null 2>&1; then
     exec 9>>"$repository_lock.flock" || exit 1
     if flock -w 10 9; then return; else status=$?; fi
@@ -2176,10 +2176,10 @@ take_repository_lock() {
     [ -z "$anderton_lock_signal" ] || exit 1
     # Not there, so mkdir failed for another reason: retry once and let it say why unless another contender created it.
     if [ ! -e "$repository_lock" ]; then
-      err=$( (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>&1 ) && break
+      (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>/dev/null && break
       if [ ! -e "$repository_lock" ]; then
-        printf '%s\n' "$err" >&2
-        exit 1
+        (trap '' INT TERM HUP; exec mkdir "$repository_lock") && break
+        [ -e "$repository_lock" ] || exit 1
       fi
     fi
     owner=$(cat "$repository_lock/pid" 2>/dev/null || true)

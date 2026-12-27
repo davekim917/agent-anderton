@@ -449,6 +449,7 @@ mkdir -p "$lock_repo"
 git -C "$lock_repo" init -q
 lock_root=$(cd "$lock_repo" && pwd -P)
 lock_key=$(bash -c '. "$1/session-lib.sh" && basename "$(holder_path "$2" "")" .json' _ "$scripts" "$lock_root")
+lock_claim="$CLAUDE_CONFIG_DIR/anderton/$lock_key.json"
 lock_db="$ANDERTON_HANDOFF_DIR/$lock_key.db"
 spawn; p_lk1=$pid; session "$p_lk1" "sess-lk1" "$lock_root" "lk-one"
 spawn; p_lk2=$pid; session "$p_lk2" "sess-lk2" "$lock_root" "lk-two"
@@ -495,6 +496,7 @@ takeover_blocked=0
 if kill -0 "$takeover_pid" 2>/dev/null; then takeover_blocked=1; fi
 py_alive=0
 if [ -n "$py_writer" ] && kill -0 "$py_writer" 2>/dev/null; then py_alive=1; fi
+holder_before_release=$(jq -r '.sessionId // empty' "$lock_claim" 2>/dev/null || true)
 : > "$lk_release"
 wait "$blocker_pid" 2>/dev/null || true
 wait "$wrapper_pid" 2>/dev/null || true
@@ -504,6 +506,7 @@ for _ in $(seq 1 150); do
 done
 takeover_rc=0
 wait "$takeover_pid" || takeover_rc=$?
+holder_after_release=$(jq -r '.sessionId // empty' "$lock_claim" 2>/dev/null || true)
 lock_item=$(python3 -c '
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
@@ -512,7 +515,8 @@ c.close()
 print(row[0] if row else "")
 ' "$lock_db")
 check_lock_inherit() {
-  [ "$py_alive" -eq 1 ] && [ "$takeover_blocked" -eq 1 ] && [ "$takeover_rc" -eq 0 ] && [ "$lock_item" = "Must wait" ]
+  [ "$py_alive" -eq 1 ] && [ "$takeover_blocked" -eq 1 ] && [ "$holder_before_release" = "sess-lk1" ] &&
+    [ "$takeover_rc" -eq 0 ] && [ "$holder_after_release" = "sess-lk2" ] && [ "$lock_item" = "Must wait" ]
 }
 assert_ok "terminating handoff.sh wrapper leaves repo lock held until Python writer commits" check_lock_inherit
 
