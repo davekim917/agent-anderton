@@ -3534,7 +3534,38 @@ moved_session mv-6; p_m6=$pid
 goes_on mv-5 mv-6
 forks "$p_m6" mv-6
 check "a conversation cleared and then moved takes the role along" holder_is "$p_m6" mv-6
-for p in "$p_m1" "$p_m1b" "$p_m2" "$p_ml" "$p_m2b" "$p_mu" "$p_m3" "$p_m4" "$p_m6"; do
+# A move that is found but refused, here while the old session still reads as in a turn, is tried again by the same hook.
+# Its wait between two tries is where the old session comes to rest.
+rests_between() { # rests_between <pid>: makes that session idle at the hook's first wait
+  mkdir -p "$work/rests"
+  rm -f "$work/rests/done"
+  registry "$1" idle
+  cp "$CLAUDE_CONFIG_DIR/sessions/$1.json" "$work/rests/idle.json"
+  registry "$1" busy
+  printf '#!/bin/sh\nif [ ! -e "%s" ]; then : > "%s"; cp "%s" "%s"; fi\nexec "%s" "$@"\n' "$work/rests/done" "$work/rests/done" \
+    "$work/rests/idle.json" "$CLAUDE_CONFIG_DIR/sessions/$1.json" "$(command -v sleep)" > "$work/rests/sleep"
+  chmod +x "$work/rests/sleep"
+}
+moved_session mv-7; p_m7=$pid
+goes_on mv-6 mv-7
+rests_between "$p_m6"
+PATH="$work/rests:$PATH" forks "$p_m7" mv-7
+check "a move refused at first is made by the same start of the session" \
+  eval '[ -e "$work/rests/done" ] && [ "$status" -eq 2 ] && holder_is "$p_m7" mv-7'
+moved_session mv-8; p_m8=$pid
+goes_on mv-7 mv-8
+jq -c '.kind = "bg"' "$CLAUDE_CONFIG_DIR/sessions/$p_m8.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m8.json"
+rests_between "$p_m7"
+set +e
+out=$(watch_in mv-8 "$moved" | env PATH="$work/rests:$PATH" CLAUDE_PID="$p_m8" "$scripts/watch.sh" 2>&1); status=$?
+set -e
+check "or by the same end of a turn" eval '[ -e "$work/rests/done" ] && [ "$status" -eq 2 ] && holder_is "$p_m8" mv-8'
+goes_on mv-8 mv-unwritten
+set +e
+out=$("$scripts/claude-worker.py" continuation "$CLAUDE_CONFIG_DIR" "$moved_record" mv-8 mv-unwritten 2>&1); status=$?
+set -e
+check "a session with no transcript yet is no place a conversation is known to have gone to" eval '[ "$status" -eq 3 ] && [ -z "$out" ]'
+for p in "$p_m1" "$p_m1b" "$p_m2" "$p_ml" "$p_m2b" "$p_mu" "$p_m3" "$p_m4" "$p_m6" "$p_m7" "$p_m8"; do
   kill "$p" 2>/dev/null || true
   wait "$p" 2>/dev/null || true
   rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"

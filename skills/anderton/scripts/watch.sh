@@ -377,7 +377,8 @@ EOF
   # hears says so. Asked as such a session starts, and at each turn's end of a background session, should that hook not
   # have run. The record of the move is in the old transcript by then, or moments later.
   follow_conversation() {
-    local claims=() r tries=1
+    local claims=() r tries=1 found=""
+    moved=""
     while IFS= read -r r; do [ -z "$r" ] || claims+=("$r"); done <<EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
@@ -385,13 +386,18 @@ EOF
     [ -z "$resumed" ] || tries=5
     while :; do
       r=$("$anderton_scripts/claude-worker.py" continued-claims "$home" "$sid" "${claims[@]}" 2>/dev/null | head -n 1)
-      [ -z "$r" ] || break
+      if [ -n "$r" ]; then
+        # As the process this hook runs in: another can run the same session.
+        if rebind "$r" "$hook_pid" || [ -n "$moved" ]; then break; fi
+        # Refused, as while another call holds the repository's lock: tried again here, since an idle session has no next
+        # turn that would.
+        if [ -z "$found" ]; then found=1 tries=5; fi
+      fi
       tries=$((tries - 1))
       [ "$tries" -gt 0 ] || return 1
       sleep "${ANDERTON_FOLLOW_WAIT:-2}"
     done
-    # As the process this hook runs in: another can run the same session.
-    rebind "$r" "$hook_pid" && [ -n "$moved" ] || return 1
+    [ -n "$moved" ] || return 1
     printf '%s\n' "$moved" >&2
   }
   if [ -z "$record" ] && { [ "$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)" = fork ] ||

@@ -758,9 +758,9 @@ def continuation(home, held, session, since):
             if not re.fullmatch(r"[A-Za-z0-9-]+", name):
                 return None
             found = list((home / "projects").glob(f"*/{name}.jsonl"))
-            if len(found) > 1:
+            if len(found) != 1:
                 return None
-            onward = continued_in(found[0]) if found else None
+            onward = continued_in(found[0])
             if not onward:
                 return moved if name == session and moved and first > since and not ever_moved(found[0]) else None
             name, moved = onward
