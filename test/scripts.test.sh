@@ -3431,7 +3431,8 @@ out=$(watch_in mv-1 "$moved" | env CLAUDE_PID="$p_m1" "$scripts/watch.sh" 2>&1);
 (cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --rebind >/dev/null 2>&1); rebound=$?
 (cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" >/dev/null 2>&1); claimed=$?
 set -e
-check "the old session, used again, does not take it back" eval '[ "$status:$rebound:$claimed" = 0:3:3 ] && [ -z "$out" ] && holder_is "$p_m2" mv-2'
+check "the old session, used again, is refused" [ "$status:$rebound:$claimed" = 0:3:3 ]
+check "and does not take it back" eval '[ -z "$out" ] && holder_is "$p_m2" mv-2'
 # Handed back to the old session by a take-over, with no turn there since the move: that move counts no more.
 goes_on mv-1 mv-2
 sleep 1
