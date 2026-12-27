@@ -1212,17 +1212,6 @@ EOF
   if [ -n "$first" ]; then echo "$first"; fi
 }
 
-# True when a live session has the id $1.
-session_live() {
-  local p started start
-  while IFS=$'\x1f' read -r p started start; do
-    if [ -n "$p" ] && registered_alive "$p" "$started" "$start"; then return 0; fi
-  done <<EOF
-$(registered_sessions sessionId "$1")
-EOF
-  return 1
-}
-
 # True when a live process of session $1 is in a turn, or waits on a person in the middle of one.
 session_in_turn() {
   local p started start found
@@ -1236,27 +1225,25 @@ session_in_turn() {
 }
 
 # True when Claude claim $1's holder's conversation was moved into session $2, which process $3 runs, and has not been used
-# where it was since: Claude Code moves a conversation into the background as a new session in a new process, and leaves
-# the old one open, idle. The trace is the old transcript's (claude-worker.py continuation), so nothing the asking session
-# says counts, and one from before the claim was made counts no more: a take-over back stands. False too while the holder
-# is in a turn, and for a session whose own conversation has moved on to one that is live.
+# where it was since; moved_at is then when. Claude Code moves a conversation into the background as a new session in a new
+# process, and leaves the old one open, idle. The trace is the old transcript's (claude-worker.py continuation), so nothing
+# the asking session says counts, and only one later than the claim's movesAfter does: a take-over back stands. False too
+# while the holder is in a turn, and for a session whose own conversation has moved on.
 continues_holder() {
-  local hpid held since onward name entry="$sessions/$3.json"
+  local hpid held entry="$sessions/$3.json"
+  moved_at=""
   [ "$(record_provider "$1")" = claude ] && [ -n "$2" ] && [ -n "$3" ] || return 1
   [ "$(jq -r '.sessionId // empty' "$entry" 2>/dev/null)" = "$2" ] &&
     registered_alive "$3" "$(jq -r '.startedAt // empty | floor' "$entry" 2>/dev/null)" "$(jq -r '.procStart // empty' "$entry" 2>/dev/null)" || return 1
   hpid=$(jq -r '.pid // empty' "$1" 2>/dev/null) || return 1
   held=$(jq -r '.sessionId // empty' "$1" 2>/dev/null) || return 1
-  since=$(jq -r '.claimedAt // empty' "$1" 2>/dev/null) || return 1
   if is_holder "$sessions/$hpid.json" "$1"; then
     # After /clear its process runs another session than the claim records.
     held=$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null) || return 1
   fi
-  [ -n "$held" ] && [ "$held" != "$2" ] && [ -n "$since" ] && ! session_in_turn "$held" || return 1
-  onward=$("$anderton_scripts/claude-worker.py" continuation "$home" "$held" "$2" "$since" 2>/dev/null) || return 1
-  for name in $onward; do
-    if session_live "$name"; then return 1; fi
-  done
+  [ -n "$held" ] && [ "$held" != "$2" ] && ! session_in_turn "$held" || return 1
+  # shellcheck disable=SC2034 # read by claim.sh
+  moved_at=$("$anderton_scripts/claude-worker.py" continuation "$home" "$1" "$held" "$2" 2>/dev/null)
 }
 
 # The project directory $1 belongs to: its repository, named by the main checkout or, for a bare

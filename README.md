@@ -634,8 +634,10 @@ way (above). It also follows a conversation Claude Code moves into the backgroun
 there as a new session in a new process while the old one can stay open, idle: the new session gets the role with the
 same claim id, probe and mailbox, is told so in one line, and the move is logged in `takeovers.log` with
 `"followed": true`. The evidence is the `continued-in` record Claude Code leaves in the old transcript (seen in 2.1.358),
-and only while no user or assistant entry follows it and the old session is not in a turn; over several moves, the newest
-live session gets the role. A `/fork` copy leaves no such record and gets nothing. Used again later, the old session does
+and only while no user or assistant entry follows it, the old session is not in a turn, and the move is later than the
+claim's `movesAfter`: when the claim was made, or the time of the move it followed itself. So a take-over back stands, and
+over several moves the newest session gets the role. The claim lists who held it before (`heldBefore`), and `retire.sh`
+counts a worker's report to any of them as made to its Anderton. A `/fork` copy leaves no such record and gets nothing. Used again later, the old session does
 not take the role back. Known limits: a message sent to the name both sessions carry can reach the old one, and a report
 that arrives in the old session and starts a turn there before the new one has started keeps the role in the old one.
 Apart from that, the watch takes a role back only for the session that

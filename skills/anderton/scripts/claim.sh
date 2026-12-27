@@ -11,7 +11,8 @@
 # event to ANDERTON_EVENT_COMMAND when the host sets one (see emit_event in session-lib.sh).
 # The role's handoff file (handoff_path in session-lib.sh) is made when absent, never overwritten, and named with when it
 # last changed.
-# Exit 0: claimed (or already held by this session). Exit 3: held by another live session, or this
+# Exit 0: claimed (or already held by this session). Exit 10: --rebind moved the role here from the session this
+# conversation was moved from. Exit 3: held by another live session, or this
 # session already holds another role in the repository.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
@@ -187,7 +188,7 @@ if [ "$provider" = codex ] && [ -n "$record" ] && [ "$(record_provider "$record"
   set_codex_home "$record" "$codex_home" || exit 1
 fi
 
-followed=""
+followed="" moved_at=""
 if [ -n "$rebind" ]; then
   if [ -z "$record" ]; then
     exit 3
@@ -281,8 +282,8 @@ if [ -n "$same_holder" ] && [ "$provider" = agy ] && [ "$(record_provider "$reco
   sid=${sid:-$(invoking_session)}
 fi
 # A take-over from another holder, whether or not it still runs, is logged once the claim has changed, so a mistaken
-# one is seen and handed back; so is a role that followed its conversation, marked as that. The displaced holder is the one the claim names: by now the registry may give its pid
-# to another session.
+# one is seen and handed back; so is a role that followed its conversation, marked as that. The displaced
+# holder is the one the claim names: by now the registry may give its pid to another session.
 displaced="" dprovider="" dsid="" dname=""
 if [ -n "$record" ] && { [ -n "$followed" ] || { [ -n "$force" ] && [ -z "$same_holder" ]; }; }; then
   displaced=1
@@ -296,6 +297,18 @@ if [ -n "$record" ] && { [ -n "$followed" ] || { [ -n "$force" ] && [ -z "$same_
   if [ "$provider" = claude ]; then taker_name=$(jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true); fi
   hand_back="$(printf '%q' "$anderton_scripts/claim.sh")${scope:+ --project $(printf '%q' "$scope")} --take-over"
 fi
+# A claim is taken along only by a move later than its movesAfter: when it was made, or for one that followed a move, that
+# move, so that the next one counts however late this one was followed. A rebind keeps it, since it claims nothing new.
+moves_after=$moved_at
+# The sessions that held this claim before, whose reports still count as this Anderton's (claude-worker.py anderton_of).
+held_before='[]'
+if [ -n "$same_holder" ] && [ "$provider" = claude ] && [ "$(record_provider "$record")" = claude ]; then
+  if [ -n "$rebind" ] && [ -z "$followed" ]; then
+    moves_after=$(jq -r '.movesAfter // (.claimedAt | fromdateiso8601 + 1 | todate)' "$record" 2>/dev/null || true)
+  fi
+  held_before=$(jq -c --arg sid "$sid" --arg pid "$pid" '(.heldBefore // [])
+    + (if .sessionId == $sid and (.pid | tostring) == $pid then [] else [{sessionId, pid, procStart, name}] end) | .[-20:]' "$record" 2>/dev/null) || held_before='[]'
+fi
 jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$started" --arg proc_started "$proc_started" --arg sid "$sid" \
   --arg provider "$provider" --arg codex_home "$codex_home" --arg codex_dir "$codex_dir" --arg name "$name" \
   --arg claude_report_since "$claude_report_since" --argjson previous_claude "$previous_claude" \
@@ -303,7 +316,9 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg agy_home "$agy_home" --arg agy_conv "$agy_conv" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
   --arg claude_name "$(if [ "$provider" = claude ]; then jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true; fi)" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
-  '{root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
+  --arg moves_after "$moves_after" --argjson held_before "$held_before" \
+  'def stamp: (. * 1000 | floor) as $ms | ($ms / 1000 | floor | todate | rtrimstr("Z")) + "." + ("00\($ms % 1000)" | .[-3:]) + "Z";
+  {root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
     sessionId: $sid, claimId: $claim_id, claimedAt: $at, inbox: "mailbox-1"}
    + (if $provider == "codex" then {codexHome: $codex_home, dir: $codex_dir, name: $name, claudeReportSince: $claude_report_since,
                                     claudeReportPreviousHolder: $previous_claude}
@@ -313,7 +328,9 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
                                    + (if $agy_conv == "" then {} else {agyConversation: $agy_conv} end)
       else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)}
            + (if $proc_started == "" then {} else {procStart: $proc_started} end)
-           + (if $claude_name == "" then {} else {name: $claude_name} end) end)
+           + (if $claude_name == "" then {} else {name: $claude_name} end)
+           + {movesAfter: (if $moves_after == "" then now | stamp else $moves_after end)}
+           + (if $held_before == [] then {} else {heldBefore: $held_before} end) end)
    + (if $probe == null then {} else {probe: $probe} end)
    + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"
 # Once more, now that nothing is left but to write it: the old session may have been used while this ran.
@@ -425,3 +442,5 @@ EOF
 else
   echo "$(handoff_line "$state") Read it before anything else, and keep it current."
 fi
+# The caller announces a move only when this call made it.
+[ -z "$followed" ] || exit 10

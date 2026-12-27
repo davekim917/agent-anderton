@@ -1161,6 +1161,31 @@ check "a RESULT: to the Anderton's name with a listing reference is no report" \
   eval '[ "$status" -eq 4 ] && contains "the user: Check the logout path too."'
 hc_retire hc-listing --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# A report to the session the Anderton's conversation was moved into, by its socket, is one to the Anderton: the claim the
+# worker was started under names every session that has held it. Another session of the same name is none of them.
+spawn; p_hs=$pid; session "$p_hs" hc-successor "$alpha" lead-session "$(date +%s)000"
+spawn; p_hn=$pid; session "$p_hn" hc-namesake "$alpha" lead-session "$(date +%s)000"
+jq -nc --arg root "$alpha" --argjson pid "$p_hs" --argjson old "$p_lead" '{root: $root, scope: "fixture-moved", provider: "claude", claimId: "claim-moved",
+  sessionId: "hc-successor", pid: $pid, name: "lead-session", heldBefore: [{sessionId: "lead-1", pid: $old, name: "lead-session"}]}' > "$hr_claim"
+for to in namesake:$p_hn successor:$p_hs; do
+  hc_spawn "hc-moved-${to%%:*}"
+  hc_report
+  hc_typed "Check the export path too."
+  hc_rec="$CLAUDE_CONFIG_DIR/anderton/workers/hc-moved-${to%%:*}.json"
+  jq '.spawnerClaimId = "claim-moved"' "$hc_rec" > "$work/hc-rec.tmp" && mv "$work/hc-rec.tmp" "$hc_rec"
+  hc_add "$(jq -nc --arg to "uds:/run/user/1000/cc-socks/${to#*:}.sock" '{type: "assistant", message: {content: [{type: "tool_use", id: "send-moved",
+    name: "SendMessage", input: {to: $to, message: "RESULT: export path checked\nOpen: none"}}]}}')"
+  hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-moved","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
+  hc_retire "hc-moved-${to%%:*}"
+  if [ "${to%%:*}" = successor ]; then
+    check "a RESULT: to the session the Anderton moved into ends the hold" [ "$status" -eq 0 ]
+  else
+    check "one to another session of its name does not" eval '[ "$status" -eq 4 ] && contains "the user: Check the export path too."'
+    hc_retire "hc-moved-${to%%:*}" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fi
+done
+rm -f "$hr_claim" "$CLAUDE_CONFIG_DIR/sessions/$p_hs.json" "$CLAUDE_CONFIG_DIR/sessions/$p_hn.json"
+
 # Only a RESULT: says the work is done: a question, a block or an answer, from anyone, leaves the hold in place.
 for kind in QUESTION ANSWER BLOCKED; do
   hc_name="hc-not-done-$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')"
@@ -3354,9 +3379,9 @@ turn() { # turn <session id> [text]: one more turn in that session's transcript
   printf '{"type":"user","sessionId":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$1" "$recent" "${2:-go on}" \
     >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
 }
-goes_on() { # goes_on <old id> <new id>: what Claude Code 2.1.358 appends to the old transcript, the records after it included
-  local at
-  at=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
+now_exact() { python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")'; }
+goes_on() { # goes_on <old id> <new id> [time]: what Claude Code 2.1.358 appends to the old transcript, the records after it included
+  local at=${3:-$(now_exact)}
   printf '%s\n' "{\"type\":\"continued-in\",\"timestamp\":\"$at\",\"sessionId\":\"$1\",\"continuedInSessionId\":\"$2\"}" \
     "{\"type\":\"cost-state\",\"sessionId\":\"$1\"}" "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"$recent\",\"sessionId\":\"$1\",\"content\":\"a report\"}" \
     >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
@@ -3423,6 +3448,9 @@ goes_on mv-1 mv-2
 forks "$p_m2" mv-2
 check "a conversation moved into the background takes its role along, with its claim's id" holder_is "$p_m2" mv-2
 check "and its probe" [ "$(jq -r .probe.command "$moved_record")" = "$work/probe.sh" ]
+check "and who held it before" [ "$(jq -c '[.heldBefore[] | .sessionId, .pid]' "$moved_record")" = "[\"mv-1\",$p_m1]" ]
+move_time=$(jq -r 'select(.type == "continued-in" and .continuedInSessionId == "mv-2") | .timestamp' "$CLAUDE_CONFIG_DIR/projects/p/mv-1.jsonl" | tail -n 1)
+check "from the time of the move on, not of the claim" [ "$(jq -r .movesAfter "$moved_record")" = "$move_time" ]
 check "and the new session hears so" eval '[ "$status" -eq 2 ] && contains "moved here from Claude Code session mv-1" && contains "There is nothing to claim"'
 check "and the log names the move" eval '[ "$(tail -n 1 "$CLAUDE_CONFIG_DIR/anderton/takeovers.log" | jq -r "\"\(.from.sessionId) \(.to.sessionId) \(.followed)\"")" = "mv-1 mv-2 true" ]'
 turn mv-1 "used here again, later"
@@ -3433,16 +3461,73 @@ out=$(watch_in mv-1 "$moved" | env CLAUDE_PID="$p_m1" "$scripts/watch.sh" 2>&1);
 set -e
 check "the old session, used again, is refused" [ "$status:$rebound:$claimed" = 0:3:3 ]
 check "and does not take it back" eval '[ -z "$out" ] && holder_is "$p_m2" mv-2'
-# Handed back to the old session by a take-over, with no turn there since the move: that move counts no more.
+# Handed back to the old session by a take-over, with no turn there since the move, in the same second even: that move
+# counts no more.
 goes_on mv-1 mv-2
-sleep 1
 (cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --take-over >/dev/null)
 moved_claim=$(jq -r .claimId "$moved_record")
 forks "$p_m2" mv-2
 check "a take-over back stands against the move before it" holder_is "$p_m1" mv-1
+moves_logged() { grep -c '"followed":true' "$CLAUDE_CONFIG_DIR/anderton/takeovers.log" || true; }
+rebind_as() { # rebind_as <pid> <id>: sets $status
+  set +e
+  (cd "$moved" && env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$scripts/claim.sh" --rebind >/dev/null 2>&1); status=$?
+  set -e
+}
+logged_before=$(moves_logged)
+rebind_as "$p_m2" mv-2
+check "with nothing logged" eval '[ "$status" -eq 3 ] && [ "$(moves_logged)" = "$logged_before" ]'
+# Another hook, or the owner, puts the new session in charge after this hook has found the move: only the call that made the
+# move says so. head ends that search, so the stand-in for it does what the other one would.
+overtaken() { # overtaken <claim.sh option>: runs the hook for mv-2, whose watch then runs; sets $out
+  mkdir -p "$work/overtaken"
+  printf '#!/bin/sh\nif [ ! -e "%s" ]; then : > "%s"; (cd "%s" && CLAUDE_PID=%s CLAUDE_CODE_SESSION_ID=mv-2 "%s" %s >/dev/null 2>&1); fi\nexec "%s" "$@"\n' \
+    "$work/overtaken/done" "$work/overtaken/done" "$moved" "$p_m2" "$scripts/claim.sh" "$1" "$(command -v head)" > "$work/overtaken/head"
+  chmod +x "$work/overtaken/head"
+  rm -f "$work/overtaken/done" "${moved_record%.json}.watch"
+  printf '{"session_id":"mv-2","cwd":"%s","hook_event_name":"SessionStart","source":"fork"}' "$moved" |
+    env PATH="$work/overtaken:$PATH" CLAUDE_PID="$p_m2" ANDERTON_WATCH_TICK=0.05 "$scripts/watch.sh" --claude-resume > "$work/overtaken/out" 2>&1 &
+  overtaken_watch=$!
+  sleepers="$sleepers $overtaken_watch"
+  for _ in $(seq 1 100); do [ ! -s "${moved_record%.json}.watch" ] || break; sleep 0.1; done
+  kill "$overtaken_watch" 2>/dev/null || true
+  wait "$overtaken_watch" 2>/dev/null || true
+  out=$(cat "$work/overtaken/out")
+}
 goes_on mv-1 mv-2
+overtaken --rebind
+check "of two hooks that find the same move, one makes it, logs it once and tells of it" \
+  eval '[ -e "$work/overtaken/done" ] && holder_is "$p_m2" mv-2 && [ -z "$out" ] && [ "$(moves_logged)" = "$((logged_before + 1))" ]'
+(cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --take-over >/dev/null)
+goes_on mv-1 mv-2
+overtaken --take-over
+moved_claim=$(jq -r .claimId "$moved_record")
+check "and after a take-over by the new session itself, none does" \
+  eval '[ -e "$work/overtaken/done" ] && holder_is "$p_m2" mv-2 && [ -z "$out" ] && [ "$(moves_logged)" = "$((logged_before + 1))" ]'
+(cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --take-over >/dev/null)
+moved_claim=$(jq -r .claimId "$moved_record")
+goes_on mv-1 mv-2
+second_move=$(now_exact)
 forks "$p_m2" mv-2
 check "and a new move counts again" holder_is "$p_m2" mv-2
+# Moved on before the role followed it: that move counts, however late the claim. A session that has moved on itself gets
+# nothing, though the one after it is still starting and not registered.
+moved_session mv-late; p_ml=$pid
+mv "$CLAUDE_CONFIG_DIR/sessions/$p_ml.json" "$work/mv-late.json"
+goes_on mv-2 mv-late "$second_move"
+forks "$p_ml" mv-late
+check "a session not registered yet gets no role" holder_is "$p_m2" mv-2
+mv "$work/mv-late.json" "$CLAUDE_CONFIG_DIR/sessions/$p_ml.json"
+forks "$p_ml" mv-late
+check "and once it is, one moved before the claim it follows was made" holder_is "$p_ml" mv-late
+goes_on mv-late mv-2b
+goes_on mv-2b mv-unregistered
+moved_session mv-2b-other; p_m2b=$pid
+jq -c '.sessionId = "mv-2b"' "$CLAUDE_CONFIG_DIR/sessions/$p_m2b.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m2b.json"
+forks "$p_m2b" mv-2b
+check "a session that moved on to one still starting leaves the role to that one" holder_is "$p_ml" mv-late
+(cd "$moved" && env CLAUDE_PID="$p_m2" CLAUDE_CODE_SESSION_ID=mv-2 "$scripts/claim.sh" --take-over >/dev/null)
+moved_claim=$(jq -r .claimId "$moved_record")
 # Moved three times before the role followed at all, the last but one ended: only the newest live session gets it.
 moved_session mv-3; p_m3=$pid
 moved_session mv-4; p_m4=$pid
@@ -3465,7 +3550,7 @@ goes_on mv-5 mv-6
 forks "$p_m6" mv-6
 check "a conversation cleared and then moved takes the role along" holder_is "$p_m6" mv-6
 unset ANDERTON_FOLLOW_WAIT
-for p in "$p_m1" "$p_m1b" "$p_m2" "$p_m3" "$p_m4" "$p_m6"; do
+for p in "$p_m1" "$p_m1b" "$p_m2" "$p_ml" "$p_m2b" "$p_m3" "$p_m4" "$p_m6"; do
   kill "$p" 2>/dev/null || true
   wait "$p" 2>/dev/null || true
   rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"

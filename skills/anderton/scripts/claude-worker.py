@@ -275,11 +275,12 @@ def entry_text(content):
 
 class Anderton:
     """The worker's own Anderton, as its record knows it: the name it reports to, and the processes the record's
-    spawner session ran as. A message counts as its own only by the sending process Claude Code verified, never by a
-    display name."""
+    spawner session ran as, or the sessions that have held its claim since (names is what they were called). A message
+    counts as its own only by the sending process Claude Code verified, never by a display name."""
 
-    def __init__(self, name, processes):
+    def __init__(self, name, processes, names=()):
         self.name = name
+        self.names = {called for called in (name, *names) if called}
         self.processes = {str(pid): start for pid, start in processes if pid}
 
     def sent(self, pid, start):
@@ -291,7 +292,7 @@ class Anderton:
     def addressed(self, to):
         if not isinstance(to, str):
             return False
-        if self.name and to == self.name:
+        if to in self.names:
             return True
         match = SOCKET_PID.match(to)
         return bool(match and match.group(1) in self.processes)
@@ -489,8 +490,19 @@ def worker_identities(worker, home):
 
 
 def anderton_of(worker, home):
-    """The processes the record's spawner session ran as, from Claude Code's registry of sessions."""
-    processes = []
+    """The processes the record's spawner session ran as, from Claude Code's registry of sessions, and those of every
+    session that has held the claim it started this worker under, which its conversation took along as it moved."""
+    processes, names = [], []
+    claim_id = worker.get("spawnerClaimId")
+    for path in (home / "anderton").glob("*.json") if claim_id else ():
+        try:
+            claim = json.loads(path.read_text())
+            if claim.get("claimId") == claim_id:
+                for holder in [*(claim.get("heldBefore") or []), claim]:
+                    processes.append((holder.get("pid"), holder.get("procStart")))
+                    names.append(holder.get("name"))
+        except (OSError, ValueError, AttributeError):
+            continue
     spawner_session = worker.get("spawnerSession")
     if spawner_session:
         for entry in (home / "sessions").glob("*.json"):
@@ -500,7 +512,7 @@ def anderton_of(worker, home):
                 continue
             if registered.get("sessionId") == spawner_session:
                 processes.append((registered.get("pid") or entry.stem, registered.get("procStart")))
-    return Anderton(worker.get("spawner"), processes)
+    return Anderton(worker.get("spawner"), processes, names)
 
 
 def reviewed_instant(value):
@@ -571,7 +583,7 @@ def cached_finished_state(record, home, cache_in, cache_out):
         info = Path(identity["transcript"]).stat()
         stats.append([identity["transcript"], info.st_mtime_ns, info.st_size])
     anderton = anderton_of(worker, home)
-    signature = hashlib.sha256(json.dumps([raw.decode("utf-8", "replace"), stats, anderton.processes],
+    signature = hashlib.sha256(json.dumps([raw.decode("utf-8", "replace"), stats, anderton.processes, sorted(anderton.names)],
                                           default=str).encode()).hexdigest()
     if cache_in:
         try:
@@ -728,37 +740,36 @@ def continued_in(path):
                     return None
                 # A copied transcript brings the records of the one it was copied from.
                 if kind == "continued-in" and entry.get("sessionId") == Path(path).stem:
-                    return entry["continuedInSessionId"], instant(entry["timestamp"])
+                    return entry["continuedInSessionId"], entry["timestamp"]
     return None
 
 
+def moves_after(claim):
+    """The time a move must be later than to take this claim along. One an earlier version made says only in which second."""
+    return instant(claim["movesAfter"]) if claim.get("movesAfter") else instant(claim["claimedAt"]) + datetime.timedelta(seconds=1)
+
+
 def continuation(home, held, session, since):
-    """Whether the conversation of session held, over as many moves as it made and the first of them after since, went on
-    in session: None when it did not or that cannot be told, else the sessions that one went on in itself, in order."""
-    def moves(name):
-        """The sessions a conversation went on in, each with when it was moved."""
-        seen = {name}
+    """When the conversation of session held, over as many moves as it made and the first of them after since, was moved
+    into session, where it still is; None when it was not, has moved on from there, or that cannot be told."""
+    name, seen, moved, first = held, {held}, None, None
+    try:
         while True:
             if not re.fullmatch(r"[A-Za-z0-9-]+", name):
-                raise ValueError("not a session id")
+                return None
             found = list((home / "projects").glob(f"*/{name}.jsonl"))
             if len(found) > 1:
-                raise ValueError(f"session {name} has two transcripts")
+                return None
             onward = continued_in(found[0]) if found else None
-            if not onward or onward[0] in seen:
-                return
-            name = onward[0]
+            if not onward:
+                return moved if name == session and moved and first > since else None
+            name, moved = onward
+            first = first or instant(moved)
+            if name in seen:
+                return None
             seen.add(name)
-            yield onward
-
-    try:
-        onward = list(moves(held))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
-    names = [name for name, _ in onward]
-    if session not in names or onward[0][1] <= since:
-        return None
-    return names[names.index(session) + 1:]
 
 
 def continued_claims(home, session, claims):
@@ -771,8 +782,8 @@ def continued_claims(home, session, claims):
             entry = home / "sessions" / f"{claim.get('pid')}.json"
             if entry.is_file():
                 held.add(json.loads(entry.read_text()).get("sessionId"))
-            since = instant(claim["claimedAt"])
-            if any(continuation(home, name, session, since) is not None for name in held if name and name != session):
+            since = moves_after(claim)
+            if any(continuation(home, name, session, since) for name in held if name and name != session):
                 yield path
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
@@ -833,9 +844,9 @@ def main():
     taken.add_argument("--home", type=Path, required=True)
     continues = commands.add_parser("continuation")
     continues.add_argument("home", type=Path)
+    continues.add_argument("claim", type=Path)
     continues.add_argument("held")
     continues.add_argument("session")
-    continues.add_argument("since")
     claims = commands.add_parser("continued-claims")
     claims.add_argument("home", type=Path)
     claims.add_argument("session")
@@ -869,10 +880,10 @@ def main():
         long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)
         return 0
     if args.command == "continuation":
-        onward = continuation(args.home, args.held, args.session, instant(args.since))
-        if onward is None:
+        moved = continuation(args.home, args.held, args.session, moves_after(json.loads(args.claim.read_text())))
+        if not moved:
             return 3
-        print("\n".join(onward))
+        print(moved)
         return 0
     if args.command == "continued-claims":
         for path in continued_claims(args.home, args.session, args.claims):
