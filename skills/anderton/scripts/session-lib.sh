@@ -1212,6 +1212,63 @@ EOF
   if [ -n "$first" ]; then echo "$first"; fi
 }
 
+# reports_to <name> <session> <provider> <scope> <claim id>: the fields of a worker record that say which Anderton it reports
+# to, as JSON; without a name, the one it has stays.
+reports_to() {
+  jq -nc --arg name "$1" --arg sid "$2" --arg provider "$3" --arg scope "$4" --arg claim "$5" '
+    (if $name == "" then {} else {spawner: $name} end)
+    + {spawnerSession: $sid, spawnerProvider: $provider, spawnerScope: (if $scope == "" then null else $scope end)}
+    + (if $claim == "" then {} else {spawnerClaimId: $claim} end)'
+}
+
+# Makes worker record $1 report to the Anderton whose reports_to fields $2 are, under the worker's lock; call it under the
+# repository lock. False when the record could not be changed.
+redirect_worker() {
+  local updated="" status=1
+  lock_worker "$1" 2>/dev/null || return 1
+  if updated=$(mktemp "$1.XXXXXX" 2>/dev/null) && jq --argjson to "$2" '. + $to' "$1" > "$updated" 2>/dev/null &&
+    [ -s "$updated" ] && mv -f "$updated" "$1" 2>/dev/null; then status=0; fi
+  if [ "$status" != 0 ] && [ -n "$updated" ]; then rm -f "$updated"; fi
+  rm -f -- "$worker_lock/pid"
+  rmdir -- "$worker_lock"
+  worker_lock=""
+  return "$status"
+}
+
+# True when a live process of session $1 is in a turn, or waits on a person in the middle of one.
+session_in_turn() {
+  local p started start found
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  found=$(jq_files -r --arg sid "$1" 'select(.sessionId == $sid and (.status == "busy" or .status == "waiting"))
+    | "\(.pid // "")|\(.startedAt | if type == "number" then floor else "" end)|\(.procStart // "")"' -- "$sessions"/*.json)
+  while IFS='|' read -r p started start; do
+    if [ -n "$p" ] && registered_alive "$p" "$started" "$start"; then return 0; fi
+  done <<< "$found"
+  return 1
+}
+
+# True when Claude claim $1's holder's conversation was moved into session $2, which process $3 runs, and has not been used
+# where it was since; moved_at is then when. Claude Code moves a conversation into the background as a new session in a new
+# process, and leaves the old one open, idle. The trace is the old transcript's (claude-worker.py continuation), so nothing
+# the asking session says counts, and only one later than the claim's movesAfter does: a take-over back stands. False too
+# while the holder is in a turn, and for a session whose own conversation has moved on.
+continues_holder() {
+  local hpid held entry="$sessions/$3.json"
+  moved_at=""
+  [ "$(record_provider "$1")" = claude ] && [ -n "$2" ] && [ -n "$3" ] || return 1
+  [ "$(jq -r '.sessionId // empty' "$entry" 2>/dev/null)" = "$2" ] &&
+    registered_alive "$3" "$(jq -r '.startedAt // empty | floor' "$entry" 2>/dev/null)" "$(jq -r '.procStart // empty' "$entry" 2>/dev/null)" || return 1
+  hpid=$(jq -r '.pid // empty' "$1" 2>/dev/null) || return 1
+  held=$(jq -r '.sessionId // empty' "$1" 2>/dev/null) || return 1
+  if is_holder "$sessions/$hpid.json" "$1"; then
+    # After /clear its process runs another session than the claim records.
+    held=$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null) || return 1
+  fi
+  [ -n "$held" ] && [ "$held" != "$2" ] && ! session_in_turn "$held" || return 1
+  # shellcheck disable=SC2034 # read by claim.sh
+  moved_at=$("$anderton_scripts/claude-worker.py" continuation "$home" "$1" "$held" "$2" 2>/dev/null)
+}
+
 # The project directory $1 belongs to: its repository, named by the main checkout or, for a bare
 # repository or a separate git dir, by the git dir itself, so every worktree of one repository shares
 # a project. Outside a repository, the directory.

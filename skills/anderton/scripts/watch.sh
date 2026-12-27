@@ -7,7 +7,8 @@
 # that probe on its interval and wakes the holder with whatever it prints, or after ANDERTON_PROBE_FAILURES (default
 # 3) failed runs in a row with "probe failing". Anywhere else, and on any failure, it exits 0 and prints nothing.
 # --claude-resume is the same watch, run by the SessionStart hook of a resumed or restarted session, so an idle holder
-# is watched again without waiting for its next turn to end.
+# is watched again without waiting for its next turn to end, and of one started as a copy of another ("fork"), which is
+# how Claude Code moves a conversation into the background: the role follows it (follow_conversation).
 # UserPromptSubmit: the turn starts. Every prompt waits on this hook, so with no event command it returns before
 # reading anything, and with one it hands the payload to a detached job. It prints nothing: what it prints joins the
 # prompt.
@@ -349,15 +350,18 @@ EOF
   # The record follows the session, not only its process: after /clear the process has a new session id,
   # and after a resume or restart the session has a new process or start time. claim.sh --rebind brings
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
-  rebind() { # rebind <record> [pid]: as this session, run by that process; true once it holds the role
-    local p scope args
+  rebind() { # rebind <record> [pid]: as this session, run by that process; true once it holds the role, and sets moved
+    # to what the holder is to hear when this very call moved it here from another session (claim.sh exits 10)
+    local p scope args said status=0
+    moved=""
     p=${2:-$(session_pid "$sid")}
     [ -n "$p" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
     if [ -n "$scope" ]; then args+=(--project "$scope"); fi
-    (cd "$cwd" && CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$p" "$(dirname "$0")/claim.sh" "${args[@]}") >/dev/null 2>&1 &&
-      is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
+    said=$(cd "$cwd" && CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$p" "$(dirname "$0")/claim.sh" "${args[@]}" 2>/dev/null) || status=$?
+    case $status in 0) ;; 10) moved=$said ;; *) return 1 ;; esac
+    is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   if [ -n "$record" ]; then
     if [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null)" != "$sid" ] || claim_restarted "$record"; then rebind "$record" "$pid" || true; fi
@@ -368,6 +372,31 @@ EOF
     done <<EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
+  fi
+  # Claude Code moved the holder's conversation into this session: the role comes with it, and the first thing this session
+  # hears says so. Asked as such a session starts, and at each turn's end of a background session, should that hook not
+  # have run. The record of the move is in the old transcript by then, or moments later.
+  follow_conversation() {
+    local claims=() r tries=1
+    while IFS= read -r r; do [ -z "$r" ] || claims+=("$r"); done <<EOF
+$(project_holders "$(project_root "$cwd")")
+EOF
+    [ "${#claims[@]}" -gt 0 ] || return 1
+    [ -z "$resumed" ] || tries=5
+    while :; do
+      r=$("$anderton_scripts/claude-worker.py" continued-claims "$home" "$sid" "${claims[@]}" 2>/dev/null | head -n 1)
+      [ -z "$r" ] || break
+      tries=$((tries - 1))
+      [ "$tries" -gt 0 ] || return 1
+      sleep "${ANDERTON_FOLLOW_WAIT:-2}"
+    done
+    # As the process this hook runs in: another can run the same session.
+    rebind "$r" "$hook_pid" && [ -n "$moved" ] || return 1
+    printf '%s\n' "$moved" >&2
+  }
+  if [ -z "$record" ] && { [ "$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)" = fork ] ||
+    { [ -z "$resumed" ] && [ "$(jq -r '.kind // empty' "$sessions/${hook_pid:-0}.json" 2>/dev/null)" = bg ]; }; }; then
+    if follow_conversation; then exit 2; fi
   fi
   # The same session resumed twice runs as two processes, and only one of them holds the role.
   if [ -n "$resumed" ] && [ -n "$record" ] && [ "$pid" != "$hook_pid" ]; then exit 0; fi

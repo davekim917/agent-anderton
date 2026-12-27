@@ -706,6 +706,89 @@ def long_subagents(directory, limit, state, stage, now=None):
             (stage / bookmark).write_text(started + "\n")
 
 
+def continued_in(path):
+    """The session a transcript's conversation went on in and when it was moved, or None. Claude Code writes that record
+    as it moves a conversation into the background; /fork, which leaves it where it is, writes none. A user or assistant
+    entry after it says that the conversation was used here again since. A line that cannot be read raises ValueError."""
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        position, tail = handle.tell(), b""
+        while position or tail:
+            step = min(position, 1 << 16)
+            position -= step
+            handle.seek(position)
+            lines = (handle.read(step) + tail).split(b"\n")
+            tail = lines.pop(0) if position else b""
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                kind = entry.get("type") if isinstance(entry, dict) else None
+                if kind in ("user", "assistant"):
+                    return None
+                # A copied transcript brings the records of the one it was copied from.
+                if kind == "continued-in" and entry.get("sessionId") == Path(path).stem:
+                    return entry["continuedInSessionId"], entry["timestamp"]
+    return None
+
+
+def ever_moved(path):
+    """Whether the conversation in this transcript ever went on in another session, whatever was said here since."""
+    with open(path, "rb") as handle:
+        for line in handle:
+            if b'"continued-in"' in line:
+                entry = json.loads(line)
+                if entry.get("type") == "continued-in" and entry.get("sessionId") == Path(path).stem:
+                    return True
+    return False
+
+
+def moves_after(claim):
+    """The time a move must be later than to take this claim along. One an earlier version made says only in which second."""
+    return instant(claim["movesAfter"]) if claim.get("movesAfter") else instant(claim["claimedAt"]) + datetime.timedelta(seconds=1)
+
+
+def continuation(home, held, session, since):
+    """When the conversation of session held, over as many moves as it made and the first of them after since, was moved
+    into session, where it still is; None when it was not, has moved on from there, even if it was used there again since,
+    or that cannot be told."""
+    name, seen, moved, first = held, {held}, None, None
+    try:
+        while True:
+            if not re.fullmatch(r"[A-Za-z0-9-]+", name):
+                return None
+            found = list((home / "projects").glob(f"*/{name}.jsonl"))
+            if len(found) > 1:
+                return None
+            onward = continued_in(found[0]) if found else None
+            if not onward:
+                return moved if name == session and moved and first > since and not ever_moved(found[0]) else None
+            name, moved = onward
+            first = first or instant(moved)
+            if name in seen:
+                return None
+            seen.add(name)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def continued_claims(home, session, claims):
+    """Those of the claim files whose holder's conversation went on in session. The registry names the session its process
+    runs now, which after /clear is not the one the claim records."""
+    for path in claims:
+        try:
+            claim = json.loads(path.read_text())
+            held = {claim.get("sessionId")}
+            entry = home / "sessions" / f"{claim.get('pid')}.json"
+            if entry.is_file():
+                held.add(json.loads(entry.read_text()).get("sessionId"))
+            since = moves_after(claim)
+            if any(continuation(home, name, session, since) for name in held if name and name != session):
+                yield path
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+
+
 def brief_taken(worker, home):
     """Whether the brief spawn.sh sent is a prompt in a transcript of the session it started or one that followed it
     (/clear), whatever arrived before it. The Anderton's name in the brief is not compared: another can take the worker
@@ -759,6 +842,15 @@ def main():
     taken = commands.add_parser("brief-taken")
     taken.add_argument("record", type=Path)
     taken.add_argument("--home", type=Path, required=True)
+    continues = commands.add_parser("continuation")
+    continues.add_argument("home", type=Path)
+    continues.add_argument("claim", type=Path)
+    continues.add_argument("held")
+    continues.add_argument("session")
+    claims = commands.add_parser("continued-claims")
+    claims.add_argument("home", type=Path)
+    claims.add_argument("session")
+    claims.add_argument("claims", type=Path, nargs="*")
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
     long = commands.add_parser("long-subagents")
@@ -786,6 +878,16 @@ def main():
     if args.command == "long-subagents":
         state, stage = (os.environ.get(name) for name in ("ANDERTON_PROBE_STATE", "ANDERTON_PROBE_STAGE"))
         long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)
+        return 0
+    if args.command == "continuation":
+        moved = continuation(args.home, args.held, args.session, moves_after(json.loads(args.claim.read_text())))
+        if not moved:
+            return 3
+        print(moved)
+        return 0
+    if args.command == "continued-claims":
+        for path in continued_claims(args.home, args.session, args.claims):
+            print(path)
         return 0
     if args.command == "reviewed-time":
         reviewed_instant(args.value)
