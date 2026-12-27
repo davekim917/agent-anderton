@@ -3,7 +3,8 @@
 # --project <name> the role for one named project within it, which has its own Anderton. --scope is the
 # earlier name of --project and still works. --rebind, which watch.sh runs, only takes back a role this
 # session already had: it refuses unless the record names this process, or names this session's id and a
-# holder that is no longer live (a resumed session runs as a new process; a restarted one has a new start time).
+# holder that is no longer live (a resumed session runs as a new process; a restarted one has a new start time), or this
+# session is where Claude Code moved the holder's conversation (continues_holder in session-lib.sh).
 # --probe <command> names a script watch.sh runs every --probe-every seconds (default 60) for this role, waking
 # the holder when it prints something; --no-probe removes it. A claim that names neither keeps the role's probe.
 # Each claim has a claimId, kept by the same session and new for any other; a project role's claim emits a start
@@ -186,11 +187,14 @@ if [ "$provider" = codex ] && [ -n "$record" ] && [ "$(record_provider "$record"
   set_codex_home "$record" "$codex_home" || exit 1
 fi
 
+followed=""
 if [ -n "$rebind" ]; then
   if [ -z "$record" ]; then
     exit 3
   elif caller_matches_claim "$record"; then
     :
+  elif [ "$provider" = claude ] && continues_holder "$record" "$sid" "$pid"; then
+    followed=1
   elif [ "$provider" != claude ] || [ "$(record_provider "$record")" != claude ] ||
     [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null || true)" != "$sid" ] ||
     [ "$(claim_state "$record")" != gone ]; then
@@ -200,7 +204,7 @@ fi
 
 # Its own Claude session, resumed in another process, re-claims; anyone else only a role with no holder, judged once, as
 # release.sh does: a holder that cannot be ruled out is not displaced without --take-over.
-if [ -n "$record" ] && [ -z "$force" ] && ! caller_matches_claim "$record" &&
+if [ -n "$record" ] && [ -z "$force$followed" ] && ! caller_matches_claim "$record" &&
   ! { [ "$provider" = claude ] && [ "$(record_provider "$record")" = claude ] &&
     [ "$(jq -r '.sessionId // empty' "$record" 2>/dev/null || true)" = "$sid" ]; }; then
   health=$(role_liveness "$record")
@@ -254,8 +258,9 @@ if [ "$provider" = codex ] || [ "$provider" = agy ]; then
   fi
   claude_report_since=${claude_report_since:-$(python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).isoformat())')}
 fi
-# The same holder: its session id, or for agy the same agy process, whatever session id an earlier version recorded.
-same_holder=""
+# The same holder: its session id, the session its conversation was moved into, or for agy the same agy process, whatever
+# session id an earlier version recorded.
+same_holder=$followed
 if [ -n "$record" ] && { [ "$(jq -r '.sessionId // empty' "$record")" = "$sid" ] ||
   { [ "$provider" = agy ] && [ "$(record_provider "$record")" = agy ] && caller_matches_claim "$record"; }; }; then
   same_holder=1
@@ -276,10 +281,10 @@ if [ -n "$same_holder" ] && [ "$provider" = agy ] && [ "$(record_provider "$reco
   sid=${sid:-$(invoking_session)}
 fi
 # A take-over from another holder, whether or not it still runs, is logged once the claim has changed, so a mistaken
-# one is seen and handed back. The displaced holder is the one the claim names: by now the registry may give its pid
+# one is seen and handed back; so is a role that followed its conversation, marked as that. The displaced holder is the one the claim names: by now the registry may give its pid
 # to another session.
 displaced="" dprovider="" dsid="" dname=""
-if [ -n "$record" ] && [ -n "$force" ] && [ -z "$same_holder" ]; then
+if [ -n "$record" ] && { [ -n "$followed" ] || { [ -n "$force" ] && [ -z "$same_holder" ]; }; }; then
   displaced=1
   dprovider=$(record_provider "$record" || true)
   dprovider=${dprovider:-unknown}
@@ -316,8 +321,10 @@ logged=""
 if [ -n "$displaced" ]; then
   if jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg key "$(basename "$state" .json)" --arg role "$role" \
     --argjson from "$dfrom" --arg provider "$provider" --arg sid "$sid" --arg name "$taker_name" --arg claim_id "$claim_id" \
+    --arg followed "$followed" \
     '{at: $at, key: $key, role: $role, from: $from,
-      to: ({provider: $provider, sessionId: $sid, name: $name, claimId: $claim_id} | with_entries(select(.value != "")))}' \
+      to: ({provider: $provider, sessionId: $sid, name: $name, claimId: $claim_id} | with_entries(select(.value != "")))}
+     + (if $followed == "" then {} else {followed: true} end)' \
     >> "$holders/takeovers.log" 2>/dev/null; then
     logged=1
   else
@@ -379,7 +386,7 @@ if [ "$provider" = codex ] && [ -z "$rebind" ] && ! mux_context "$sid" codex "$n
 terminal_title = [\"activity\", \"thread-name\", \"project-name\", \"thread-id\"]
 Then reopen this thread in its pane with: CODEX_HOME=$(printf '%q' "$codex_home") $(printf '%q' "$anderton_scripts/codex-anderton.sh") resume $sid"
 fi
-if [ -n "$displaced" ]; then
+if [ -n "$displaced" ] && [ -z "$followed" ]; then
   trap '' PIPE
   echo "Took it over from $dprovider session ${dsid:-unknown}${dname:+ ($dname)}.${logged:+ Logged it in $holders/takeovers.log.} To hand it back, that session runs $hand_back once the user says so." || true
   trap - PIPE

@@ -630,7 +630,15 @@ project's is refused (exit 3), `--take-over` included. The record names a Claude
 pid plus its registry start time) and the session it runs, and the watch keeps both current, so the
 role survives `/clear` (same process, new session id), `--resume` (same session, new process) and
 `/restart` (same process, new start time). An agy claim survives a resume of its conversation in its pane the same
-way (above). The watch takes a role back only for the session that
+way (above). It also follows a conversation Claude Code moves into the background (`/background`, `←`), which goes on
+there as a new session in a new process while the old one can stay open, idle: the new session gets the role with the
+same claim id, probe and mailbox, is told so in one line, and the move is logged in `takeovers.log` with
+`"followed": true`. The evidence is the `continued-in` record Claude Code leaves in the old transcript (seen in 2.1.358),
+and only while no user or assistant entry follows it and the old session is not in a turn; over several moves, the newest
+live session gets the role. A `/fork` copy leaves no such record and gets nothing. Used again later, the old session does
+not take the role back. Known limits: a message sent to the name both sessions carry can reach the old one, and a report
+that arrives in the old session and starts a turn there before the new one has started keeps the role in the old one.
+Apart from that, the watch takes a role back only for the session that
 held it, and never from a live holder; any other session still claims it explicitly, with
 `--take-over` while its holder is live.
 Codex records its daemon home, thread UUID and original directory. An unloaded

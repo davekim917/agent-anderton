@@ -111,6 +111,11 @@ whoever holds the role then receives it; one delivered as the role changes hands
 twice. A send to an Anderton on an earlier version fails while one is pending; `/reload-plugins`
 there moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name works too.
 
+When the user moves your conversation into the background, your role follows it into the new session,
+which is told so. The old tab can stay open under the same name. While two sessions carry it, a
+worker's report by name can reach the old one, which holds no role and passes nothing on: ask the
+user to close the old tab, and have each live worker report to your `name [ref]` from ListAgents.
+
 ### 1a. Stay ready to hand off
 
 The user may end this session, or move the role to another runtime, at any time. The next

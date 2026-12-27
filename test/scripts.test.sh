@@ -3344,6 +3344,93 @@ check "so a resume after /clear takes the role back too" eval '[ "$(jq -r .pid "
 registry "$p_rb" idle
 unset ANDERTON_WATCH_TICK
 
+# A conversation Claude Code moves into the background goes on in a new session and process, and the old one stays open.
+moved="$work/moved"
+mkdir -p "$moved"
+git -C "$moved" init -q
+moved_record=$(holder_path "$(project_root "$moved")")
+export ANDERTON_FOLLOW_WAIT=0.05
+turn() { # turn <session id> [text]: one more turn in that session's transcript
+  printf '{"type":"user","sessionId":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$1" "$recent" "${2:-go on}" \
+    >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
+}
+goes_on() { # goes_on <old id> <new id>: what Claude Code 2.1.358 appends to the old transcript, the records after it included
+  printf '%s\n' "{\"type\":\"continued-in\",\"timestamp\":\"$recent\",\"sessionId\":\"$1\",\"continuedInSessionId\":\"$2\"}" \
+    "{\"type\":\"cost-state\",\"sessionId\":\"$1\"}" "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"$recent\",\"sessionId\":\"$1\",\"content\":\"a report\"}" \
+    >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
+}
+moved_session() { # moved_session <id>: a live session in the repository, with a turn behind it; sets $pid
+  spawn
+  session "$pid" "$1" "$moved" mover "$(date +%s)000"
+  turn "$1"
+}
+forks() { # forks <pid> <id>: the hook of a session started as a copy; sets $out and $status
+  set +e
+  out=$(printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"fork"}' "$2" "$moved" |
+    env CLAUDE_PID="$1" "$scripts/watch.sh" --claude-resume 2>&1)
+  status=$?
+  set -e
+}
+holder_is() { [ "$(jq -r '"\(.pid) \(.sessionId) \(.claimId)"' "$moved_record")" = "$1 $2 $moved_claim" ]; }
+moved_session mv-1; p_m1=$pid
+moved_session mv-2; p_m2=$pid
+(cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --probe "$work/probe.sh" >/dev/null)
+moved_claim=$(jq -r .claimId "$moved_record")
+forks "$p_m2" mv-2
+check "a copy /fork made, which the old transcript says nothing of, leaves the role where it is" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && holder_is "$p_m1" mv-1'
+goes_on mv-1 mv-other
+forks "$p_m2" mv-2
+check "and so does one that names another session" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && holder_is "$p_m1" mv-1'
+goes_on mv-1 mv-2
+turn mv-1 "used here again"
+forks "$p_m2" mv-2
+check "a conversation used in the old session since keeps its role there" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && holder_is "$p_m1" mv-1'
+goes_on mv-1 mv-2
+registry "$p_m1" busy
+forks "$p_m2" mv-2
+check "and one in the middle of a turn there" holder_is "$p_m1" mv-1
+registry "$p_m1" idle
+forks "$p_m2" mv-2
+check "a conversation moved into the background takes its role along, with its claim's id" holder_is "$p_m2" mv-2
+check "and its probe" [ "$(jq -r .probe.command "$moved_record")" = "$work/probe.sh" ]
+check "and the new session hears so" eval '[ "$status" -eq 2 ] && contains "moved here from Claude Code session mv-1" && contains "There is nothing to claim"'
+check "and the log names the move" eval '[ "$(tail -n 1 "$CLAUDE_CONFIG_DIR/anderton/takeovers.log" | jq -r "\"\(.from.sessionId) \(.to.sessionId) \(.followed)\"")" = "mv-1 mv-2 true" ]'
+turn mv-1 "used here again, later"
+set +e
+out=$(watch_in mv-1 "$moved" | env CLAUDE_PID="$p_m1" "$scripts/watch.sh" 2>&1); status=$?
+(cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --rebind >/dev/null 2>&1); rebound=$?
+(cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" >/dev/null 2>&1); claimed=$?
+set -e
+check "the old session, used again, does not take it back" eval '[ "$status:$rebound:$claimed" = 0:3:3 ] && [ -z "$out" ] && holder_is "$p_m2" mv-2'
+# Moved twice before the role followed at all: only the newest live session gets it.
+moved_session mv-3; p_m3=$pid
+moved_session mv-4; p_m4=$pid
+goes_on mv-2 mv-3
+goes_on mv-3 mv-4
+forks "$p_m3" mv-3
+check "a session whose own conversation went on in a live one gets no role" holder_is "$p_m2" mv-2
+registry "$p_m4" idle
+jq -c '.kind = "bg"' "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json"
+set +e
+out=$(watch_in mv-4 "$moved" | env CLAUDE_PID="$p_m4" "$scripts/watch.sh" 2>&1); status=$?
+set -e
+check "the newest does, over both moves, at a turn's end too" eval 'holder_is "$p_m4" mv-4 && [ "$status" -eq 2 ] && contains "session mv-2"'
+# After /clear the holder's process runs a session its claim does not name yet: the move is recorded in that one's transcript.
+jq -c '.sessionId = "mv-5"' "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json"
+turn mv-5
+moved_session mv-6; p_m6=$pid
+goes_on mv-5 mv-6
+forks "$p_m6" mv-6
+check "a conversation cleared and then moved takes the role along" holder_is "$p_m6" mv-6
+unset ANDERTON_FOLLOW_WAIT
+for p in "$p_m1" "$p_m2" "$p_m3" "$p_m4" "$p_m6"; do
+  kill "$p" 2>/dev/null || true
+  wait "$p" 2>/dev/null || true
+  rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"
+done
+rm -f "$moved_record"
+
 # Claude Code's in-place update execs its process: the same pid, session and procStart, a new registry startedAt.
 export ANDERTON_WATCH_TICK=0.05
 now_ms="$(date +%s)000"

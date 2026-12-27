@@ -1212,6 +1212,37 @@ EOF
   if [ -n "$first" ]; then echo "$first"; fi
 }
 
+# True when a live session has the id $1.
+session_live() {
+  local p started start
+  while IFS=$'\x1f' read -r p started start; do
+    if [ -n "$p" ] && registered_alive "$p" "$started" "$start"; then return 0; fi
+  done <<EOF
+$(registered_sessions sessionId "$1")
+EOF
+  return 1
+}
+
+# True when Claude claim $1's holder's conversation was moved into session $2, which process $3 runs, and has not been used
+# where it was since: Claude Code moves a conversation into the background as a new session in a new process, and leaves
+# the old one open, idle. The trace is the old transcript's (claude-worker.py continuation), so nothing the asking session
+# says counts. False too while the holder is in a turn, and for a session whose own conversation has moved on to a live one.
+continues_holder() {
+  local hpid held onward
+  [ "$(record_provider "$1")" = claude ] && [ -n "$2" ] && [ -n "$3" ] || return 1
+  [ "$(jq -r '.sessionId // empty' "$sessions/$3.json" 2>/dev/null)" = "$2" ] && session_live "$2" || return 1
+  hpid=$(jq -r '.pid // empty' "$1" 2>/dev/null) || return 1
+  held=$(jq -r '.sessionId // empty' "$1" 2>/dev/null) || return 1
+  if is_holder "$sessions/$hpid.json" "$1"; then
+    # After /clear its process runs another session than the claim records.
+    held=$(jq -r '.sessionId // empty' "$sessions/$hpid.json" 2>/dev/null) || return 1
+    case $(jq -r '.status // empty' "$sessions/$hpid.json" 2>/dev/null) in busy | waiting) return 1 ;; esac
+  fi
+  [ -n "$held" ] && [ "$held" != "$2" ] || return 1
+  onward=$("$anderton_scripts/claude-worker.py" continuation "$home" "$held" "$2" 2>/dev/null) || return 1
+  [ -z "$onward" ] || ! session_live "$onward"
+}
+
 # The project directory $1 belongs to: its repository, named by the main checkout or, for a bare
 # repository or a separate git dir, by the git dir itself, so every worktree of one repository shares
 # a project. Outside a repository, the directory.

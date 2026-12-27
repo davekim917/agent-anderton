@@ -706,6 +706,69 @@ def long_subagents(directory, limit, state, stage, now=None):
             (stage / bookmark).write_text(started + "\n")
 
 
+def continued_in(path):
+    """The session a transcript's conversation went on in, or None. Claude Code writes that record when it moves a
+    conversation into the background; /fork, which leaves it where it is, writes none. A user or assistant entry after it
+    says the conversation was used here again since, and so does nothing certain: a line that cannot be read."""
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        position, tail = handle.tell(), b""
+        while position or tail:
+            step = min(position, 1 << 16)
+            position -= step
+            handle.seek(position)
+            lines = (handle.read(step) + tail).split(b"\n")
+            tail = lines.pop(0) if position else b""
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    return None
+                kind = entry.get("type") if isinstance(entry, dict) else None
+                if kind in ("user", "assistant"):
+                    return None
+                if kind == "continued-in" and entry.get("sessionId") == Path(path).stem:
+                    return entry.get("continuedInSessionId")
+    return None
+
+
+def continuation(home, held, session):
+    """Whether the conversation of session held went on, over as many moves as it made, in session: None when it did not,
+    else the session that one went on in itself, or an empty string."""
+    def onward(name):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]+", name):
+            return None
+        found = list((home / "projects").glob(f"*/{name}.jsonl"))
+        return continued_in(found[0]) if len(found) == 1 else None
+
+    seen = {held}
+    while True:
+        held = onward(held)
+        if not held or held in seen:
+            return None
+        if held == session:
+            return onward(session) or ""
+        seen.add(held)
+
+
+def continued_claims(home, session, claims):
+    """Those of the claim files whose holder's conversation went on in session. The registry names the session its process
+    runs now, which after /clear is not the one the claim records."""
+    for path in claims:
+        try:
+            claim = json.loads(path.read_text())
+            held = {claim.get("sessionId")}
+            entry = home / "sessions" / f"{claim.get('pid')}.json"
+            if entry.is_file():
+                held.add(json.loads(entry.read_text()).get("sessionId"))
+            if any(continuation(home, name, session) is not None for name in held if name and name != session):
+                yield path
+        except (OSError, ValueError, AttributeError):
+            continue
+
+
 def brief_taken(worker, home):
     """Whether the brief spawn.sh sent is a prompt in a transcript of the session it started or one that followed it
     (/clear), whatever arrived before it. The Anderton's name in the brief is not compared: another can take the worker
@@ -759,6 +822,14 @@ def main():
     taken = commands.add_parser("brief-taken")
     taken.add_argument("record", type=Path)
     taken.add_argument("--home", type=Path, required=True)
+    continues = commands.add_parser("continuation")
+    continues.add_argument("home", type=Path)
+    continues.add_argument("held")
+    continues.add_argument("session")
+    claims = commands.add_parser("continued-claims")
+    claims.add_argument("home", type=Path)
+    claims.add_argument("session")
+    claims.add_argument("claims", type=Path, nargs="*")
     reviewed = commands.add_parser("reviewed-time")
     reviewed.add_argument("value")
     long = commands.add_parser("long-subagents")
@@ -786,6 +857,16 @@ def main():
     if args.command == "long-subagents":
         state, stage = (os.environ.get(name) for name in ("ANDERTON_PROBE_STATE", "ANDERTON_PROBE_STAGE"))
         long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)
+        return 0
+    if args.command == "continuation":
+        onward = continuation(args.home, args.held, args.session)
+        if onward is None:
+            return 3
+        print(onward)
+        return 0
+    if args.command == "continued-claims":
+        for path in continued_claims(args.home, args.session, args.claims):
+            print(path)
         return 0
     if args.command == "reviewed-time":
         reviewed_instant(args.value)

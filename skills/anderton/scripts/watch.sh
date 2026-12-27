@@ -7,7 +7,8 @@
 # that probe on its interval and wakes the holder with whatever it prints, or after ANDERTON_PROBE_FAILURES (default
 # 3) failed runs in a row with "probe failing". Anywhere else, and on any failure, it exits 0 and prints nothing.
 # --claude-resume is the same watch, run by the SessionStart hook of a resumed or restarted session, so an idle holder
-# is watched again without waiting for its next turn to end.
+# is watched again without waiting for its next turn to end, and of one started as a copy of another ("fork"), which is
+# how Claude Code moves a conversation into the background: the role follows it (follow_conversation).
 # UserPromptSubmit: the turn starts. Every prompt waits on this hook, so with no event command it returns before
 # reading anything, and with one it hands the payload to a detached job. It prints nothing: what it prints joins the
 # prompt.
@@ -368,6 +369,31 @@ EOF
     done <<EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
+  fi
+  # Claude Code moved the holder's conversation into this session: the role comes with it, and the first thing this session
+  # hears says so. Asked as such a session starts, and at each turn's end of a background session, should that hook not
+  # have run. The record of the move is in the old transcript by then, or moments later.
+  follow_conversation() {
+    local claims=() r tries=1 from
+    while IFS= read -r r; do [ -z "$r" ] || claims+=("$r"); done <<EOF
+$(project_holders "$(project_root "$cwd")")
+EOF
+    [ "${#claims[@]}" -gt 0 ] || return 1
+    [ -z "$resumed" ] || tries=5
+    while :; do
+      r=$("$anderton_scripts/claude-worker.py" continued-claims "$home" "$sid" "${claims[@]}" 2>/dev/null | head -n 1)
+      [ -z "$r" ] || break
+      tries=$((tries - 1))
+      [ "$tries" -gt 0 ] || return 1
+      sleep "${ANDERTON_FOLLOW_WAIT:-2}"
+    done
+    from=$(jq -r '.sessionId // empty' "$r" 2>/dev/null)
+    rebind "$r" || return 1
+    echo "This conversation was moved here from Claude Code session $from, and the role $(claim_name "$record") holds in $(jq -r '.root + (if .scope then ", project " + .scope else "" end)' "$record") came with it: the same claim, workers, probe and mailbox. There is nothing to claim. The earlier session holds no role now; if it is still open under the same name, a message sent to that name can reach it instead of you, so tell the user it can be closed." >&2
+  }
+  if [ -z "$record" ] && { [ "$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)" = fork ] ||
+    { [ -z "$resumed" ] && [ "$(jq -r '.kind // empty' "$sessions/${hook_pid:-0}.json" 2>/dev/null)" = bg ]; }; }; then
+    if follow_conversation; then exit 2; fi
   fi
   # The same session resumed twice runs as two processes, and only one of them holds the role.
   if [ -n "$resumed" ] && [ -n "$record" ] && [ "$pid" != "$hook_pid" ]; then exit 0; fi

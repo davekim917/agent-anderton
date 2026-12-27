@@ -65,7 +65,8 @@ jq -e '.hooks.SessionStart[0] | .matcher == "startup" and
   (.hooks[0].command | endswith("/skills/anderton/scripts/watch.sh\" --claude-start"))' "$hooks" >/dev/null ||
   fail "the startup hook must register the Claude launch"
 # A resumed or restarted holder is idle until someone prompts it, so its watch starts with the session, as a Stop's does.
-jq -e '(.hooks.SessionStart | length) == 2 and (.hooks.Stop[0].hooks[0].timeout as $limit | .hooks.SessionStart[1] | .matcher == "resume" and
+# One whose conversation was moved into the background starts as a fork, and its role follows it there.
+jq -e '(.hooks.SessionStart | length) == 2 and (.hooks.Stop[0].hooks[0].timeout as $limit | .hooks.SessionStart[1] | .matcher == "resume|fork" and
   (.hooks | length == 1) and (.hooks[0] | .asyncRewake == true and .timeout == $limit and
   (.command | endswith("/skills/anderton/scripts/watch.sh\" --claude-resume"))))' "$hooks" >/dev/null ||
   fail "the resume hook must run watch.sh --claude-resume in the background with asyncRewake, for as long as the Stop hook"
