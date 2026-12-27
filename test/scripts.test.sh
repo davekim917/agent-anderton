@@ -284,6 +284,8 @@ chmod +x "$work/bin/gh"
 export FAKE_GH="$work/gh-prs"
 mkdir -p "$FAKE_GH"
 export PATH="$work/bin:$PATH" FAKE_AGENTS="$work/agents.json" FAKE_LOG="$work/claude-log"
+# Every look of a watch lists the background sessions afresh, since this suite changes them between looks.
+export ANDERTON_AGENTS_MAX_AGE=0
 echo '[]' > "$FAKE_AGENTS"
 mkdir -p "$CLAUDE_CONFIG_DIR/sessions" "$CLAUDE_CONFIG_DIR/projects/p" "$work/beta"
 
