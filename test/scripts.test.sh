@@ -2642,156 +2642,6 @@ out=$(cd "$watched" && env CLAUDE_PID="$p_wa" "$scripts/waiting.sh" --blocked)
 check "a session holding no role still sees every blocked session" contains "=== lead-worker (worker)"
 registry "$p_ww" idle
 
-# While nothing a scan decides by changes, the watch looks again each tick and scans no more. git runs only in a scan.
-spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead "$(date +%s)000"
-spawn; p_wx=$pid; session "$p_wx" wx-1 "$watched" spare-worker "$(date +%s)000"
-(cd "$watched" && env CLAUDE_PID="$p_ws" CLAUDE_CODE_SESSION_ID=ws-1 "$scripts/claim.sh" --scope spare >/dev/null)
-jq -nc --arg d "$watched" '{name: "spare-worker", dir: $d, spawner: "spare-lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/spare-worker.json"
-transcript wx-1 "$recent" asking "Before the spare worker's question."
-registry "$p_wx" waiting "permission prompt"
-mkdir -p "$work/counted" "${holder_file%.json}.finished-probe"
-# The first look at the worker's transcript fails: with no file changed after it, the next tick still tells of the block.
-printf '#!/bin/sh\ncase "$*" in *"--arg hint"*) if [ ! -e "%s" ]; then : > "%s"; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
-  "$work/counted/failed" "$work/counted/failed" "$(command -v jq)" > "$work/counted/jq"
-chmod +x "$work/counted/jq"
-PATH="$work/counted:$PATH" watch_start ws-1
-for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
-check "a block one scan failed to read is told by the next" \
-  eval '[ -e "$work/counted/failed" ] && grep -qF "=== spare-worker (worker)  $watched  (waiting: permission prompt" "$work/watch.out"'
-kill "$watcher_pid" 2>/dev/null || true
-rm "$work/counted/jq"
-restarted=$(claim_restart_state "$holder_file") || restarted=failed
-mv "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" "$work/wh-entry"
-unread=$(claim_restart_state "$holder_file") || unread=failed
-mv "$work/wh-entry" "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
-check "that a claim's holder has not restarted is told apart from not being able to tell" [ "$restarted:$unread" = no:failed ]
-for tool in git claude; do
-  printf '#!/bin/sh\necho >> "%s"\nexec "%s" "$@"\n' "$work/counted/$tool.log" "$(command -v "$tool")" > "$work/counted/$tool"
-  chmod +x "$work/counted/$tool"
-done
-date +%s > "${holder_file%.json}.finished-probe/last"
-counted() { wc -l < "$work/counted/$1.log" | tr -d ' '; }
-PATH="$work/counted:$PATH" watch_start wh-1
-for _ in $(seq 1 100); do [ "$(counted claude 2>/dev/null || echo 0)" -lt 8 ] || break; sleep 0.1; done
-scans=$(counted git) looks=$(counted claude)
-for _ in $(seq 1 100); do [ "$(counted claude)" -lt "$((looks + 4))" ] || break; sleep 0.1; done
-check "a watch looks again each tick" [ "$(counted claude)" -ge "$((looks + 4))" ]
-if [ -r "/proc/$$/stat" ]; then
-  check "and with nothing changed does not scan again" [ "$(counted git)" = "$scans" ]
-else
-  check "and scans each time where there is no /proc" [ "$(counted git)" -gt "$scans" ]
-fi
-# No file changes when a project's Anderton ends, yet its blocked worker is the repository's to hear about from then on.
-kill "$p_ws" 2>/dev/null || true
-wait "$p_ws" 2>/dev/null || true
-for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
-check "but does once a process it decides by has ended" \
-  eval '! kill -0 "$watcher_pid" 2>/dev/null && grep -qF "=== spare-worker (worker)  $watched  (waiting: permission prompt" "$work/watch.out"'
-kill "$watcher_pid" "$p_wx" 2>/dev/null || true
-wait "$p_wx" 2>/dev/null || true
-
-# Every read a look makes, failed once: the look then leaves nothing for the next one to skip, which scans again. A
-# change to the claim sets off one scan, so two show the redo. Without /proc every look scans, and nothing can be skipped.
-if [ -r "/proc/$$/stat" ]; then
-  mkdir -p "$work/reads"
-  for tool in jq git awk tail claude; do
-    # A line a look of the watch, and one a scan, which waiting.sh starts with this read; then, while $work/reads/fail
-    # holds a piece of this call, one failure.
-    cat > "$work/reads/$tool" <<FAKE
-#!/bin/sh
-call="$tool \$*"
-case \$call in
-  "jq -r .cwd // empty "*) [ -z "\$ANDERTON_LOOK" ] || echo >> "$work/reads/scans" ;;
-  "claude agents"*) [ -n "\$ANDERTON_LOOK" ] || echo >> "$work/reads/looks" ;;
-esac
-if [ -s "$work/reads/fail" ] && case \$call in *"\$(cat "$work/reads/fail")"*) true ;; *) false ;; esac && mv "$work/reads/fail" "$work/reads/failed" 2>/dev/null; then exit 1; fi
-exec "$(type -P "$tool")" "\$@"
-FAKE
-    chmod +x "$work/reads/$tool"
-  done
-  lines() { if [ -e "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
-  looks_on() { # looks_on <n>: waits until the watch has looked that many times more, ten seconds at most
-    local from
-    from=$(lines "$work/reads/looks")
-    for _ in $(seq 1 200); do [ "$(lines "$work/reads/looks")" -lt "$((from + $1))" ] || return 0; sleep 0.05; done
-    return 1
-  }
-  redone() { # redone <piece of a call, or nothing>: how many scans a change to the claim sets off while that call fails once
-    local before
-    looks_on 3
-    before=$(lines "$work/reads/scans")
-    rm -f "$work/reads/failed"
-    jq -c '.touched = ((.touched // 0) + 1)' "$holder_file" > "$work/touched.tmp"
-    # Between two looks: a claim that changed in the middle of one would set off its scan in the next.
-    looks_on 1
-    sleep 0.1
-    if [ -n "$1" ]; then printf '%s' "$1" > "$work/reads/fail"; fi
-    mv "$work/touched.tmp" "$holder_file"
-    looks_on 4
-    if [ -n "$1" ] && [ ! -e "$work/reads/failed" ]; then echo "never read"; return; fi
-    echo $(($(lines "$work/reads/scans") - before))
-  }
-  date +%s > "${holder_file%.json}.finished-probe/last"
-  # The line a scan that cannot place its own claim ends in counts as told, or it would end the watch each time.
-  bash -c 'cd "$1" && CLAUDE_PID=1 ANDERTON_WATCH_CLAIM="$2" "$3/waiting.sh" --blocked' _ "$watched" "$holder_file" "$scripts" >> "${holder_file%.json}.$p_wh.reported"
-  (cd "$watched" && CLAUDE_PID="$p_wh" "$scripts/waiting.sh" --blocked) >> "${holder_file%.json}.$p_wh.reported"
-  ANDERTON_WATCH_TICK=0.4 PATH="$work/reads:$PATH" watch_start wh-1
-  check "with every read good, one look scans and the next ones do not" [ "$(redone "")" = 1 ]
-  while IFS='|' read -r what piece; do
-    again=$(redone "$piece")
-    check "a failed read of $what is made good by a second scan ($again)" eval '[ "$again" -ge 2 ] 2>/dev/null'
-  done <<'READS'
-the holder's claim|claimedAt
-where the holder works|.cwd // empty
-whether the holder restarted|// -1
-the role's probe|.probe.command
-the background sessions|claude agents
-the repository|git -C
-the claim's place|hash-object
-the claims of the repository|.scope != null
-the processes the claims name|(input_filename)"
-the claims of one process|awk
-the entries that wait|--arg pids
-an entry|.procStart // ""] | join
-an entry's status|.status // ""
-the worker of an entry|.claudeLaunchId == $sid
-who started a worker|has("spawnerScope")
-a transcript|tail
-what a transcript shows|--arg hint
-READS
-  echo '{"name":"no-one"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/no-one.json"
-  chmod 000 "$CLAUDE_CONFIG_DIR/anderton/workers/no-one.json"
-  looks_on 2
-  unread_scans=$(lines "$work/reads/scans")
-  looks_on 3
-  unread_scans=$(($(lines "$work/reads/scans") - unread_scans))
-  rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/no-one.json"
-  check "and while a worker record cannot be read, every look scans ($unread_scans)" [ "$unread_scans" -ge 2 ]
-  check "all without ending the watch or telling anything" eval 'kill -0 "$watcher_pid" && [ ! -s "$work/watch.out" ]'
-  kill "$watcher_pid" 2>/dev/null || true
-  wait "$watcher_pid" 2>/dev/null || true
-fi
-
-rm -f "$watcher_file" "$(holder_path "$(project_root "$watched")" spare)" "$CLAUDE_CONFIG_DIR/anderton/workers/spare-worker.json" \
-  "$CLAUDE_CONFIG_DIR/sessions/$p_ws.json" "$CLAUDE_CONFIG_DIR/sessions/$p_wx.json"
-
-# What no file it reads shows is found by the scan made every so often all the same: here, a blocked session's folder
-# becomes part of the repository.
-mkdir -p "$work/later"
-spawn; p_lt=$pid; session "$p_lt" lt-1 "$work/later" later-tab "$(date +%s)000"
-transcript lt-1 "$recent" asking "Before the later question."
-registry "$p_lt" waiting "permission prompt"
-ANDERTON_SCAN_EVERY=1 watch_start wh-1
-sleep 1
-check "a session blocked outside the repository wakes no one" eval 'kill -0 "$watcher_pid" && [ ! -s "$work/watch.out" ]'
-printf 'gitdir: %s/.git\n' "$watched" > "$work/later/.git"
-for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
-check "and is told once its folder is in it, though no file the watch reads changed" \
-  grep -qF "=== later-tab  $work/later  (waiting: permission prompt" "$work/watch.out"
-kill "$watcher_pid" "$p_lt" 2>/dev/null || true
-wait "$p_lt" 2>/dev/null || true
-rm -f "$watcher_file" "$CLAUDE_CONFIG_DIR/sessions/$p_lt.json"
-
 # A listing of the background sessions that fails after printing is no answer: none is kept for the other watches, and the
 # holder is told. The watch runs without pipefail, as this shell does not.
 mkdir -p "$work/bad-listing"
@@ -2806,6 +2656,8 @@ echo '[{"kind":"background","name":"bg-late","sessionId":"bg-late","cwd":"/","st
 out=$(list_agents)
 check "so the next one to ask sees a session blocked by then" contains '"bg-late"'
 echo '[]' > "$FAKE_AGENTS"
+out=$(list_agents)
+check "whose answer the ones after it read while it is fresh" contains '"bg-late"'
 rm -f "$agents_cache"
 PATH="$work/bad-listing:$PATH" watch_start wh-1
 for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
@@ -2813,41 +2665,33 @@ check "and the holder hears that they could not be listed" grep -qF "=== Backgro
 kill "$watcher_pid" 2>/dev/null || true
 rm -f "$watcher_file"
 
-# Where only ps can tell processes apart, a project's Anderton that ended and whose process id another process took is
-# noticed on the next look: no file changes, and that id still runs.
-unproc="$work/unproc"
-mkdir -p "$unproc" "$work/other-start"
-git -C "$unproc" init -q
-spawn; p_uh=$pid; session "$p_uh" uh-1 "$unproc" unproc-holder "$(date +%s)000"
-spawn; p_ul=$pid; session "$p_ul" ul-1 "$unproc" unproc-lead "$(date +%s)000"
-spawn; p_uw=$pid; session "$p_uw" uw-1 "$unproc" unproc-worker "$(date +%s)000"
-transcript uw-1 "$recent" asking "Before the question."
-registry "$p_uw" waiting "permission prompt"
-jq -nc --arg d "$unproc" '{name: "unproc-worker", dir: $d, spawner: "unproc-lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/unproc-worker.json"
-printf '#!/bin/sh\ncase "$*" in *lstart*"-p %s"*) if [ -e "%s" ]; then echo "Mon Jan  1 00:00:00 2001"; exit 0; fi ;; esac\nexec "%s" "$@"\n' \
-  "$p_ul" "$work/other-start/on" "$(command -v ps)" > "$work/other-start/ps"
-chmod +x "$work/other-start/ps"
-export ANDERTON_PROCESS_TABLE=ps
-(cd "$unproc" && env CLAUDE_PID="$p_uh" CLAUDE_CODE_SESSION_ID=uh-1 "$scripts/claim.sh" >/dev/null)
-(cd "$unproc" && env CLAUDE_PID="$p_ul" CLAUDE_CODE_SESSION_ID=ul-1 "$scripts/claim.sh" --scope lead >/dev/null)
-watch_in uh-1 "$unproc" | PATH="$work/other-start:$PATH" "$scripts/watch.sh" > "$work/unproc.out" 2>&1 &
-unproc_watch=$!
-sleepers="$sleepers $unproc_watch"
-sleep 3
-check "without /proc, a project's blocked worker is not the repository's while its Anderton runs" \
-  eval 'kill -0 "$unproc_watch" && [ ! -s "$work/unproc.out" ]'
-: > "$work/other-start/on"
-for _ in $(seq 1 200); do kill -0 "$unproc_watch" 2>/dev/null || break; sleep 0.1; done
-check "and is once another process has that Anderton's id" \
-  grep -qF "=== unproc-worker (worker)  $unproc  (waiting: permission prompt" "$work/unproc.out"
-unset ANDERTON_PROCESS_TABLE
-kill "$unproc_watch" 2>/dev/null || true
-for p in "$p_uh" "$p_ul" "$p_uw"; do
-  kill "$p" 2>/dev/null || true
-  wait "$p" 2>/dev/null || true
-  rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"
-done
-rm -f "$(holder_path "$(project_root "$unproc")" lead)" "$(holder_path "$(project_root "$unproc")")" "$CLAUDE_CONFIG_DIR/anderton/workers/unproc-worker.json"
+# A project's watch runs the check for finished workers only while a worker record could be that project's.
+spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead "$(date +%s)000"
+(cd "$watched" && env CLAUDE_PID="$p_ws" CLAUDE_CODE_SESSION_ID=ws-1 "$scripts/claim.sh" --scope spare >/dev/null)
+spare_file=$(holder_path "$(project_root "$watched")" spare)
+mkdir "$work/other-workers"
+mv "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json "$work/other-workers/"
+jq -nc --arg d "$watched" '{name: "theirs", dir: $d, root: $d, spawnerScope: "lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/theirs.json"
+checks_finished() { # checks_finished: whether the project's watch, once the check is due, runs it (it makes a bookmarks folder)
+  local finished="${spare_file%.json}.finished-probe"
+  rm -rf "$finished"
+  watch_start ws-1
+  for _ in $(seq 1 100); do [ ! -s "$finished/last" ] || break; sleep 0.1; done
+  sleep 0.5
+  kill "$watcher_pid" 2>/dev/null || true
+  wait "$watcher_pid" 2>/dev/null || true
+  [ -s "$finished/last" ] && [ -d "$finished/bookmarks" ]
+}
+check "a project's watch leaves out the check for finished workers while every worker is another's" eval '! checks_finished && [ -s "${spare_file%.json}.finished-probe/last" ]'
+jq -nc --arg d "$watched" '{name: "ours", dir: $d, root: $d, spawnerScope: "spare"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
+check "and runs it once one is its own" checks_finished
+echo '{"name": "half' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
+check "or cannot be read" checks_finished
+rm -f "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json
+mv "$work/other-workers"/*.json "$CLAUDE_CONFIG_DIR/anderton/workers/"
+kill "$p_ws" 2>/dev/null || true
+wait "$p_ws" 2>/dev/null || true
+rm -f "$watcher_file" "$spare_file" "$CLAUDE_CONFIG_DIR/sessions/$p_ws.json"
 
 # Everywhere but the holder, and on any failure, it exits 0 and prints nothing.
 watch_run wa-1
@@ -3162,17 +3006,6 @@ echo big > "$work/probe.mode"
 probe_run
 check "a long report is cut, and says where the whole of it is" eval \
   '[ "$status" -eq 2 ] && contains "(cut at 6000 bytes; the whole output is in $probe_dir/last-output)" && [ "${#out}" -lt 6600 ] && grep -q tail-marker "$probe_dir/last-output"'
-
-# The watch keeps what it read of the probe while the claim is unchanged, but not a read that failed.
-mkdir -p "$work/once-jq"
-printf '#!/bin/sh\ncase "$*" in *.probe.command*) if [ ! -e "%s" ]; then : > "%s"; echo "1 touch %s"; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
-  "$work/once-jq/failed" "$work/once-jq/failed" "$work/once-jq/wrong" "$(command -v jq)" > "$work/once-jq/jq"
-chmod +x "$work/once-jq/jq"
-echo news > "$work/probe.mode"
-PATH="$work/once-jq:$PATH" probe_run
-check "a probe whose command could not be read once runs on the next look" \
-  eval '[ -e "$work/once-jq/failed" ] && [ "$status" -eq 2 ] && contains "Anderton watch: your probe found something new"'
-check "and nothing the failed read printed is run" [ ! -e "$work/once-jq/wrong" ]
 
 echo 4 > "$bookmark"
 echo fail > "$work/probe.mode"
