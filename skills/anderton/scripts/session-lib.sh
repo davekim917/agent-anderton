@@ -64,15 +64,14 @@ clock() { printf -v now_s '%(%s)T' -1 2>/dev/null || now_s=$(date +%s); }
 
 # Sets blocked_agents to the background sessions `claude agents` lists as blocked, a JSON array; fails when it could not
 # list them. Listing starts Claude Code, so every watch of this Claude home reads one answer until it is
-# ANDERTON_AGENTS_MAX_AGE seconds old, 20 at most; without that variable, each call asks.
+# ANDERTON_AGENTS_MAX_AGE seconds old, which watch.sh sets; without that variable, each call asks.
 list_blocked_agents() {
-  local at="" now_s listed staged cache="$holders/.blocked-agents" max_age=${ANDERTON_AGENTS_MAX_AGE:-0}
+  local at="" now_s listed staged cache="$holders/.blocked-agents"
   clock
-  [ "$max_age" -le 20 ] || max_age=20
   # The time, then the array, a line each: anything less than both whole is no answer.
   if { IFS= read -r at && IFS= read -r blocked_agents; } 2>/dev/null < "$cache"; then
     case $at in '' | *[!0-9]*) ;; *)
-      if [ "$((now_s - at))" -ge 0 ] && [ "$((now_s - at))" -lt "$max_age" ] &&
+      if [ "$((now_s - at))" -ge 0 ] && [ "$((now_s - at))" -lt "${ANDERTON_AGENTS_MAX_AGE:-0}" ] &&
         printf '%s' "$blocked_agents" | jq -e 'type == "array"' >/dev/null 2>&1; then return 0; fi ;;
     esac
   fi

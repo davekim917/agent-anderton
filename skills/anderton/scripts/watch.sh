@@ -1041,28 +1041,6 @@ probe_last() {
   printf '%s\n' "$last"
 }
 
-# Whether a worker record could be this role's, asked afresh each time: each names the project whose Anderton started it,
-# and one that names another project, or the repository's role, is never a project's. waiting.sh decides which are; a
-# record that is not whole JSON could be.
-may_have_workers() {
-  local f
-  local -a records=()
-  [ -n "$mailbox_scope" ] || return 0
-  for f in "$holders"/workers/*.json; do if [ -f "$f" ]; then records+=("$f"); fi; done
-  [ "${#records[@]}" -gt 0 ] || return 1
-  ! jq -en --arg scope "$mailbox_scope" 'all(inputs; has("spawnerScope") and .spawnerScope != $scope)' "${records[@]}" >/dev/null 2>&1
-}
-# True when the probe $source is known to find nothing, so it need not run. A run after failed ones ends their count.
-nothing_to_tell() {
-  [ ! -e "$probe_dir/failures" ] || return 1
-  case $source in
-    finished) ! may_have_workers ;;
-    # claude-worker.py long-subagents takes a transcript unwritten for an hour as one of a sub-agent not at work.
-    subagents) [ -z "$(find "$subagent_dir" -maxdepth 1 -name 'agent-*.jsonl' -mmin -61 2>&1 || echo failed)" ] ;;
-    *) return 1 ;;
-  esac
-}
-
 message() {
   local from where
   if [ -n "$peer" ]; then
@@ -1270,10 +1248,8 @@ emit_statuses() {
   printf '%s' "$now_s" > "$status_seen.tmp" 2>/dev/null && mv -f "$status_seen.tmp" "$status_seen"
 }
 
-# The blocked background sessions are listed once for every watch that looks within most of a tick.
-whole_tick=${tick%%.*}
-ANDERTON_AGENTS_MAX_AGE=$((${whole_tick:-0} * 2 / 3))
-export ANDERTON_AGENTS_MAX_AGE
+# The blocked background sessions are listed once for every watch that looks within this many seconds.
+export ANDERTON_AGENTS_MAX_AGE="${ANDERTON_AGENTS_MAX_AGE:-20}"
 while still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
   # A restart in place can write its new start time after this watch began.
@@ -1359,8 +1335,6 @@ EOF
     last=$(probe_last "$probe_dir")
     # The interval holds across watches, so a busy source wakes the holder at most once per interval.
     if [ "$(( $(date +%s) - last ))" -ge "${every:-60}" ] && { [ "$source" != codex ] || select_worker_probe; }; then
-      # It counts as run, so it and the others come due as they would have.
-      if nothing_to_tell && mkdir -p "$probe_dir" 2>/dev/null && date +%s 2>/dev/null > "$probe_dir/last"; then continue; fi
       if [ "$source" = codex ]; then run_probe "$probe"; else ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe"; fi
       # A run can take minutes: what it found is this holder's to hear only if the role and the watch are still its.
       if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then

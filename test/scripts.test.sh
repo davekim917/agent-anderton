@@ -2648,7 +2648,7 @@ mkdir -p "$work/bad-listing"
 printf '#!/bin/sh\necho "[]"\nexit 1\n' > "$work/bad-listing/claude"
 chmod +x "$work/bad-listing/claude"
 agents_cache="$CLAUDE_CONFIG_DIR/anderton/.blocked-agents"
-list_agents() { ANDERTON_AGENTS_MAX_AGE=60 bash -c '. "$1/session-lib.sh" && list_blocked_agents && printf "%s\n" "$blocked_agents"' _ "$scripts"; }
+list_agents() { ANDERTON_AGENTS_MAX_AGE=20 bash -c '. "$1/session-lib.sh" && list_blocked_agents && printf "%s\n" "$blocked_agents"' _ "$scripts"; }
 rm -f "$agents_cache"
 set +e; out=$(PATH="$work/bad-listing:$PATH" list_agents); status=$?; set -e
 check "a listing that prints and then fails is a failure, and is not kept" eval '[ "$status" -ne 0 ] && [ -z "$out" ] && [ ! -e "$agents_cache" ]'
@@ -2668,7 +2668,7 @@ for cached in "$(date +%s)" "$(date +%s)
 "; do
   printf '%s' "$cached" > "$agents_cache"
   out=$(list_agents)
-  check "but not one cut off, or 20 seconds old though the watch looks once a minute ($(printf '%s' "$cached" | tr '\n' '|' | cut -c1-30))" \
+  check "but not one cut off, or 20 seconds old ($(printf '%s' "$cached" | tr '\n' '|' | cut -c1-30))" \
     contains '"bg-new"'
 done
 echo '[]' > "$FAKE_AGENTS"
@@ -2678,38 +2678,6 @@ for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1
 check "and the holder hears that they could not be listed" grep -qF "=== Background sessions could not be listed" "$work/watch.out"
 kill "$watcher_pid" 2>/dev/null || true
 rm -f "$watcher_file"
-
-# A project's watch runs the check for finished workers only while a worker record could be that project's.
-spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead "$(date +%s)000"
-(cd "$watched" && env CLAUDE_PID="$p_ws" CLAUDE_CODE_SESSION_ID=ws-1 "$scripts/claim.sh" --scope spare >/dev/null)
-spare_file=$(holder_path "$(project_root "$watched")" spare)
-mkdir "$work/workers-aside"
-mv "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json "$work/workers-aside/"
-jq -nc --arg d "$watched" '{name: "theirs", dir: $d, root: $d, spawnerScope: "lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/theirs.json"
-checks_finished() { # checks_finished: whether the project's watch, once the check is due, runs it (it makes a bookmarks folder)
-  local finished="${spare_file%.json}.finished-probe"
-  rm -rf "$finished"
-  watch_start ws-1
-  for _ in $(seq 1 100); do [ ! -s "$finished/last" ] || break; sleep 0.1; done
-  sleep 0.5
-  kill "$watcher_pid" 2>/dev/null || true
-  wait "$watcher_pid" 2>/dev/null || true
-  [ -s "$finished/last" ] && [ -d "$finished/bookmarks" ]
-}
-check "a project's watch leaves out the check for finished workers while every worker is another's" eval '! checks_finished && [ -s "${spare_file%.json}.finished-probe/last" ]'
-jq -nc --arg d "$watched" '{name: "ours", dir: $d, root: $d, spawnerScope: "spare"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
-check "and runs it once one is its own" checks_finished
-printf '{"worktree":true,"spawnerScope":"lead"}{' > "$CLAUDE_CONFIG_DIR/anderton/workers/ours.json"
-check "or is not whole JSON, whatever scope it seems to name" checks_finished
-rm -f "$watcher_file" "${spare_file%.json}.finished-probe/last"
-ANDERTON_PROBE_FAILURES=1 watch_start ws-1
-for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
-check "and its holder hears that the check fails" grep -q "probe failing: " "$work/watch.out"
-rm -f "$CLAUDE_CONFIG_DIR"/anderton/workers/*.json
-mv "$work/workers-aside"/*.json "$CLAUDE_CONFIG_DIR/anderton/workers/"
-kill "$p_ws" 2>/dev/null || true
-wait "$p_ws" 2>/dev/null || true
-rm -f "$watcher_file" "$spare_file" "$CLAUDE_CONFIG_DIR/sessions/$p_ws.json"
 
 # Everywhere but the holder, and on any failure, it exits 0 and prints nothing.
 watch_run wa-1
