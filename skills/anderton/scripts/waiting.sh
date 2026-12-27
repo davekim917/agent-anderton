@@ -454,8 +454,8 @@ fi
 # agy reloads hook and agent configuration mid-session, so a change to any of it since an agy worker started can turn its
 # guard off or start an unhooked subagent. Nothing here undoes it; each distinct changed state is one header, which the
 # watch tells once. A worker herdr shows blocked waits on a person in its pane.
-for r in "$holders"/workers/*.json; do
-  [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] || continue
+while IFS= read -r r <&8; do
+  [ -n "$r" ] || continue
   if [ -z "$all" ] && [ "$(jq -r '.root // empty' "$r" 2>/dev/null)" != "$root" ]; then continue; fi
   [ -z "$mine" ] || worker_belongs "$r" "$root" "$mine" || continue
   name=$(jq -r '.name // empty' "$r")
@@ -473,12 +473,14 @@ for r in "$holders"/workers/*.json; do
     printf '=== %s (agy, blocked on a person in herdr pane %s; open it to respond, or read it with worker.sh output %s)%s\n' "$name" \
       "$(jq -r '.pane // empty' "$r")" "$name" "${blocked:+${agy_change:+$(printf '\t%s' "$agy_change")}}"
   fi
-done
+done 8<<EOF
+$(jq_files -r 'select(.provider == "agy") | input_filename' -- "$holders"/workers/*.json)
+EOF
 # The same for an agy Anderton's own checkout, against what it loaded when it claimed the role. It is told in its own
 # pane, which the user reads.
 while IFS= read -r r; do
-  [ -n "$r" ] && [ "$(record_provider "$r")" = agy ] && [ -f "${r%.json}.agy-config" ] || continue
-  [ -z "$mine" ] || [ "$r" = "$mine" ] || continue
+  [ -n "$r" ] && { [ -z "$mine" ] || [ "$r" = "$mine" ]; } && [ -f "${r%.json}.agy-config" ] || continue
+  [ "$(record_provider "$r")" = agy ] || continue
   # A watch an earlier version started records no start time, and these scripts cannot tell its children from anyone's.
   if [ -s "${r%.json}.watch" ] && [ "$(wc -w < "${r%.json}.watch" | tr -d ' ')" -lt 4 ]; then
     printf '=== Anderton %s (its watch started before these scripts were updated, so it hears no worker reports: run claim.sh again, which restarts it)\n' \
@@ -509,7 +511,21 @@ if [ -n "$snapdir" ]; then
   entry="$snapdir/entry"
   trap 'rm -rf "$snapdir" 2>/dev/null || true' EXIT
 fi
-for s in "$sessions"/*.json; do
+pids=$(claim_pids <<< "$records")
+# Under --blocked, only an entry that waits on a person decides anything below; and, against a background session blocked
+# under the same id, one whose process a claim names.
+if [ -n "$blocked" ]; then
+  blocked_agents='[]' agents_listed=1
+  if command -v claude >/dev/null 2>&1; then list_blocked_agents || agents_listed=""; fi
+  claimed=$pids
+  if [ -z "$agents_listed" ] || [ "$blocked_agents" = '[]' ]; then claimed=""; fi
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  entries=$(jq_files -r --arg pids "$claimed" '($pids | split("\n") | map(split("\t")[0])) as $claimed
+    | select(.status == "waiting" or ((.pid | tostring) as $p | any($claimed[]; . == $p))) | input_filename' -- "$sessions"/*.json)
+else
+  entries=$(printf '%s\n' "$sessions"/*.json)
+fi
+while IFS= read -r s <&8; do
   [ -e "$s" ] || continue
   src=$s
   if [ -n "$entry" ] && { cat <"$s" >|"$entry"; } 2>/dev/null; then src=$entry; fi
@@ -523,7 +539,7 @@ EOF
   while IFS= read -r r; do
     if [ -n "$r" ] && is_holder "$s" "$r"; then held=$r; fi
   done <<EOF
-$records
+$(claims_of "$pid" <<< "$pids")
 EOF
   if [ -n "$held" ]; then
     judged="$judged $sid"
@@ -615,15 +631,16 @@ EOF
         "=== \($name)  \($cwd)  (last reply \(.last.timestamp))\n\(.said[-900:])\n"
       else empty end' ||
     echo "waiting.sh: could not read $transcript" >&2
-done
+done 8<<EOF
+$entries
+EOF
 
 # A permission request a session's hook holds for the caller while the session's registry doesn't show the block, as
 # a sub-agent's can while its session reads busy: one header a request, which the watch tells once.
 if [ -n "$mine" ]; then
   owned=" " foreign=" "
-  for f in "$holders"/requests/*.json; do
-    [ -f "$f" ] || continue
-    jq -e --arg root "$root" '.root == $root' "$f" >/dev/null 2>&1 || continue
+  while IFS= read -r f <&8; do
+    [ -n "$f" ] || continue
     process_start_matches "$(jq -r '.hookPid // empty' "$f" 2>/dev/null)" "$(jq -r '.hookStart // empty' "$f" 2>/dev/null)" || continue
     r_pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || continue
     r_reg="$sessions/$r_pid.json"
@@ -635,7 +652,9 @@ if [ -n "$mine" ]; then
       if [ "$(request_owner "$r_reg")" = "$mine" ]; then owned="$owned$r_pid "; else foreign="$foreign$r_pid "; continue; fi ;;
     esac
     jq -r '"=== \(.name)  \(.cwd)  (permission request \(.id[0:8]) from its \(if .agentId then "sub-agent \(.agentType // "agent")" else "main conversation" end); read it with prompt.sh \(.name))"' "$f" 2>/dev/null || true
-  done
+  done 8<<EOF
+$(jq_files -r --arg root "$root" "select(.root == \$root) | input_filename" -- "$holders"/requests/*.json)
+EOF
 fi
 
 [ -n "$blocked" ] || ready_to_retire
@@ -682,7 +701,8 @@ you_should_know() {
 # `claude agents` reports each background session with a state. A blocked one waits on a person however long ago it
 # stopped; a done one is listed while its turn is recent.
 command -v claude >/dev/null 2>&1 || exit 0
-if ! agents_json=$(listed_agents); then
+if [ -n "$blocked" ]; then agents_json=$blocked_agents; else agents_json=$(listed_agents) || agents_listed=""; fi
+if [ -z "${agents_listed-1}" ]; then
   # One unchanging line, which the watch tells once.
   echo "=== Background sessions could not be listed: claude agents failed, so one blocked on a person is not shown here"
   exit 0

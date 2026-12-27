@@ -382,7 +382,8 @@ still_holds_role() {
   case $runtime in
     agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
     codex) caller_matches_claim "$record" ;;
-    *) is_holder "$reg" "$record" ;;
+    # A no is asked twice: one read that fails says no too, and this ends the watch.
+    *) is_holder "$reg" "$record" || is_holder "$reg" "$record" ;;
   esac
 }
 # The staged notice, by its id, has reached the agy holder once a listener started with its id (agy_listen): nothing
@@ -606,7 +607,7 @@ holds_lock() { [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; }
 orphaned() { # orphaned <pid> <the parent it started under>
   local now
   [ "$2" != 0 ] || return 1
-  now=$(ps -o ppid= -p "$1" 2>/dev/null)
+  now=$(proc_parent "$1")
   [ -n "$now" ] && [ "$now" -ne "$2" ]
 }
 # recorded_runtime <pid>: the runtime of the watch that process runs, by the arguments it was started with (claim.sh
@@ -1247,6 +1248,8 @@ emit_statuses() {
   printf '%s' "$now_s" > "$status_seen.tmp" 2>/dev/null && mv -f "$status_seen.tmp" "$status_seen"
 }
 
+# The blocked background sessions are listed once for every watch that looks within this many seconds.
+export ANDERTON_AGENTS_MAX_AGE="${ANDERTON_AGENTS_MAX_AGE:-20}"
 while still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
   # A restart in place can write its new start time after this watch began.

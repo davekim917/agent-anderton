@@ -34,9 +34,66 @@ if [ "$BASH_SUBSHELL" -eq 0 ]; then
   if [ -n "$installed_now" ]; then exec "$installed_now" "$@"; fi
 fi
 
-# Seconds since process $1 started, from POSIX `ps -o etime` ([[dd-]hh:]mm:ss); nothing when it is gone.
+# Whether /proc answers for processes here. On Linux ps reads the whole process table even for one pid, which on a host
+# with thousands of processes is much of what a watch costs. ANDERTON_PROCESS_TABLE=ps, for tests, asks ps instead.
+proc_table() { [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && [ -r "/proc/$$/stat" ]; }
+
+# Sets proc_fields to process $1's /proc stat fields from the state on (0 its state, 1 its parent, 19 its start) and
+# starts no process. False when it is gone.
+proc_stat() {
+  local t=""
+  proc_fields=()
+  { IFS= read -r -d '' t < "/proc/$1/stat"; } 2>/dev/null || true
+  [ -n "$t" ] || return 1
+  # The command name in field 2 can hold spaces and parentheses; field 3 follows its last ")".
+  # shellcheck disable=SC2206 # one word a field
+  proc_fields=(${t##*) })
+}
+
+# The parent of process $1, or nothing.
+proc_parent() {
+  if proc_table; then
+    if proc_stat "$1"; then printf '%s\n' "${proc_fields[1]}"; fi
+  else
+    ps -o ppid= -p "$1" 2>/dev/null | tr -d ' '
+  fi
+}
+
+# Sets now_s to the current time in epoch seconds; bash before 4.2 asks date.
+clock() { printf -v now_s '%(%s)T' -1 2>/dev/null || now_s=$(date +%s); }
+
+# Sets blocked_agents to the background sessions `claude agents` lists as blocked, a JSON array; fails when it could not
+# list them. Listing starts Claude Code, so every watch of this Claude home reads one answer until it is
+# ANDERTON_AGENTS_MAX_AGE seconds old, which watch.sh sets; without that variable, each call asks.
+list_blocked_agents() {
+  local at="" now_s listed staged cache="$holders/.blocked-agents"
+  clock
+  # The time, then the array, a line each: anything less than both whole is no answer.
+  if { IFS= read -r at && IFS= read -r blocked_agents; } 2>/dev/null < "$cache"; then
+    case $at in '' | *[!0-9]*) ;; *)
+      if [ "$((now_s - at))" -ge 0 ] && [ "$((now_s - at))" -lt "${ANDERTON_AGENTS_MAX_AGE:-0}" ] &&
+        printf '%s' "$blocked_agents" | jq -e 'type == "array"' >/dev/null 2>&1; then return 0; fi ;;
+    esac
+  fi
+  # Not one pipeline: a listing that fails after printing is no answer, whether or not the caller has pipefail set.
+  listed=$(claude agents --json 2>/dev/null) || return 1
+  blocked_agents=$(printf '%s' "$listed" |
+    jq -ec 'select(type == "array") | map(select(.kind == "background" and .state == "blocked"))' 2>/dev/null) || return 1
+  if [ -n "${ANDERTON_AGENTS_MAX_AGE:-}" ] && staged=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
+    if ! printf '%s\n%s\n' "$now_s" "$blocked_agents" > "$staged" || ! mv -f "$staged" "$cache"; then rm -f "$staged"; fi
+  fi
+}
+
+# Seconds since process $1 started, from /proc, else from POSIX `ps -o etime` ([[dd-]hh:]mm:ss); nothing when it is
+# gone.
 proc_age() {
   local t d=0 h=0 m s a b c
+  if proc_table; then
+    proc_stat "$1" && read -r t _ < /proc/uptime || return 0
+    # The start is in ticks of USER_HZ, which is 100 on every architecture Claude Code runs on.
+    echo $(( ${t%%.*} - proc_fields[19] / 100 ))
+    return 0
+  fi
   t=$(ps -o etime= -p "$1" 2>/dev/null) || true
   t=${t//[[:space:]]/}
   case $t in '' | *[!0-9:-]*) return 0 ;; esac
@@ -52,13 +109,8 @@ EOF
 # where /proc exists, else ps lstart in the C locale and UTC. Nothing when it is gone.
 proc_start() {
   local t
-  local -a stat
-  if [ -r "/proc/$1/stat" ]; then
-    { t=$(< "/proc/$1/stat"); } 2>/dev/null || return 0
-    [ -n "$t" ] || return 0
-    # The command name in field 2 can hold spaces and parentheses; field 3 follows its last ")".
-    IFS=' ' read -r -a stat <<< "${t##*) }"
-    printf '%s\n' "${stat[19]:-}"
+  if proc_table; then
+    if proc_stat "$1"; then printf '%s\n' "${proc_fields[19]:-}"; fi
     return 0
   fi
   t=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null) || return 0
@@ -67,7 +119,12 @@ proc_start() {
 }
 
 process_start_matches() {
-  [ -n "$2" ] && [ "$(proc_start "$1")" = "$2" ]
+  [ -n "$2" ] || return 1
+  if proc_table; then
+    proc_stat "$1" && [ "${proc_fields[19]:-}" = "$2" ]
+  else
+    [ "$(proc_start "$1")" = "$2" ]
+  fi
 }
 
 # True when pid $1 is running and is the process the session registry names: its start equals the
@@ -77,12 +134,12 @@ process_start_matches() {
 # ps, not kill -0: a sandboxed shell can be denied signalling a live process (EPERM).
 registered_alive() {
   local age drift
-  age=$(proc_age "$1")
-  [ -n "$age" ] || return 1
   if [ -n "${3:-}" ]; then
     process_start_matches "$1" "$3"
     return
   fi
+  age=$(proc_age "$1")
+  [ -n "$age" ] || return 1
   [ -n "$2" ] || return 0
   drift=$(( $(date +%s) - age - $2 / 1000 ))
   [ "$drift" -ge -60 ] && [ "$drift" -le 60 ]
@@ -297,7 +354,7 @@ shell_ancestors() {
   local p=$$
   while [ -n "$p" ] && [ "$p" -gt 1 ]; do
     printf '%s\n' "$p"
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || return 0
+    p=$(proc_parent "$p") || return 0
   done
 }
 
@@ -513,7 +570,7 @@ descends_from() {
   case ${1:-} in '' | *[!0-9]*) return 1 ;; esac
   while [ -n "$p" ] && [ "$p" -gt 1 ]; do
     [ "$p" != "$1" ] || return 0
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || return 1
+    p=$(proc_parent "$p") || return 1
   done
   return 1
 }
@@ -592,15 +649,33 @@ proc_cwd() {
   lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
 }
 
-caller_claim() {
+# "<pid><TAB><claim>" for each claim named on stdin, one a line, that names a process. is_holder can match an entry only
+# with the claims that name its pid, so its callers ask it of no other.
+claim_pids() {
   local record
+  local -a records=()
+  while IFS= read -r record; do [ -z "$record" ] || records+=("$record"); done
+  jq_files -r 'select(.pid != null) | "\(.pid)\t\(input_filename)"' -- ${records[@]+"${records[@]}"}
+}
+
+# Of claim_pids's lines on stdin, the claims that name process $1.
+claims_of() { awk -F '\t' -v pid="$1" '$1 == pid { print substr($0, length(pid) + 2) }'; }
+
+caller_claim() {
+  local record candidates pid
+  candidates=$(project_holders "$1")
+  if [ "$(invoking_provider)" = claude ]; then
+    pid=$(invoking_pid)
+    [ -n "$pid" ] || return 0
+    candidates=$(claim_pids <<< "$candidates" | claims_of "$pid")
+  fi
   while IFS= read -r record; do
     if [ -n "$record" ] && caller_matches_claim "$record"; then
       printf '%s\n' "$record"
       return
     fi
   done <<EOF
-$(project_holders "$1")
+$candidates
 EOF
 }
 
@@ -937,7 +1012,7 @@ registered_ancestor() {
       printf '%s\n' "$p"
       return 0
     fi
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    p=$(proc_parent "$p")
   done
   return 1
 }
@@ -1087,7 +1162,7 @@ has_ancestor() {
   local p=$1
   while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
     [ "$p" != "$2" ] || return 0
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    p=$(proc_parent "$p")
   done
   return 1
 }
@@ -1202,7 +1277,7 @@ is_holder() {
                else (($r.claimedAt // "") | fromdateiso8601? // null) as $at | $at == null or $at * 1000 >= $s.startedAt
                end)) then $r.procStart // "" else error("not the holder") end' 2>/dev/null) || return 1
   if [ -n "$claimed" ]; then
-    claim_process_live "$2"
+    process_start_matches "$(jq -r '.pid // empty' "$2" 2>/dev/null)" "$claimed"
   else
     registered_alive "$(jq -r .pid "$1")" "$(jq -r '.startedAt // empty | floor' "$1")" "$(jq -r '.procStart // empty' "$1")"
   fi
@@ -1215,9 +1290,7 @@ claim_process_live() {
   claimed=$(jq -r '"\(.pid // "") \(.procStart // "")"' "$1" 2>/dev/null) || return 1
   p=${claimed%% *} claimed=${claimed#* }
   case $p in '' | *[!0-9]*) return 1 ;; esac
-  # ps decides that it runs, as registered_alive does: without it liveness is uncertain, never confirmed.
-  [ -n "$(proc_age "$p")" ] || return 1
-  [ -z "$claimed" ] || process_start_matches "$p" "$claimed"
+  if [ -n "$claimed" ]; then process_start_matches "$p" "$claimed"; else [ -n "$(proc_age "$p")" ]; fi
 }
 
 # True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:
@@ -1577,7 +1650,7 @@ codex_thread_running() {
     case $me in '' | *[!0-9]* | 0) break ;; esac
     ancestry="$ancestry$me "
     [ "$me" -gt 1 ] || break
-    me=$(ps -o ppid= -p "$me" 2>/dev/null | tr -d ' ')
+    me=$(proc_parent "$me")
   done
   for p in $found; do
     case $ancestry in *" $p "*) continue ;; esac
@@ -2217,7 +2290,7 @@ agy_session_env() {
       agy) break ;;
       claude | codex) return 0 ;;
     esac
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || return 0
+    p=$(proc_parent "$p") || return 0
   done
   if [ "$p" = 1 ]; then
     case $(readlink /proc/1/exe 2>/dev/null) in */agy) export ANDERTON_AGY_SANDBOXED=1 ;; esac

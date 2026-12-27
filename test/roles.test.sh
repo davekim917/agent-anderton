@@ -207,12 +207,15 @@ out=$(cd "$repo" && "$scripts/release.sh" --root "$repo" --project resumed 'Exam
 status=$?
 set -e
 check "nor can release.sh retire it" eval '[ "$status" -eq 3 ] && [ -f "$resumed_claim" ]'
+check "a process's parent and age are what ps says" eval '
+  [ "$(lib proc_parent "$resumed_new")" = "$(ps -o ppid= -p "$resumed_new" | tr -d " ")" ] &&
+  apart=$(($(lib proc_age "$resumed_new") - $(ANDERTON_PROCESS_TABLE=ps lib proc_age "$resumed_new"))) && [ "${apart#-}" -le 2 ]'
 # A failed read of the matching entry's process start leaves it unknown, never vacant: a ps that cannot say how long the
 # process has run.
 mkdir -p "$work/no-etime"
 printf '#!/bin/sh\ncase " $* " in *" etime= "*) exit 0 ;; esac\nexec /bin/ps "$@"\n' > "$work/no-etime/ps"
 chmod +x "$work/no-etime/ps"
-liveness=$(PATH="$work/no-etime:$PATH" lib role_liveness "$resumed_claim")
+liveness=$(PATH="$work/no-etime:$PATH" ANDERTON_PROCESS_TABLE=ps lib role_liveness "$resumed_claim")
 check "a matching entry whose process start cannot be read leaves the holder unknown, naming that entry" eval '
   case $liveness in "unknown: registry entry $CLAUDE_CONFIG_DIR/sessions/$resumed_new.json names this session"*) true ;; *) false ;; esac'
 # A read that fails once and then succeeds is still unknown: the one read compared with the registry failed, and a
@@ -222,7 +225,7 @@ printf '#!/bin/sh\ncase " $* " in *" etime= -p %s "*) if [ ! -e %s ]; then : > %
   "$resumed_new" "$work/flaky/failed-once" "$work/flaky/failed-once" > "$work/flaky/ps"
 chmod +x "$work/flaky/ps"
 set +e
-out=$(cd "$repo" && PATH="$work/flaky:$PATH" "$scripts/release.sh" --root "$repo" --project resumed 'Example.' 2>&1)
+out=$(cd "$repo" && PATH="$work/flaky:$PATH" ANDERTON_PROCESS_TABLE=ps "$scripts/release.sh" --root "$repo" --project resumed 'Example.' 2>&1)
 status=$?
 set -e
 check "a resumed holder whose start fails to read once is not released" eval '[ -e "$work/flaky/failed-once" ] &&

@@ -284,6 +284,8 @@ chmod +x "$work/bin/gh"
 export FAKE_GH="$work/gh-prs"
 mkdir -p "$FAKE_GH"
 export PATH="$work/bin:$PATH" FAKE_AGENTS="$work/agents.json" FAKE_LOG="$work/claude-log"
+# Every look of a watch lists the background sessions afresh, since this suite changes them between looks.
+export ANDERTON_AGENTS_MAX_AGE=0
 echo '[]' > "$FAKE_AGENTS"
 mkdir -p "$CLAUDE_CONFIG_DIR/sessions" "$CLAUDE_CONFIG_DIR/projects/p" "$work/beta"
 
@@ -2273,9 +2275,9 @@ send eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
 mkdir -p "$work/nops"
 printf '#!/bin/sh\nexit 1\n' > "$work/nops/ps"
 chmod +x "$work/nops/ps"
-PATH="$work/nops:$PATH" gate eeo-1 "$epsilon" epsilon-host '"Got it."'
+PATH="$work/nops:$PATH" ANDERTON_PROCESS_TABLE=ps gate eeo-1 "$epsilon" epsilon-host '"Got it."'
 check "without ps, a message to the holder is allowed" [ "$status" -eq 0 ]
-PATH="$work/nops:$PATH" gate eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
+PATH="$work/nops:$PATH" ANDERTON_PROCESS_TABLE=ps gate eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
 check "without ps, a scope's holder's repeat is allowed" [ "$status" -eq 0 ]
 
 # A holder record whose process has gone, and whose pid a later session now has, names no holder.
@@ -2641,6 +2643,43 @@ mv "$work/scope-holder.bak" "$scope_file"
 out=$(cd "$watched" && env CLAUDE_PID="$p_wa" "$scripts/waiting.sh" --blocked)
 check "a session holding no role still sees every blocked session" contains "=== lead-worker (worker)"
 registry "$p_ww" idle
+
+# A listing of the background sessions that fails after printing is no answer: none is kept for the other watches, and the
+# holder is told. The watch runs without pipefail, as this shell does not.
+mkdir -p "$work/bad-listing"
+printf '#!/bin/sh\necho "[]"\nexit 1\n' > "$work/bad-listing/claude"
+chmod +x "$work/bad-listing/claude"
+agents_cache="$CLAUDE_CONFIG_DIR/anderton/.blocked-agents"
+list_agents() { ANDERTON_AGENTS_MAX_AGE=20 bash -c '. "$1/session-lib.sh" && list_blocked_agents && printf "%s\n" "$blocked_agents"' _ "$scripts"; }
+rm -f "$agents_cache"
+set +e; out=$(PATH="$work/bad-listing:$PATH" list_agents); status=$?; set -e
+check "a listing that prints and then fails is a failure, and is not kept" eval '[ "$status" -ne 0 ] && [ -z "$out" ] && [ ! -e "$agents_cache" ]'
+echo '[{"kind":"background","name":"bg-late","sessionId":"bg-late","cwd":"/","state":"blocked"}]' > "$FAKE_AGENTS"
+out=$(list_agents)
+check "so the next one to ask sees a session blocked by then" contains '"bg-late"'
+echo '[]' > "$FAKE_AGENTS"
+out=$(list_agents)
+check "whose answer the ones after it read while it is fresh" contains '"bg-late"'
+echo '[{"kind":"background","name":"bg-new","sessionId":"bg-new","cwd":"/","state":"blocked"}]' > "$FAKE_AGENTS"
+for cached in "$(date +%s)" "$(date +%s)
+" "$(date +%s)
+[{\"name\":\"bg-la" "$(date +%s)
+[{\"name\":\"bg-la
+" "$(($(date +%s) - 20))
+[]
+"; do
+  printf '%s' "$cached" > "$agents_cache"
+  out=$(list_agents)
+  check "but not one cut off, or 20 seconds old ($(printf '%s' "$cached" | tr '\n' '|' | cut -c1-30))" \
+    contains '"bg-new"'
+done
+echo '[]' > "$FAKE_AGENTS"
+rm -f "$agents_cache"
+PATH="$work/bad-listing:$PATH" watch_start wh-1
+for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+check "and the holder hears that they could not be listed" grep -qF "=== Background sessions could not be listed" "$work/watch.out"
+kill "$watcher_pid" 2>/dev/null || true
+rm -f "$watcher_file"
 
 # Everywhere but the holder, and on any failure, it exits 0 and prints nothing.
 watch_run wa-1
