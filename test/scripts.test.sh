@@ -3476,7 +3476,8 @@ rebind_as() { # rebind_as <pid> <id>: sets $status
 }
 logged_before=$(moves_logged)
 rebind_as "$p_m2" mv-2
-check "with nothing logged" eval '[ "$status" -eq 3 ] && [ "$(moves_logged)" = "$logged_before" ]'
+check "asked for directly too" [ "$status" -eq 3 ]
+check "with nothing logged" [ "$(moves_logged)" = "$logged_before" ]
 # Another hook, or the owner, puts the new session in charge after this hook has found the move: only the call that made the
 # move says so. head ends that search, so the stand-in for it does what the other one would.
 overtaken() { # overtaken <claim.sh option>: runs the hook for mv-2, whose watch then runs; sets $out
