@@ -1091,7 +1091,8 @@ spawner_scope_field='"spawnerScope"[[:space:]]*:[[:space:]]*(null|"([^"]*)")'
 scan_inputs() {
   local f t
   scan_state=""
-  [ "$runtime" = claude ] || return 1
+  # Without /proc, whether a process is still the same one takes a ps each, which is what a scan costs.
+  [ "$runtime" = claude ] && proc_table || return 1
   if command -v claude >/dev/null 2>&1; then
     if list_blocked_agents; then [ "$blocked_agents" = '[]' ] || return 1; else scan_state=unlisted; fi
   fi
@@ -1113,10 +1114,7 @@ scan_inputs() {
     scan_state+="$f $text"
     while [[ $text =~ $pid_field ]]; do
       text=${text#*"${BASH_REMATCH[0]}"}
-      if proc_table; then
-        if proc_stat "${BASH_REMATCH[2]}"; then scan_state+=" ${proc_fields[19]:-}"; else scan_state+=" gone"; fi
-      elif kill -0 "${BASH_REMATCH[2]}" 2>/dev/null; then scan_state+=" runs"
-      else scan_state+=" gone"; fi
+      if proc_stat "${BASH_REMATCH[2]}"; then scan_state+=" ${proc_fields[19]:-}"; else scan_state+=" gone"; fi
     done
   done
 }
@@ -1126,7 +1124,9 @@ session_id_field='"sessionId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]+)"'
 passing_field='"(status|updatedAt|statusUpdatedAt|promptedAt)"[[:space:]]*:[[:space:]]*("[a-z]*"|[0-9]+)'
 reports_by_transcript='"(reportTransport|spawnerProvider)"[[:space:]]*:[[:space:]]*"(transcript|codex)"'
 pid_field='"(pid|hookPid)"[[:space:]]*:[[:space:]]*"?([0-9]+)'
-scan_state="" scanned_state="" scanned_at=0 scans=0 scan_every=600
+scan_state="" scanned_state="" scanned_at=0 scans=0
+# In seconds; nine minutes, since the look that finds it due can come most of a minute later. Tests set a shorter one.
+scan_every=${ANDERTON_SCAN_EVERY:-540}
 
 message() {
   local from where
@@ -1401,7 +1401,7 @@ while still_holds_role; do
     sleep "$tick"
     continue
   fi
-  # With nothing changed since the last scan its answer stands. One is made every ten minutes all the same, should
+  # With nothing changed since the last scan its answer stands. One is made every scan_every seconds all the same, should
   # something scan_inputs does not read ever decide.
   scan_inputs || scan_state=""
   if [ "$scan_state" != "$scanned_state" ] || [ "$((now_s - scanned_at))" -ge "$scan_every" ]; then scans=0; fi
@@ -1444,9 +1444,10 @@ while still_holds_role; do
     else
       read_text "$record"
       if [ "$text" != "$custom_from" ]; then
-        custom_probe=$(jq -r '.probe.command // empty' "$record" 2>/dev/null)
-        custom_every=$(jq -r '.probe.every // 60 | floor' "$record" 2>/dev/null)
-        custom_from=$text
+        # A read that fails is made again on the next look.
+        custom_from=""
+        if custom_probe=$(jq -r '.probe.command // empty' "$record" 2>/dev/null) &&
+          custom_every=$(jq -r '.probe.every // 60 | floor' "$record" 2>/dev/null); then custom_from=$text; fi
       fi
       probe=$custom_probe every=$custom_every
       [ -n "$probe" ] || continue
