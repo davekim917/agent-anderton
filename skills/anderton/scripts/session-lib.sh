@@ -73,6 +73,7 @@ read_failed() { if [ -n "${ANDERTON_LOOK:-}" ]; then { : > "$ANDERTON_LOOK"; } 2
 
 # From here on, a read through jq, git, awk or tail that fails is noted, wherever its caller hides the failure. For the
 # two scripts a look runs in.
+# shellcheck disable=SC2317,SC2329  # They stand in for the programs of the same names.
 note_failed_reads() {
   jq() {
     local arg out exits="" status=0
