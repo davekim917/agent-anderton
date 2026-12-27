@@ -9,8 +9,8 @@
 # the holder when it prints something; --no-probe removes it. A claim that names neither keeps the role's probe.
 # Each claim has a claimId, kept by the same session and new for any other; a project role's claim emits a start
 # event to ANDERTON_EVENT_COMMAND when the host sets one (see emit_event in session-lib.sh).
-# The role's handoff file (handoff_path in session-lib.sh) is made when absent, never overwritten, and named with when it
-# last changed.
+# The role's SQLite handoff DB (handoff_db_path in session-lib.sh) is opened when absent, never clears existing rows,
+# preserves any legacy .md read-only, and prints its status line.
 # Exit 0: claimed (or already held by this session). Exit 10: --rebind moved the role here from the session this
 # conversation was moved from. Exit 3: held by another live session, or this
 # session already holds another role in the repository.
@@ -353,6 +353,21 @@ fi
 if [ "$record" = "$legacy_holder" ]; then mv "$legacy_holder" "$legacy_holder.migrated"; fi
 # A rebind runs on every turn's end; only a claim starts the role's thread on the host.
 if [ -z "$rebind" ]; then emit_event "$claim_id" "$scope" start; fi
+# The claim is made by now: a handoff DB that cannot be opened is a warning.
+init_handoff_db() {
+  local handoff_db handoff_legacy
+  handoff_db=$(handoff_db_path "$state")
+  handoff_legacy=$(handoff_path "$state")
+  if ! (
+    umask 077
+    python3 -B "$anderton_scripts/handoff.py" init --db="$handoff_db" --role="$role" --root="$root" \
+      --scope="$scope" --legacy-md="$handoff_legacy" --claim-id="$claim_id" >/dev/null
+  ) 2>/dev/null; then
+    echo "Warning: could not open the handoff DB $handoff_db. Make its directory writable, or set ANDERTON_HANDOFF_DIR, and claim again." >&2
+  else
+    echo "$(handoff_line "$state") Run handoff.sh show."
+  fi
+}
 # The workers of a claim that moved report to its new session from here on, and to it alone. The new holder hears so from
 # the call that made the move, and which records it could not change: the move stands without them.
 if [ -n "$followed" ]; then
@@ -371,6 +386,7 @@ if [ -n "$followed" ]; then
   echo "This conversation was moved here from Claude Code session $dsid, and its role ($role) came with it: the same claim, workers, probe and mailbox. There is nothing to claim. The earlier session holds no role now: if its tab is still open, tell the user it can be closed."
   [ -z "$told" ] || echo "These workers now report to this session: $told. Tell each of them so once by SendMessage, so that it answers this session's address: the name in its brief can still reach the earlier tab."
   [ -z "$left" ] || echo "The records of these workers could not be changed, so they still name the earlier session: $left. For each, run $(printf '%q' "$anderton_scripts/adopt.sh") <name>."
+  init_handoff_db
   # The caller announces a move only when this call made it.
   exit 10
 fi
@@ -434,25 +450,4 @@ elif [ -n "$probe_set" ]; then
 elif [ -n "$old_probe" ] && [ -z "$rebind" ]; then
   echo "Probe kept: $old_probe, every $(jq -r '.probe.every' "$state") seconds. --no-probe removes it."
 fi
-# The claim is made by now: a handoff file that cannot be made is a warning.
-handoff=$(handoff_path "$state")
-if [ ! -e "$handoff" ] && ! (
-  umask 077
-  mkdir -p "$(dirname "$handoff")" && set -o noclobber && cat > "$handoff" <<EOF
-# Handoff: $role
-
-## Open, and who each item waits on
-
-## The user's decisions and constraints still in force
-
-## Live workers
-
-## Running or scheduled, and lost when the session ends (how to resume each)
-
-## Helper scripts
-EOF
-) 2>/dev/null && [ ! -e "$handoff" ]; then
-  echo "Warning: could not make the handoff file $handoff. Make its directory writable, or set ANDERTON_HANDOFF_DIR, and claim again." >&2
-else
-  echo "$(handoff_line "$state") Read it before anything else, and keep it current."
-fi
+init_handoff_db

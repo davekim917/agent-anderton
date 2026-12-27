@@ -1388,19 +1388,35 @@ mailbox_put() {
   printf '%s\n' "$mailbox"
 }
 
-# The handoff file of the role whose claim file is $1: plain text its holder keeps current for whoever holds the role
-# next, on any runtime, so it is keyed like the claim and kept outside any one runtime's home.
-handoff_path() {
-  printf '%s/%s.md\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(basename "$1" .json)"
+# Canonical handoff store key for claim file $1 (using root/scope for legacy machine-wide anderton.json claims).
+handoff_key() {
+  local base r s
+  base=$(basename "$1" .json)
+  if [ "$1" = "$legacy_holder" ] && [ -f "$1" ]; then
+    r=$(jq -r '.root // empty' "$1" 2>/dev/null || true)
+    r=${r:-${2:-}}
+    s=$(jq -r '.scope // empty' "$1" 2>/dev/null || true)
+    s=${s:-${3:-}}
+    if [ -n "$r" ]; then
+      base=$(basename "$(holder_path "$r" "$s")" .json)
+    fi
+  fi
+  printf '%s\n' "$base"
 }
 
-# handoff_line <claim file>: that path and when the file last changed.
+# The legacy Markdown handoff file of the role whose claim file is $1; kept read-only when present.
+handoff_path() {
+  printf '%s/%s.md\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(handoff_key "$1" "${root:-}" "")"
+}
+
+# The structured SQLite handoff DB of the role whose claim file is $1.
+handoff_db_path() {
+  printf '%s/%s.db\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(handoff_key "$1" "${root:-}" "")"
+}
+
+# handoff_line <claim file>: DB path, active counts and last update (falls back to legacy .md if no .db exists).
 handoff_line() {
-  local f changed
-  f=$(handoff_path "$1")
-  changed=$(python3 -c 'import datetime, os, sys
-print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$f" 2>/dev/null) || changed=unknown
-  echo "Handoff file: $f (last changed $changed)."
+  python3 -B "$anderton_scripts/handoff.py" status --db="$(handoff_db_path "$1")" --legacy-md="$(handoff_path "$1")"
 }
 
 # mailbox_head <dir>: the oldest message file in it, if any.

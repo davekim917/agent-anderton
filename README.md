@@ -476,15 +476,15 @@ authorize it.
 If the claim is refused because the old one still shows live, or its state can't be read, the new session stops and
 tells you which session holds the role. It uses `--take-over` only when you say so.
 
-The new session starts from the role's handoff file, `~/.local/state/anderton/<role key>.md` (`ANDERTON_HANDOFF_DIR`
-names another directory, by absolute path): plain text the Anderton keeps current. It carries no approval, so the new session asks you again.
+The new session starts from the role's structured SQLite handoff store, `~/.local/state/anderton/<role key>.db` (`ANDERTON_HANDOFF_DIR`
+names another directory, by absolute path), read with `handoff.sh show` and updated with `handoff.sh upsert`/`close` (a pre-existing `<role key>.md` is preserved read-only as migration input until `handoff.sh ack-legacy`). It carries no approval, so the new session asks you again.
 
 **How do I stop everything?**
 
 Ask the Anderton to retire its workers. A plain shell can also retire Claude workers with `retire.sh <name>`; it
 lives in the plugin's `skills/anderton/scripts/` folder under `~/.claude/plugins/cache/`. Then
 `/plugin uninstall agent-anderton@agent-anderton`. Uninstalling leaves `~/.claude/anderton/` (the role and
-worker records), `~/.local/state/anderton/` (the handoff files) and any worktree that was kept for unpushed work; delete those by hand.
+worker records), `~/.local/state/anderton/` (the handoff stores) and any worktree that was kept for unpushed work; delete those by hand.
 
 **Can my Claude Code Anderton run a Codex worker?**
 
@@ -621,8 +621,8 @@ record also holds. It exits 3 while another live session holds that role; `--tak
 replaces it. A take-over from another session appends a line to `~/.claude/anderton/takeovers.log`
 (when, which role, the holder the claim named and the taker, each with its claim) and prints how the
 displaced session hands the role back: the same `--take-over`, run by it once the user says so. A line
-it cannot write is a warning; the take-over stands. Every claim makes the role's handoff file when it is absent (0600,
-under the same key), never writes it again, and prints its path and when it last changed; one it cannot make is a warning
+it cannot write is a warning; the take-over stands. Every claim opens the role's SQLite handoff store when absent (0600,
+under the same key), preserves existing rows and any legacy `.md` read-only, and prints its status summary; one it cannot open is a warning
 too. `--project <name>` claims a
 named project within the repository instead, with its own Anderton and a key hashed from the root and the name (`--scope`, its earlier name, still works).
 One session holds one role per repository: a session holding the repository's role or another
