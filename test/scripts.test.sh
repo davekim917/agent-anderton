@@ -2273,9 +2273,9 @@ send eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
 mkdir -p "$work/nops"
 printf '#!/bin/sh\nexit 1\n' > "$work/nops/ps"
 chmod +x "$work/nops/ps"
-PATH="$work/nops:$PATH" gate eeo-1 "$epsilon" epsilon-host '"Got it."'
+PATH="$work/nops:$PATH" ANDERTON_PROCESS_TABLE=ps gate eeo-1 "$epsilon" epsilon-host '"Got it."'
 check "without ps, a message to the holder is allowed" [ "$status" -eq 0 ]
-PATH="$work/nops:$PATH" gate eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
+PATH="$work/nops:$PATH" ANDERTON_PROCESS_TABLE=ps gate eea-1 "$epsilon" epsilon-host '"Relay from #fleet:\nMira asks: one more?"'
 check "without ps, a scope's holder's repeat is allowed" [ "$status" -eq 0 ]
 
 # A holder record whose process has gone, and whose pid a later session now has, names no holder.
@@ -2650,6 +2650,21 @@ jq -nc --arg d "$watched" '{name: "spare-worker", dir: $d, spawner: "spare-lead"
 transcript wx-1 "$recent" asking "Before the spare worker's question."
 registry "$p_wx" waiting "permission prompt"
 mkdir -p "$work/counted" "${holder_file%.json}.finished-probe"
+# The first look at the worker's transcript fails: with no file changed after it, the next tick still tells of the block.
+printf '#!/bin/sh\ncase "$*" in *"--arg hint"*) if [ ! -e "%s" ]; then : > "%s"; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
+  "$work/counted/failed" "$work/counted/failed" "$(command -v jq)" > "$work/counted/jq"
+chmod +x "$work/counted/jq"
+PATH="$work/counted:$PATH" watch_start ws-1
+for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+check "a block one scan failed to read is told by the next" \
+  eval '[ -e "$work/counted/failed" ] && grep -qF "=== spare-worker (worker)  $watched  (waiting: permission prompt" "$work/watch.out"'
+kill "$watcher_pid" 2>/dev/null || true
+rm "$work/counted/jq"
+restarted=0; claim_restarted "$holder_file" || restarted=$?
+mv "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json" "$work/wh-entry"
+unread=0; claim_restarted "$holder_file" || unread=$?
+mv "$work/wh-entry" "$CLAUDE_CONFIG_DIR/sessions/$p_wh.json"
+check "that a claim's holder has not restarted is told apart from not being able to tell" [ "$restarted:$unread" = 1:2 ]
 for tool in git claude; do
   printf '#!/bin/sh\necho >> "%s"\nexec "%s" "$@"\n' "$work/counted/$tool.log" "$(command -v "$tool")" > "$work/counted/$tool"
   chmod +x "$work/counted/$tool"
@@ -2657,7 +2672,7 @@ done
 date +%s > "${holder_file%.json}.finished-probe/last"
 counted() { wc -l < "$work/counted/$1.log" | tr -d ' '; }
 PATH="$work/counted:$PATH" watch_start wh-1
-for _ in $(seq 1 100); do [ "$(counted claude 2>/dev/null || echo 0)" -lt 4 ] || break; sleep 0.1; done
+for _ in $(seq 1 100); do [ "$(counted claude 2>/dev/null || echo 0)" -lt 8 ] || break; sleep 0.1; done
 scans=$(counted git) looks=$(counted claude)
 for _ in $(seq 1 100); do [ "$(counted claude)" -lt "$((looks + 4))" ] || break; sleep 0.1; done
 check "a watch looks again each tick" [ "$(counted claude)" -ge "$((looks + 4))" ]

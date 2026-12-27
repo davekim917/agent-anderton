@@ -1072,8 +1072,16 @@ may_have_workers() {
   done
   return 1
 }
-# claude-worker.py long-subagents takes a transcript unwritten for an hour as one of a sub-agent that is not at work.
-subagents_at_work() { [ -n "$(find "$subagent_dir" -maxdepth 1 -name 'agent-*.jsonl' -mmin -61 2>/dev/null)" ]; }
+# True when the probe $source is known to find nothing, so it need not run. A run after failed ones ends their count.
+nothing_to_tell() {
+  [ ! -e "$probe_dir/failures" ] || return 1
+  case $source in
+    finished) ! may_have_workers ;;
+    # claude-worker.py long-subagents takes a transcript unwritten for an hour as one of a sub-agent not at work.
+    subagents) [ -z "$(find "$subagent_dir" -maxdepth 1 -name 'agent-*.jsonl' -mmin -61 2>&1)" ] ;;
+    *) return 1 ;;
+  esac
+}
 spawner_scope_field='"spawnerScope"[[:space:]]*:[[:space:]]*(null|"([^"]*)")'
 
 # Sets scan_state to everything waiting.sh --blocked decides by for a Claude holder: the blocked background sessions, every
@@ -1118,7 +1126,7 @@ session_id_field='"sessionId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]+)"'
 passing_field='"(status|updatedAt|statusUpdatedAt|promptedAt)"[[:space:]]*:[[:space:]]*("[a-z]*"|[0-9]+)'
 reports_by_transcript='"(reportTransport|spawnerProvider)"[[:space:]]*:[[:space:]]*"(transcript|codex)"'
 pid_field='"(pid|hookPid)"[[:space:]]*:[[:space:]]*"?([0-9]+)'
-scan_state="" scanned_state="" scanned_at=0 scan_every=600
+scan_state="" scanned_state="" scanned_at=0 scans=0 scan_every=600
 
 message() {
   local from where
@@ -1349,7 +1357,8 @@ while still_holds_role; do
   if orphaned "$$" "$parent_pid"; then exit 0; fi
   # A restart in place can write its new start time after this watch began.
   if [ "$runtime" = claude ] && [ "$role_files" != "$role_not_restarted" ]; then
-    if claim_restarted "$record"; then rebind "$record" "$pid" || true; else role_not_restarted=$role_files; fi
+    claim_restarted "$record"
+    case $? in 0) rebind "$record" "$pid" || true ;; 1) role_not_restarted=$role_files ;; esac
   fi
   clock
   if [ "$runtime" != claude ] && [ "$((now_s - last_liveness_check))" -ge 60 ]; then
@@ -1395,12 +1404,13 @@ while still_holds_role; do
   # With nothing changed since the last scan its answer stands. One is made every ten minutes all the same, should
   # something scan_inputs does not read ever decide.
   scan_inputs || scan_state=""
-  if [ -z "$scan_state" ] || [ "$scan_state" != "$scanned_state" ] || [ "$((now_s - scanned_at))" -ge "$scan_every" ]; then
-    # Only a whole answer stands: not one cut short, or that says what it could not tell.
-    scanned_state=""
-    if now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null); then
-      case $now in *"(its watch "* | *"=== Background sessions could not be listed"*) ;; *) scanned_state=$scan_state scanned_at=$now_s ;; esac
-    fi
+  if [ "$scan_state" != "$scanned_state" ] || [ "$((now_s - scanned_at))" -ge "$scan_every" ]; then scans=0; fi
+  if [ -z "$scan_state" ] || [ "$scans" -lt 2 ]; then
+    # An answer stands from its second scan on, since a read that fails once can leave a session out without a word; and
+    # never one cut short, or that says what it could not tell.
+    scanned_state=$scan_state scanned_at=$now_s scans=$((scans + 1))
+    now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null) || scans=0
+    case $now in *"(its watch "* | *"=== Background sessions could not be listed"*) scans=0 ;; esac
     now=$(printf '%s\n' "$now" | grep '^=== ')
   fi
   still_holds_role || exit 0
@@ -1422,7 +1432,7 @@ while still_holds_role; do
     queue_probe codex "$holders/$key.codex-probe"
     queue_probe custom "$holders/$key.probe"
     if [ -n "$subagent_probe" ] && [ -d "$subagent_dir" ]; then queue_probe subagents "$holders/$key.subagent-probe"; fi
-    if may_have_workers || [ -e "$holders/$key.finished-probe/failures" ]; then queue_probe finished "$holders/$key.finished-probe"; fi
+    queue_probe finished "$holders/$key.finished-probe"
   fi
   for source in ${sources[@]+"${sources[@]}"}; do
     if [ "$source" = subagents ]; then
@@ -1445,8 +1455,9 @@ while still_holds_role; do
     probe_last "$probe_dir"
     clock
     # The interval holds across watches, so a busy source wakes the holder at most once per interval.
-    if [ "$((now_s - last))" -ge "${every:-60}" ] && { [ "$source" != codex ] || select_worker_probe; } &&
-      { [ "$source" != subagents ] || subagents_at_work; }; then
+    if [ "$((now_s - last))" -ge "${every:-60}" ] && { [ "$source" != codex ] || select_worker_probe; }; then
+      # It counts as run, so it and the others come due as they would have.
+      if nothing_to_tell && printf '%s\n' "$now_s" 2>/dev/null > "$probe_dir/last"; then continue; fi
       if [ "$source" = codex ]; then run_probe "$probe"; else ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe"; fi
       # A run can take minutes: what it found is this holder's to hear only if the role and the watch are still its.
       if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then

@@ -35,8 +35,8 @@ if [ "$BASH_SUBSHELL" -eq 0 ]; then
 fi
 
 # Whether /proc answers for processes here. On Linux ps reads the whole process table even for one pid, which on a host
-# with thousands of processes is most of what a watch costs.
-proc_table() { [ -r "/proc/$$/stat" ]; }
+# with thousands of processes is much of what a watch costs. ANDERTON_PROCESS_TABLE=ps, for tests, asks ps instead.
+proc_table() { [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && [ -r "/proc/$$/stat" ]; }
 
 # Sets proc_fields to process $1's /proc stat fields from the state on (0 its state, 1 its parent, 19 its start) and
 # starts no process. False when it is gone.
@@ -87,10 +87,10 @@ list_blocked_agents() {
 }
 
 # Seconds since process $1 started, from /proc, else from POSIX `ps -o etime` ([[dd-]hh:]mm:ss); nothing when it is
-# gone. ANDERTON_PROCESS_TABLE=ps asks ps where /proc exists too.
+# gone.
 proc_age() {
   local t d=0 h=0 m s a b c
-  if [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && proc_table; then
+  if proc_table; then
     proc_stat "$1" && read -r t _ < /proc/uptime || return 0
     # The start is in ticks of USER_HZ, which is 100 on every architecture Claude Code runs on.
     echo $(( ${t%%.*} - proc_fields[19] / 100 ))
@@ -1296,12 +1296,13 @@ claim_process_live() {
 }
 
 # True when Claude claim $1's holder still holds it but its registry entry has a start time the claim does not record:
-# its process was exec'd or restarted in place since it claimed. claim.sh --rebind records the new one.
+# its process was exec'd or restarted in place since it claimed. claim.sh --rebind records the new one. 1 when it has not;
+# more than 1 when that could not be read.
 claim_restarted() {
   local p
-  [ "$(record_provider "$1")" = claude ] || return 1
+  [ "$(record_provider "$1")" = claude ] || return 2
   p=$(jq -r '.pid // empty' "$1" 2>/dev/null)
-  [ -n "$p" ] && is_holder "$sessions/$p.json" "$1" || return 1
+  [ -n "$p" ] && is_holder "$sessions/$p.json" "$1" || return 2
   jq -en --slurpfile reg "$sessions/$p.json" --slurpfile rec "$1" '
     ($reg[0].startedAt | type) == "number" and ($reg[0].startedAt | floor) != (($rec[0].startedAt // -1) | floor)' >/dev/null 2>&1
 }
