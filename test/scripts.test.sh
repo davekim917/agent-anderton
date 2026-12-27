@@ -5297,12 +5297,12 @@ agy_env=("${herdr_env[@]}" "HOME=$agyhome" "PATH=$work/agybin:$PATH" FAKE_HERDR_
   "FAKE_SCREEN=$work/agy-ready-screen")
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project tabs >/dev/null)
 hc_spawn hc-caller
-jq -c '.spawnerSession = "gone-session"' "$CLAUDE_CONFIG_DIR/anderton/workers/hc-caller.json" >"$work/hc-caller.tmp"
+jq -c '.spawnerSession = "gone-session" | .spawnerClaimId = "gone-claim"' "$CLAUDE_CONFIG_DIR/anderton/workers/hc-caller.json" >"$work/hc-caller.tmp"
 mv "$work/hc-caller.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/hc-caller.json"
 hc_report
 hc_add '{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"uds:/run/user/1000/cc-socks/'"$p_lead"'.sock","verifiedPeerPid":"'"$p_lead"'","name":"lead-session","body":"Take the logout fix too."},"message":{"role":"user","content":"Another Claude session sent a message:"}}'
 hc_retire hc-caller
-check "the session calling retire.sh is not taken for the worker's Anderton: only the record's session is" \
+check "the session calling retire.sh is not taken for the worker's Anderton: only one the record names, by session or claim, is" \
   eval '[ "$status" -eq 4 ] && contains "lead-session: Take the logout fix too."'
 hc_retire hc-caller --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
