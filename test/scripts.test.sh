@@ -1161,31 +1161,6 @@ check "a RESULT: to the Anderton's name with a listing reference is no report" \
   eval '[ "$status" -eq 4 ] && contains "the user: Check the logout path too."'
 hc_retire hc-listing --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# A report to the session the Anderton's conversation was moved into, by its socket, is one to the Anderton: the claim the
-# worker was started under names every session that has held it. Another session of the same name is none of them.
-spawn; p_hs=$pid; session "$p_hs" hc-successor "$alpha" lead-session "$(date +%s)000"
-spawn; p_hn=$pid; session "$p_hn" hc-namesake "$alpha" lead-session "$(date +%s)000"
-jq -nc --arg root "$alpha" --argjson pid "$p_hs" --argjson old "$p_lead" '{root: $root, scope: "fixture-moved", provider: "claude", claimId: "claim-moved",
-  sessionId: "hc-successor", pid: $pid, name: "lead-session", heldBefore: [{sessionId: "lead-1", pid: $old, name: "lead-session"}]}' > "$hr_claim"
-for to in namesake:$p_hn successor:$p_hs; do
-  hc_spawn "hc-moved-${to%%:*}"
-  hc_report
-  hc_typed "Check the export path too."
-  hc_rec="$CLAUDE_CONFIG_DIR/anderton/workers/hc-moved-${to%%:*}.json"
-  jq '.spawnerClaimId = "claim-moved"' "$hc_rec" > "$work/hc-rec.tmp" && mv "$work/hc-rec.tmp" "$hc_rec"
-  hc_add "$(jq -nc --arg to "uds:/run/user/1000/cc-socks/${to#*:}.sock" '{type: "assistant", message: {content: [{type: "tool_use", id: "send-moved",
-    name: "SendMessage", input: {to: $to, message: "RESULT: export path checked\nOpen: none"}}]}}')"
-  hc_add '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"send-moved","content":[{"type":"text","text":"{\"success\":true,\"message\":\"sent\"}"}]}]}}'
-  hc_retire "hc-moved-${to%%:*}"
-  if [ "${to%%:*}" = successor ]; then
-    check "a RESULT: to the session the Anderton moved into ends the hold" [ "$status" -eq 0 ]
-  else
-    check "one to another session of its name does not" eval '[ "$status" -eq 4 ] && contains "the user: Check the export path too."'
-    hc_retire "hc-moved-${to%%:*}" --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  fi
-done
-rm -f "$hr_claim" "$CLAUDE_CONFIG_DIR/sessions/$p_hs.json" "$CLAUDE_CONFIG_DIR/sessions/$p_hn.json"
-
 # Only a RESULT: says the work is done: a question, a block or an answer, from anyone, leaves the hold in place.
 for kind in QUESTION ANSWER BLOCKED; do
   hc_name="hc-not-done-$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')"
@@ -3448,9 +3423,10 @@ goes_on mv-1 mv-2
 forks "$p_m2" mv-2
 check "a conversation moved into the background takes its role along, with its claim's id" holder_is "$p_m2" mv-2
 check "and its probe" [ "$(jq -r .probe.command "$moved_record")" = "$work/probe.sh" ]
-check "and who held it before" [ "$(jq -c '[.heldBefore[] | .sessionId, .pid]' "$moved_record")" = "[\"mv-1\",$p_m1]" ]
 move_time=$(jq -r 'select(.type == "continued-in" and .continuedInSessionId == "mv-2") | .timestamp' "$CLAUDE_CONFIG_DIR/projects/p/mv-1.jsonl" | tail -n 1)
 check "from the time of the move on, not of the claim" [ "$(jq -r .movesAfter "$moved_record")" = "$move_time" ]
+(cd "$moved" && env CLAUDE_PID="$p_m2" CLAUDE_CODE_SESSION_ID=mv-2 "$scripts/claim.sh" --rebind >/dev/null)
+check "which a rebind of the same session keeps" [ "$(jq -r .movesAfter "$moved_record")" = "$move_time" ]
 check "and the new session hears so" eval '[ "$status" -eq 2 ] && contains "moved here from Claude Code session mv-1" && contains "There is nothing to claim"'
 check "and the log names the move" eval '[ "$(tail -n 1 "$CLAUDE_CONFIG_DIR/anderton/takeovers.log" | jq -r "\"\(.from.sessionId) \(.to.sessionId) \(.followed)\"")" = "mv-1 mv-2 true" ]'
 turn mv-1 "used here again, later"
@@ -3461,13 +3437,15 @@ out=$(watch_in mv-1 "$moved" | env CLAUDE_PID="$p_m1" "$scripts/watch.sh" 2>&1);
 set -e
 check "the old session, used again, is refused" [ "$status:$rebound:$claimed" = 0:3:3 ]
 check "and does not take it back" eval '[ -z "$out" ] && holder_is "$p_m2" mv-2'
-# Handed back to the old session by a take-over, with no turn there since the move, in the same second even: that move
-# counts no more.
+# Handed back to the old session by a take-over, with no turn there since the move: that move counts no more.
 goes_on mv-1 mv-2
 (cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --take-over >/dev/null)
 moved_claim=$(jq -r .claimId "$moved_record")
 forks "$p_m2" mv-2
 check "a take-over back stands against the move before it" holder_is "$p_m1" mv-1
+goes_on mv-1 mv-2 "$(jq -r .movesAfter "$moved_record")"
+forks "$p_m2" mv-2
+check "and against one in the same millisecond" holder_is "$p_m1" mv-1
 moves_logged() { grep -c '"followed":true' "$CLAUDE_CONFIG_DIR/anderton/takeovers.log" || true; }
 rebind_as() { # rebind_as <pid> <id>: sets $status
   set +e
@@ -3527,6 +3505,12 @@ moved_session mv-2b-other; p_m2b=$pid
 jq -c '.sessionId = "mv-2b"' "$CLAUDE_CONFIG_DIR/sessions/$p_m2b.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m2b.json"
 forks "$p_m2b" mv-2b
 check "a session that moved on to one still starting leaves the role to that one" holder_is "$p_ml" mv-late
+turn mv-2b "used here again"
+forks "$p_m2b" mv-2b
+check "and used again since, it does not get it either" holder_is "$p_ml" mv-late
+moved_session mv-unregistered; p_mu=$pid
+forks "$p_mu" mv-unregistered
+check "nor does that one then: every move on the way needs no turn after it" holder_is "$p_ml" mv-late
 (cd "$moved" && env CLAUDE_PID="$p_m2" CLAUDE_CODE_SESSION_ID=mv-2 "$scripts/claim.sh" --take-over >/dev/null)
 moved_claim=$(jq -r .claimId "$moved_record")
 # Moved three times before the role followed at all, the last but one ended: only the newest live session gets it.
@@ -3550,13 +3534,103 @@ moved_session mv-6; p_m6=$pid
 goes_on mv-5 mv-6
 forks "$p_m6" mv-6
 check "a conversation cleared and then moved takes the role along" holder_is "$p_m6" mv-6
-unset ANDERTON_FOLLOW_WAIT
-for p in "$p_m1" "$p_m1b" "$p_m2" "$p_ml" "$p_m2b" "$p_m3" "$p_m4" "$p_m6"; do
+for p in "$p_m1" "$p_m1b" "$p_m2" "$p_ml" "$p_m2b" "$p_mu" "$p_m3" "$p_m4" "$p_m6"; do
   kill "$p" 2>/dev/null || true
   wait "$p" 2>/dev/null || true
   rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"
 done
 rm -f "$moved_record"
+
+# Real workers of an Anderton whose conversation moves: their records name the new session from then on, and nobody else.
+git -C "$moved" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+moved_session mw-1; p_w1=$pid
+(cd "$moved" && env CLAUDE_PID="$p_w1" CLAUDE_CODE_SESSION_ID=mw-1 "$scripts/claim.sh" >/dev/null)
+as_mover() { # as_mover <pid> <id> <command...>: in the repository; sets $out and $status
+  local p=$1 id=$2
+  shift 2
+  set +e
+  out=$(cd "$moved" && env CLAUDE_PID="$p" CLAUDE_CODE_SESSION_ID="$id" "$@" 2>&1)
+  status=$?
+  set -e
+}
+worker_pids=""
+for name in mw-named mw-socket mw-stuck; do
+  as_mover "$p_w1" mw-1 env "${tmux_env[@]}" FAKE_TMUX_WINDOW=@9 "$scripts/spawn.sh" --mode acceptEdits --model opus --effort high "$name" <<'BRIEF'
+Fix the export.
+BRIEF
+  check "$name is started by the Anderton that will move" [ "$status" -eq 0 ]
+  mw_sid=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/$name.json")
+  spawn; session "$pid" "$mw_sid" "$(jq -r .dir "$CLAUDE_CONFIG_DIR/anderton/workers/$name.json")" "$name" "$(date +%s)000"
+  worker_pids="$worker_pids $pid"
+done
+mw_worker() { # mw_worker <name>: sets $hc_sid, $hc_t and $hc_dir to that worker's
+  hc_sid=$(jq -r .claudeLaunchId "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json")
+  hc_dir=$(jq -r .dir "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json")
+  hc_t=$(ls "$CLAUDE_CONFIG_DIR"/projects/*/"$hc_sid.jsonl")
+}
+mw_says() { # mw_says <to>: the worker's RESULT:, through report-gate.sh and, when it lets it pass, into its transcript
+  gate "$hc_sid" "$hc_dir" "$1" '"RESULT: export fixed\nOpen: none"'
+  [ "$status" -eq 0 ] || return 0
+  hc_add "$(jq -nc --arg to "$1" --arg id "$call" '{type: "assistant", message: {content: [{type: "tool_use", id: $id, name: "SendMessage",
+    input: {to: $to, message: "RESULT: export fixed\nOpen: none"}}]}}')"
+  hc_add "$(jq -nc --arg id "$call" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: $id,
+    content: [{type: "text", text: "{\"success\":true,\"message\":\"sent\"}"}]}]}}')"
+}
+mw_told() { # mw_told <pid> <text>: a message the worker gets from the session that process runs
+  hc_add "$(jq -nc --arg p "$1" --arg text "$2" '{type: "user", isMeta: true, origin: {kind: "peer", from: "uds:/run/user/1000/cc-socks/\($p).sock",
+    verifiedPeerPid: $p, name: "mover", body: $text}, message: {role: "user", content: "Another Claude session sent a message:"}}')"
+}
+mw_retire() { : >"$FAKE_LOG.killed"; as_mover "$p_w2" mw-2 env "${tmux_env[@]}" FAKE_TMUX_KILL_ENDS=1 "$scripts/retire.sh" "$@"; }
+moved_session mw-2; p_w2=$pid
+mkdir "$CLAUDE_CONFIG_DIR/anderton/workers/mw-stuck.json.lock"
+goes_on mw-1 mw-2
+forks "$p_w2" mw-2
+spawned_by() { jq -r '"\(.spawner) \(.spawnerSession)"' "$CLAUDE_CONFIG_DIR/anderton/workers/$1.json"; }
+check "with the role, the records of its workers go to the new session" \
+  [ "$(spawned_by mw-named), $(spawned_by mw-socket)" = "mover mw-2, mover mw-2" ]
+check "which hears whom to tell" contains "These workers now report to this session: mw-named, mw-socket."
+check "one whose record could not be changed keeps it, and does not stop the move" \
+  [ "$(spawned_by mw-stuck) $(jq -r .sessionId "$moved_record")" = "mover mw-1 mw-2" ]
+check "and is named, with the way out" contains "still name the earlier session: mw-stuck. For each, run $scripts/adopt.sh <name>."
+as_mover "$p_w2" mw-2 "$scripts/adopt.sh" mw-stuck
+check "which refuses while the record stays locked" eval '[ "$status" -eq 1 ] && contains "mw-stuck.json.lock"'
+rmdir "$CLAUDE_CONFIG_DIR/anderton/workers/mw-stuck.json.lock"
+as_mover "$p_w1" mw-1 "$scripts/adopt.sh" mw-stuck
+check "does nothing for the earlier session" eval '[ "$status" -eq 1 ] && [ "$(spawned_by mw-stuck)" = "mover mw-1" ]'
+as_mover "$p_w2" mw-2 "$scripts/adopt.sh" mw-stuck
+check "and then sets it right" eval '[ "$status" -eq 0 ] && [ "$(spawned_by mw-stuck)" = "mover mw-2" ]'
+
+mw_worker mw-socket
+mw_says mover
+check "with the old tab open under the same name, a worker's report by name is held back" [ "$status" -eq 2 ]
+mw_says "uds:/run/user/1000/cc-socks/$p_w2.sock"
+check "and one to the new session's address goes out" [ "$status" -eq 0 ]
+mw_told "$p_w2" "Take the import too."
+mw_retire mw-socket --ended "import: dropped"
+check "what the new holder says is its Anderton's, and the report to it counts at retirement" [ "$status" -eq 0 ]
+
+mw_worker mw-named
+mw_says "uds:/run/user/1000/cc-socks/$p_w2.sock"
+mw_told "$p_w1" "Take the import as well."
+mw_retire mw-named
+check "what the earlier session says after that is not" eval '[ "$status" -eq 4 ] && contains "Take the import as well."'
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_w1.json"
+spawn; p_wn=$pid; session "$p_wn" mw-namesake "$work" mover "$(date +%s)000"
+mw_says mover
+check "with the old tab closed, a report by name is held back while another session has that name" [ "$status" -eq 2 ]
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_wn.json"
+mw_says mover
+check "and goes out once only the new holder has it" [ "$status" -eq 0 ]
+mw_retire mw-named
+check "ending the hold" [ "$status" -eq 0 ]
+mw_retire mw-stuck --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --ended "nothing was open"
+for p in $worker_pids "$p_w1" "$p_w2" "$p_wn"; do
+  kill "$p" 2>/dev/null || true
+  wait "$p" 2>/dev/null || true
+  rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"
+done
+rm -f "$moved_record" "$CLAUDE_CONFIG_DIR"/anderton/workers/mw-*
+unset ANDERTON_FOLLOW_WAIT
 
 # Claude Code's in-place update execs its process: the same pid, session and procStart, a new registry startedAt.
 export ANDERTON_WATCH_TICK=0.05
@@ -5297,12 +5371,12 @@ agy_env=("${herdr_env[@]}" "HOME=$agyhome" "PATH=$work/agybin:$PATH" FAKE_HERDR_
   "FAKE_SCREEN=$work/agy-ready-screen")
 (cd "$alpha" && env CLAUDE_PID="$p_lead" CLAUDE_CODE_SESSION_ID=lead-1 "$scripts/claim.sh" --project tabs >/dev/null)
 hc_spawn hc-caller
-jq -c '.spawnerSession = "gone-session" | .spawnerClaimId = "gone-claim"' "$CLAUDE_CONFIG_DIR/anderton/workers/hc-caller.json" >"$work/hc-caller.tmp"
+jq -c '.spawnerSession = "gone-session"' "$CLAUDE_CONFIG_DIR/anderton/workers/hc-caller.json" >"$work/hc-caller.tmp"
 mv "$work/hc-caller.tmp" "$CLAUDE_CONFIG_DIR/anderton/workers/hc-caller.json"
 hc_report
 hc_add '{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"uds:/run/user/1000/cc-socks/'"$p_lead"'.sock","verifiedPeerPid":"'"$p_lead"'","name":"lead-session","body":"Take the logout fix too."},"message":{"role":"user","content":"Another Claude session sent a message:"}}'
 hc_retire hc-caller
-check "the session calling retire.sh is not taken for the worker's Anderton: only one the record names, by session or claim, is" \
+check "the session calling retire.sh is not taken for the worker's Anderton: only the record's session is" \
   eval '[ "$status" -eq 4 ] && contains "lead-session: Take the logout fix too."'
 hc_retire hc-caller --reviewed-through "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 

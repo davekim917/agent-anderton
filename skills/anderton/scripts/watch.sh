@@ -351,16 +351,16 @@ EOF
   # and after a resume or restart the session has a new process or start time. claim.sh --rebind brings
   # the record up to date under the claim lock, and never takes a role from a live holder or another session.
   rebind() { # rebind <record> [pid]: as this session, run by that process; true once it holds the role, and sets moved
-    # when this very call moved it here from another session (claim.sh exits 10)
-    local p scope args status=0
+    # to what the holder is to hear when this very call moved it here from another session (claim.sh exits 10)
+    local p scope args said status=0
     moved=""
     p=${2:-$(session_pid "$sid")}
     [ -n "$p" ] || return 1
     scope=$(jq -r '.scope // empty' "$1" 2>/dev/null) || return 1
     args=(--rebind)
     if [ -n "$scope" ]; then args+=(--project "$scope"); fi
-    (cd "$cwd" && CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$p" "$(dirname "$0")/claim.sh" "${args[@]}") >/dev/null 2>&1 || status=$?
-    case $status in 0) ;; 10) moved=1 ;; *) return 1 ;; esac
+    said=$(cd "$cwd" && CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID="$p" "$(dirname "$0")/claim.sh" "${args[@]}" 2>/dev/null) || status=$?
+    case $status in 0) ;; 10) moved=$said ;; *) return 1 ;; esac
     is_holder "$sessions/$p.json" "$1" && record=$1 pid=$p reg="$sessions/$p.json"
   }
   if [ -n "$record" ]; then
@@ -377,7 +377,7 @@ EOF
   # hears says so. Asked as such a session starts, and at each turn's end of a background session, should that hook not
   # have run. The record of the move is in the old transcript by then, or moments later.
   follow_conversation() {
-    local claims=() r tries=1 from
+    local claims=() r tries=1
     while IFS= read -r r; do [ -z "$r" ] || claims+=("$r"); done <<EOF
 $(project_holders "$(project_root "$cwd")")
 EOF
@@ -392,8 +392,7 @@ EOF
     done
     # As the process this hook runs in: another can run the same session.
     rebind "$r" "$hook_pid" && [ -n "$moved" ] || return 1
-    from=$(jq -r '.heldBefore[-1].sessionId // empty' "$record" 2>/dev/null)
-    echo "This conversation was moved here from Claude Code session $from, and the role $(claim_name "$record") holds in $(jq -r '.root + (if .scope then ", project " + .scope else "" end)' "$record") came with it: the same claim, workers, probe and mailbox. There is nothing to claim. The earlier session holds no role now; if it is still open under the same name, a message sent to that name can reach it instead of you, so tell the user it can be closed." >&2
+    printf '%s\n' "$moved" >&2
   }
   if [ -z "$record" ] && { [ "$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)" = fork ] ||
     { [ -z "$resumed" ] && [ "$(jq -r '.kind // empty' "$sessions/${hook_pid:-0}.json" 2>/dev/null)" = bg ]; }; }; then

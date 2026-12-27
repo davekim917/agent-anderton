@@ -112,9 +112,10 @@ twice. A send to an Anderton on an earlier version fails while one is pending; `
 there moves it to the mailbox. Between two Claude sessions, SendMessage to the other's name works too.
 
 When the user moves your conversation into the background, your role follows it into the new session,
-which is told so. Workers go on reporting to you by name. The old tab can stay open under the same
-name, and while two sessions carry it, a report can reach the old one, which holds no role and passes
-nothing on: ask the user to close the old tab. `retire.sh` counts a report to either as made to you.
+which is told so, with the workers that now report to it. Tell each of them once by SendMessage that you
+are here, so that it answers your address. The old tab can stay open under your name, and while it does,
+a worker's report by name is held back or reaches the old tab, which passes nothing on: ask the user to
+close it.
 
 ### 1a. Stay ready to hand off
 

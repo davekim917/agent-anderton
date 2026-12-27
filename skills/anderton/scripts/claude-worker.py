@@ -275,12 +275,11 @@ def entry_text(content):
 
 class Anderton:
     """The worker's own Anderton, as its record knows it: the name it reports to, and the processes the record's
-    spawner session ran as, or the sessions that have held its claim since (names is what they were called). A message
-    counts as its own only by the sending process Claude Code verified, never by a display name."""
+    spawner session ran as. A message counts as its own only by the sending process Claude Code verified, never by a
+    display name."""
 
-    def __init__(self, name, processes, names=()):
+    def __init__(self, name, processes):
         self.name = name
-        self.names = {called for called in (name, *names) if called}
         self.processes = {str(pid): start for pid, start in processes if pid}
 
     def sent(self, pid, start):
@@ -292,7 +291,7 @@ class Anderton:
     def addressed(self, to):
         if not isinstance(to, str):
             return False
-        if to in self.names:
+        if self.name and to == self.name:
             return True
         match = SOCKET_PID.match(to)
         return bool(match and match.group(1) in self.processes)
@@ -490,19 +489,8 @@ def worker_identities(worker, home):
 
 
 def anderton_of(worker, home):
-    """The processes the record's spawner session ran as, from Claude Code's registry of sessions, and those of every
-    session that has held the claim it started this worker under, which its conversation took along as it moved."""
-    processes, names = [], []
-    claim_id = worker.get("spawnerClaimId")
-    for path in (home / "anderton").glob("*.json") if claim_id else ():
-        try:
-            claim = json.loads(path.read_text())
-            if claim.get("claimId") == claim_id:
-                for holder in [*(claim.get("heldBefore") or []), claim]:
-                    processes.append((holder.get("pid"), holder.get("procStart")))
-                    names.append(holder.get("name"))
-        except (OSError, ValueError, AttributeError):
-            continue
+    """The processes the record's spawner session ran as, from Claude Code's registry of sessions."""
+    processes = []
     spawner_session = worker.get("spawnerSession")
     if spawner_session:
         for entry in (home / "sessions").glob("*.json"):
@@ -512,7 +500,7 @@ def anderton_of(worker, home):
                 continue
             if registered.get("sessionId") == spawner_session:
                 processes.append((registered.get("pid") or entry.stem, registered.get("procStart")))
-    return Anderton(worker.get("spawner"), processes, names)
+    return Anderton(worker.get("spawner"), processes)
 
 
 def reviewed_instant(value):
@@ -583,7 +571,7 @@ def cached_finished_state(record, home, cache_in, cache_out):
         info = Path(identity["transcript"]).stat()
         stats.append([identity["transcript"], info.st_mtime_ns, info.st_size])
     anderton = anderton_of(worker, home)
-    signature = hashlib.sha256(json.dumps([raw.decode("utf-8", "replace"), stats, anderton.processes, sorted(anderton.names)],
+    signature = hashlib.sha256(json.dumps([raw.decode("utf-8", "replace"), stats, anderton.processes],
                                           default=str).encode()).hexdigest()
     if cache_in:
         try:
@@ -744,6 +732,17 @@ def continued_in(path):
     return None
 
 
+def ever_moved(path):
+    """Whether the conversation in this transcript ever went on in another session, whatever was said here since."""
+    with open(path, "rb") as handle:
+        for line in handle:
+            if b'"continued-in"' in line:
+                entry = json.loads(line)
+                if entry.get("type") == "continued-in" and entry.get("sessionId") == Path(path).stem:
+                    return True
+    return False
+
+
 def moves_after(claim):
     """The time a move must be later than to take this claim along. One an earlier version made says only in which second."""
     return instant(claim["movesAfter"]) if claim.get("movesAfter") else instant(claim["claimedAt"]) + datetime.timedelta(seconds=1)
@@ -751,7 +750,8 @@ def moves_after(claim):
 
 def continuation(home, held, session, since):
     """When the conversation of session held, over as many moves as it made and the first of them after since, was moved
-    into session, where it still is; None when it was not, has moved on from there, or that cannot be told."""
+    into session, where it still is; None when it was not, has moved on from there, even if it was used there again since,
+    or that cannot be told."""
     name, seen, moved, first = held, {held}, None, None
     try:
         while True:
@@ -762,7 +762,7 @@ def continuation(home, held, session, since):
                 return None
             onward = continued_in(found[0]) if found else None
             if not onward:
-                return moved if name == session and moved and first > since else None
+                return moved if name == session and moved and first > since and not ever_moved(found[0]) else None
             name, moved = onward
             first = first or instant(moved)
             if name in seen:

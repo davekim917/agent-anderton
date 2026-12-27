@@ -1212,6 +1212,29 @@ EOF
   if [ -n "$first" ]; then echo "$first"; fi
 }
 
+# reports_to <name> <session> <provider> <scope> <claim id>: the fields of a worker record that say which Anderton it reports
+# to, as JSON; without a name, the one it has stays.
+reports_to() {
+  jq -nc --arg name "$1" --arg sid "$2" --arg provider "$3" --arg scope "$4" --arg claim "$5" '
+    (if $name == "" then {} else {spawner: $name} end)
+    + {spawnerSession: $sid, spawnerProvider: $provider, spawnerScope: (if $scope == "" then null else $scope end)}
+    + (if $claim == "" then {} else {spawnerClaimId: $claim} end)'
+}
+
+# Makes worker record $1 report to the Anderton whose reports_to fields $2 are, under the worker's lock; call it under the
+# repository lock. False when the record could not be changed.
+redirect_worker() {
+  local updated="" status=1
+  lock_worker "$1" 2>/dev/null || return 1
+  if updated=$(mktemp "$1.XXXXXX" 2>/dev/null) && jq --argjson to "$2" '. + $to' "$1" > "$updated" 2>/dev/null &&
+    [ -s "$updated" ] && mv -f "$updated" "$1" 2>/dev/null; then status=0; fi
+  if [ "$status" != 0 ] && [ -n "$updated" ]; then rm -f "$updated"; fi
+  rm -f -- "$worker_lock/pid"
+  rmdir -- "$worker_lock"
+  worker_lock=""
+  return "$status"
+}
+
 # True when a live process of session $1 is in a turn, or waits on a person in the middle of one.
 session_in_turn() {
   local p started start found

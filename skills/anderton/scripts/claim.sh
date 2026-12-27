@@ -300,14 +300,8 @@ fi
 # A claim is taken along only by a move later than its movesAfter: when it was made, or for one that followed a move, that
 # move, so that the next one counts however late this one was followed. A rebind keeps it, since it claims nothing new.
 moves_after=$moved_at
-# The sessions that held this claim before, whose reports still count as this Anderton's (claude-worker.py anderton_of).
-held_before='[]'
-if [ -n "$same_holder" ] && [ "$provider" = claude ] && [ "$(record_provider "$record")" = claude ]; then
-  if [ -n "$rebind" ] && [ -z "$followed" ]; then
-    moves_after=$(jq -r '.movesAfter // (.claimedAt | fromdateiso8601 + 1 | todate)' "$record" 2>/dev/null || true)
-  fi
-  held_before=$(jq -c --arg sid "$sid" --arg pid "$pid" '(.heldBefore // [])
-    + (if .sessionId == $sid and (.pid | tostring) == $pid then [] else [{sessionId, pid, procStart, name}] end) | .[-20:]' "$record" 2>/dev/null) || held_before='[]'
+if [ -n "$rebind" ] && [ -z "$followed" ] && [ "$provider" = claude ]; then
+  moves_after=$(jq -r '.movesAfter // (.claimedAt | fromdateiso8601 + 1 | todate)' "$record" 2>/dev/null || true)
 fi
 jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$started" --arg proc_started "$proc_started" --arg sid "$sid" \
   --arg provider "$provider" --arg codex_home "$codex_home" --arg codex_dir "$codex_dir" --arg name "$name" \
@@ -316,7 +310,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg agy_home "$agy_home" --arg agy_conv "$agy_conv" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
   --arg claude_name "$(if [ "$provider" = claude ]; then jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true; fi)" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
-  --arg moves_after "$moves_after" --argjson held_before "$held_before" \
+  --arg moves_after "$moves_after" \
   'def stamp: (. * 1000 | floor) as $ms | ($ms / 1000 | floor | todate | rtrimstr("Z")) + "." + ("00\($ms % 1000)" | .[-3:]) + "Z";
   {root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
     sessionId: $sid, claimId: $claim_id, claimedAt: $at, inbox: "mailbox-1"}
@@ -329,8 +323,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
       else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)}
            + (if $proc_started == "" then {} else {procStart: $proc_started} end)
            + (if $claude_name == "" then {} else {name: $claude_name} end)
-           + {movesAfter: (if $moves_after == "" then now | stamp else $moves_after end)}
-           + (if $held_before == [] then {} else {heldBefore: $held_before} end) end)
+           + {movesAfter: (if $moves_after == "" then now | stamp else $moves_after end)} end)
    + (if $probe == null then {} else {probe: $probe} end)
    + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"
 # Once more, now that nothing is left but to write it: the old session may have been used while this ran.
@@ -360,6 +353,27 @@ fi
 if [ "$record" = "$legacy_holder" ]; then mv "$legacy_holder" "$legacy_holder.migrated"; fi
 # A rebind runs on every turn's end; only a claim starts the role's thread on the host.
 if [ -z "$rebind" ]; then emit_event "$claim_id" "$scope" start; fi
+# The workers of a claim that moved report to its new session from here on, and to it alone. The new holder hears so from
+# the call that made the move, and which records it could not change: the move stands without them.
+if [ -n "$followed" ]; then
+  to=$(reports_to "$taker_name" "$sid" claude "$scope" "$claim_id")
+  told="" left=""
+  # shellcheck disable=SC2016 # jq expands the filter variables.
+  theirs=$(jq_files -r --arg root "$root" --arg claim "$claim_id" --arg sid "$dsid" 'select(.root == $root and
+    (if .spawnerClaimId then .spawnerClaimId == $claim else .spawnerSession == $sid end)) | "\(.provider // "claude")\t\(input_filename)"' \
+    -- "$holders"/workers/*.json)
+  while IFS=$'\t' read -r w_provider w; do
+    [ -n "$w" ] || continue
+    w_name=$(basename "$w" .json)
+    if ! redirect_worker "$w" "$to"; then left="$left${left:+, }$w_name"
+    elif [ "$w_provider" = claude ]; then told="$told${told:+, }$w_name"; fi
+  done <<< "$theirs"
+  echo "This conversation was moved here from Claude Code session $dsid, and its role ($role) came with it: the same claim, workers, probe and mailbox. There is nothing to claim. The earlier session holds no role now: if its tab is still open, tell the user it can be closed."
+  [ -z "$told" ] || echo "These workers now report to this session: $told. Tell each of them so once by SendMessage, so that it answers this session's address: the name in its brief can still reach the earlier tab."
+  [ -z "$left" ] || echo "The records of these workers could not be changed, so they still name the earlier session: $left. For each, run $(printf '%q' "$anderton_scripts/adopt.sh") <name>."
+  # The caller announces a move only when this call made it.
+  exit 10
+fi
 if [ "$provider" = codex ]; then
   "$anderton_scripts/codex-worker.py" start-watch "$anderton_scripts/watch.sh" "$state"
   echo "$role claimed by Codex thread $sid."
@@ -408,7 +422,7 @@ if [ "$provider" = codex ] && [ -z "$rebind" ] && ! mux_context "$sid" codex "$n
 terminal_title = [\"activity\", \"thread-name\", \"project-name\", \"thread-id\"]
 Then reopen this thread in its pane with: CODEX_HOME=$(printf '%q' "$codex_home") $(printf '%q' "$anderton_scripts/codex-anderton.sh") resume $sid"
 fi
-if [ -n "$displaced" ] && [ -z "$followed" ]; then
+if [ -n "$displaced" ]; then
   trap '' PIPE
   echo "Took it over from $dprovider session ${dsid:-unknown}${dname:+ ($dname)}.${logged:+ Logged it in $holders/takeovers.log.} To hand it back, that session runs $hand_back once the user says so." || true
   trap - PIPE
@@ -442,5 +456,3 @@ EOF
 else
   echo "$(handoff_line "$state") Read it before anything else, and keep it current."
 fi
-# The caller announces a move only when this call made it.
-[ -z "$followed" ] || exit 10

@@ -37,6 +37,15 @@ record="$holders/workers/$name.json"
 role_scope=$(jq -r '.scope // empty' "$role")
 role_claim=$(jq -r '.claimId // empty' "$role")
 mkdir -p "$holders/workers"
+to_me=$(reports_to "$me" "$sid" "$caller_provider" "$role_scope" "$role_claim")
+# A worker of this very claim whose record names the session that held it before: its record could not be changed as the
+# role moved here (claim.sh).
+if [ -n "$role_claim" ] && jq -e --arg claim "$role_claim" --arg sid "$sid" '.spawnerClaimId == $claim and .spawnerSession != $sid' \
+  "$record" >/dev/null 2>&1; then
+  redirect_worker "$record" "$to_me" || refuse "the record of $name cannot be changed: $record. If $record.lock is there and no worker operation runs, remove it and rerun."
+  echo "'$name' now reports to $me."
+  exit 0
+fi
 
 if [ "$provider" = codex ]; then
   target=$2
@@ -56,13 +65,10 @@ EOF
   adoption=$(python3 -c 'import uuid; print(uuid.uuid4())') || refuse "cannot assign an adoption ID."
   if ! (set -C && : > "$record") 2>/dev/null; then refuse "$name already has a worker record."; fi
   jq -nc --arg name "$name" --arg root "$root" --arg codex_home "$codex_home" --argjson thread "$data" \
-    --arg spawner "$me" --arg sid "$sid" --arg scope "$role_scope" --arg provider "$caller_provider" \
-    --arg adoption "$adoption" --arg claim "$role_claim" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    --argjson to "$to_me" --arg adoption "$adoption" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     {name: $name, provider: "codex", launcher: "adopted", id: $thread.id, dir: $thread.dir, root: $root,
      codexHome: $codex_home, codexAdoptionId: $adoption, codexBaselineTurn: $thread.baseline,
-     worktree: false, adopted: true, startedAt: $at,
-     spawner: $spawner, spawnerSession: $sid, spawnerProvider: $provider, spawnerScope: (if $scope == "" then null else $scope end)}
-     + if $claim != "" then {spawnerClaimId: $claim} else {} end' >| "$record"
+     worktree: false, adopted: true, startedAt: $at} + $to' >| "$record"
   echo "Adopted '$name' (Codex thread $target). Tell it to report milestones in its final reply with worker.sh message."
   exit 0
 fi
@@ -91,12 +97,10 @@ owned=$(worker_record "$name" "$cwd" "$(jq -r '.sessionId // empty' "$found")" "
 if ! (set -C && : > "$record") 2>/dev/null; then
   refuse "$name already reports to $(jq -r '.spawner // "another Anderton"' "$record" 2>/dev/null); that Anderton releases it with retire.sh $name first."
 fi
-jq -nc --arg name "$name" --arg dir "$cwd" --arg root "$root" --arg spawner "$me" --arg spawner_session "$sid" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --arg scope "$role_scope" --arg claim "$role_claim" --arg provider "$caller_provider" --slurpfile reg "$found" \
-  '{name: $name, launcher: "adopted", dir: $dir, root: $root, worktree: false, adopted: true, spawner: $spawner, spawnerSession: $spawner_session,
-    spawnerProvider: $provider, spawnerScope: (if $scope == "" then null else $scope end),
-    sessionId: $reg[0].sessionId, pid: $reg[0].pid, sessionStartedAt: $reg[0].startedAt, startedAt: $at}
-    + if $claim != "" then {spawnerClaimId: $claim} else {} end
+jq -nc --arg name "$name" --arg dir "$cwd" --arg root "$root" --argjson to "$to_me" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg provider "$caller_provider" --slurpfile reg "$found" \
+  '{name: $name, launcher: "adopted", dir: $dir, root: $root, worktree: false, adopted: true,
+    sessionId: $reg[0].sessionId, pid: $reg[0].pid, sessionStartedAt: $reg[0].startedAt, startedAt: $at} + $to
     + if $provider == "codex" or $provider == "agy" then {reportTransport: "transcript"} else {} end' >| "$record"
 if [ "$caller_provider" = codex ] || [ "$caller_provider" = agy ]; then
   echo "Adopted '$name': tell it to report milestones in its final reply with worker.sh message."
