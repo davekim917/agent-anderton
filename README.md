@@ -833,8 +833,10 @@ existing adoption keeps its report bookmark.
 The Codex watcher keeps checking for blockers while a notice is pending. Consecutive requests can
 appear as one if the Codex daemon exposes the same turn, request kind and tool item for both.
 The Claude hook exits quickly in an ordinary session. In an Anderton, the
-repository's or a project's, it keeps running and checks `waiting.sh --blocked` every 30 seconds,
-about 0.8 seconds of work on a repository of a dozen sessions. When a session it answers for newly
+repository's or a project's, it keeps running and looks every 30 seconds. It runs `waiting.sh --blocked` only when a
+registry entry, claim, worker record or request has changed, or a process one of them names has started or ended, and
+every ten minutes all the same; where a worker or holder runs in Codex or agy, on every look. The watches share one
+answer from `claude agents`, up to 20 seconds old. When a session it answers for newly
 blocks on a permission prompt or `AskUserQuestion`,
 sub-agents included, it exits 2 and Claude Code's `asyncRewake` wakes the holder with the session's
 name, even when the holder is idle. The next `Stop` starts it again. So does a resume or a restart in place, through
