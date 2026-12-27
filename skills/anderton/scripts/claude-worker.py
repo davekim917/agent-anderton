@@ -707,9 +707,9 @@ def long_subagents(directory, limit, state, stage, now=None):
 
 
 def continued_in(path):
-    """The session a transcript's conversation went on in, or None. Claude Code writes that record when it moves a
-    conversation into the background; /fork, which leaves it where it is, writes none. A user or assistant entry after it
-    says the conversation was used here again since, and so does nothing certain: a line that cannot be read."""
+    """The session a transcript's conversation went on in and when it was moved, or None. Claude Code writes that record
+    as it moves a conversation into the background; /fork, which leaves it where it is, writes none. A user or assistant
+    entry after it says that the conversation was used here again since. A line that cannot be read raises ValueError."""
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         position, tail = handle.tell(), b""
@@ -722,35 +722,43 @@ def continued_in(path):
             for line in reversed(lines):
                 if not line.strip():
                     continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    return None
+                entry = json.loads(line)
                 kind = entry.get("type") if isinstance(entry, dict) else None
                 if kind in ("user", "assistant"):
                     return None
+                # A copied transcript brings the records of the one it was copied from.
                 if kind == "continued-in" and entry.get("sessionId") == Path(path).stem:
-                    return entry.get("continuedInSessionId")
+                    return entry["continuedInSessionId"], instant(entry["timestamp"])
     return None
 
 
-def continuation(home, held, session):
-    """Whether the conversation of session held went on, over as many moves as it made, in session: None when it did not,
-    else the session that one went on in itself, or an empty string."""
-    def onward(name):
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]+", name):
-            return None
-        found = list((home / "projects").glob(f"*/{name}.jsonl"))
-        return continued_in(found[0]) if len(found) == 1 else None
+def continuation(home, held, session, since):
+    """Whether the conversation of session held, over as many moves as it made and the first of them after since, went on
+    in session: None when it did not or that cannot be told, else the sessions that one went on in itself, in order."""
+    def moves(name):
+        """The sessions a conversation went on in, each with when it was moved."""
+        seen = {name}
+        while True:
+            if not re.fullmatch(r"[A-Za-z0-9-]+", name):
+                raise ValueError("not a session id")
+            found = list((home / "projects").glob(f"*/{name}.jsonl"))
+            if len(found) > 1:
+                raise ValueError(f"session {name} has two transcripts")
+            onward = continued_in(found[0]) if found else None
+            if not onward or onward[0] in seen:
+                return
+            name = onward[0]
+            seen.add(name)
+            yield onward
 
-    seen = {held}
-    while True:
-        held = onward(held)
-        if not held or held in seen:
-            return None
-        if held == session:
-            return onward(session) or ""
-        seen.add(held)
+    try:
+        onward = list(moves(held))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    names = [name for name, _ in onward]
+    if session not in names or onward[0][1] <= since:
+        return None
+    return names[names.index(session) + 1:]
 
 
 def continued_claims(home, session, claims):
@@ -763,9 +771,10 @@ def continued_claims(home, session, claims):
             entry = home / "sessions" / f"{claim.get('pid')}.json"
             if entry.is_file():
                 held.add(json.loads(entry.read_text()).get("sessionId"))
-            if any(continuation(home, name, session) is not None for name in held if name and name != session):
+            since = instant(claim["claimedAt"])
+            if any(continuation(home, name, session, since) is not None for name in held if name and name != session):
                 yield path
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
 
 
@@ -826,6 +835,7 @@ def main():
     continues.add_argument("home", type=Path)
     continues.add_argument("held")
     continues.add_argument("session")
+    continues.add_argument("since")
     claims = commands.add_parser("continued-claims")
     claims.add_argument("home", type=Path)
     claims.add_argument("session")
@@ -859,10 +869,10 @@ def main():
         long_subagents(args.directory, args.limit, Path(state) if state else None, Path(stage) if stage else None)
         return 0
     if args.command == "continuation":
-        onward = continuation(args.home, args.held, args.session)
+        onward = continuation(args.home, args.held, args.session, instant(args.since))
         if onward is None:
             return 3
-        print(onward)
+        print("\n".join(onward))
         return 0
     if args.command == "continued-claims":
         for path in continued_claims(args.home, args.session, args.claims):

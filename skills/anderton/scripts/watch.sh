@@ -388,7 +388,8 @@ EOF
       sleep "${ANDERTON_FOLLOW_WAIT:-2}"
     done
     from=$(jq -r '.sessionId // empty' "$r" 2>/dev/null)
-    rebind "$r" || return 1
+    # As the process this hook runs in: another can run the same session.
+    rebind "$r" "$hook_pid" || return 1
     echo "This conversation was moved here from Claude Code session $from, and the role $(claim_name "$record") holds in $(jq -r '.root + (if .scope then ", project " + .scope else "" end)' "$record") came with it: the same claim, workers, probe and mailbox. There is nothing to claim. The earlier session holds no role now; if it is still open under the same name, a message sent to that name can reach it instead of you, so tell the user it can be closed." >&2
   }
   if [ -z "$record" ] && { [ "$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)" = fork ] ||

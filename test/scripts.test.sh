@@ -3355,7 +3355,9 @@ turn() { # turn <session id> [text]: one more turn in that session's transcript
     >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
 }
 goes_on() { # goes_on <old id> <new id>: what Claude Code 2.1.358 appends to the old transcript, the records after it included
-  printf '%s\n' "{\"type\":\"continued-in\",\"timestamp\":\"$recent\",\"sessionId\":\"$1\",\"continuedInSessionId\":\"$2\"}" \
+  local at
+  at=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
+  printf '%s\n' "{\"type\":\"continued-in\",\"timestamp\":\"$at\",\"sessionId\":\"$1\",\"continuedInSessionId\":\"$2\"}" \
     "{\"type\":\"cost-state\",\"sessionId\":\"$1\"}" "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"$recent\",\"sessionId\":\"$1\",\"content\":\"a report\"}" \
     >> "$CLAUDE_CONFIG_DIR/projects/p/$1.jsonl"
 }
@@ -3379,6 +3381,9 @@ moved_claim=$(jq -r .claimId "$moved_record")
 forks "$p_m2" mv-2
 check "a copy /fork made, which the old transcript says nothing of, leaves the role where it is" \
   eval '[ "$status" -eq 0 ] && [ -z "$out" ] && holder_is "$p_m1" mv-1'
+printf '{"type":"continued-in","timestamp":"2100-01-01T00:00:00Z","sessionId":"mv-0","continuedInSessionId":"mv-2"}\n' >> "$CLAUDE_CONFIG_DIR/projects/p/mv-1.jsonl"
+forks "$p_m2" mv-2
+check "nor does a record the holder's transcript was copied with" holder_is "$p_m1" mv-1
 goes_on mv-1 mv-other
 forks "$p_m2" mv-2
 check "and so does one that names another session" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && holder_is "$p_m1" mv-1'
@@ -3391,6 +3396,30 @@ registry "$p_m1" busy
 forks "$p_m2" mv-2
 check "and one in the middle of a turn there" holder_is "$p_m1" mv-1
 registry "$p_m1" idle
+spawn; p_m1b=$pid; session "$p_m1b" mv-1 "$moved" mover "$(date +%s)000"
+registry "$p_m1b" busy
+forks "$p_m2" mv-2
+check "and one resumed in another process, in the middle of a turn" holder_is "$p_m1" mv-1
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_m1b.json"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/q"
+cp "$CLAUDE_CONFIG_DIR/projects/p/mv-1.jsonl" "$CLAUDE_CONFIG_DIR/projects/q/mv-1.jsonl"
+forks "$p_m2" mv-2
+check "and one with two transcripts, which can't be told apart" holder_is "$p_m1" mv-1
+rm -r "$CLAUDE_CONFIG_DIR/projects/q"
+spawn dead; p_gone=$pid; session "$p_gone" mv-2 "$moved" mover
+forks "$p_gone" mv-2
+check "and a process that has ended gets no role through a live one of the same session" holder_is "$p_m1" mv-1
+rm -f "$CLAUDE_CONFIG_DIR/sessions/$p_gone.json"
+# A turn that starts in the old session after the first look: claim.sh asks for the time as it writes the new claim.
+mkdir -p "$work/late-turn"
+printf '#!/bin/sh\nif [ "$1" = -u ] && [ ! -e "%s" ]; then : > "%s"; echo "{\\"type\\":\\"user\\",\\"sessionId\\":\\"mv-1\\"}" >> "%s"; fi\nexec "%s" "$@"\n' \
+  "$work/late-turn/done" "$work/late-turn/done" "$CLAUDE_CONFIG_DIR/projects/p/mv-1.jsonl" "$(command -v date)" > "$work/late-turn/date"
+chmod +x "$work/late-turn/date"
+set +e
+(cd "$moved" && env PATH="$work/late-turn:$PATH" CLAUDE_PID="$p_m2" CLAUDE_CODE_SESSION_ID=mv-2 "$scripts/claim.sh" --rebind >/dev/null 2>&1); status=$?
+set -e
+check "and one that starts a turn there while the role is being moved" eval '[ -e "$work/late-turn/done" ] && [ "$status" -eq 3 ] && holder_is "$p_m1" mv-1'
+goes_on mv-1 mv-2
 forks "$p_m2" mv-2
 check "a conversation moved into the background takes its role along, with its claim's id" holder_is "$p_m2" mv-2
 check "and its probe" [ "$(jq -r .probe.command "$moved_record")" = "$work/probe.sh" ]
@@ -3403,19 +3432,30 @@ out=$(watch_in mv-1 "$moved" | env CLAUDE_PID="$p_m1" "$scripts/watch.sh" 2>&1);
 (cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" >/dev/null 2>&1); claimed=$?
 set -e
 check "the old session, used again, does not take it back" eval '[ "$status:$rebound:$claimed" = 0:3:3 ] && [ -z "$out" ] && holder_is "$p_m2" mv-2'
-# Moved twice before the role followed at all: only the newest live session gets it.
+# Handed back to the old session by a take-over, with no turn there since the move: that move counts no more.
+goes_on mv-1 mv-2
+sleep 1
+(cd "$moved" && env CLAUDE_PID="$p_m1" CLAUDE_CODE_SESSION_ID=mv-1 "$scripts/claim.sh" --take-over >/dev/null)
+moved_claim=$(jq -r .claimId "$moved_record")
+forks "$p_m2" mv-2
+check "a take-over back stands against the move before it" holder_is "$p_m1" mv-1
+goes_on mv-1 mv-2
+forks "$p_m2" mv-2
+check "and a new move counts again" holder_is "$p_m2" mv-2
+# Moved three times before the role followed at all, the last but one ended: only the newest live session gets it.
 moved_session mv-3; p_m3=$pid
 moved_session mv-4; p_m4=$pid
 goes_on mv-2 mv-3
-goes_on mv-3 mv-4
+goes_on mv-3 mv-ended
+goes_on mv-ended mv-4
 forks "$p_m3" mv-3
-check "a session whose own conversation went on in a live one gets no role" holder_is "$p_m2" mv-2
+check "a session whose own conversation went on, however far, in a live one gets no role" holder_is "$p_m2" mv-2
 registry "$p_m4" idle
 jq -c '.kind = "bg"' "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json"
 set +e
 out=$(watch_in mv-4 "$moved" | env CLAUDE_PID="$p_m4" "$scripts/watch.sh" 2>&1); status=$?
 set -e
-check "the newest does, over both moves, at a turn's end too" eval 'holder_is "$p_m4" mv-4 && [ "$status" -eq 2 ] && contains "session mv-2"'
+check "the newest does, over all moves, at a turn's end too" eval 'holder_is "$p_m4" mv-4 && [ "$status" -eq 2 ] && contains "session mv-2"'
 # After /clear the holder's process runs a session its claim does not name yet: the move is recorded in that one's transcript.
 jq -c '.sessionId = "mv-5"' "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json" > "$work/bg.tmp" && mv "$work/bg.tmp" "$CLAUDE_CONFIG_DIR/sessions/$p_m4.json"
 turn mv-5
@@ -3424,7 +3464,7 @@ goes_on mv-5 mv-6
 forks "$p_m6" mv-6
 check "a conversation cleared and then moved takes the role along" holder_is "$p_m6" mv-6
 unset ANDERTON_FOLLOW_WAIT
-for p in "$p_m1" "$p_m2" "$p_m3" "$p_m4" "$p_m6"; do
+for p in "$p_m1" "$p_m1b" "$p_m2" "$p_m3" "$p_m4" "$p_m6"; do
   kill "$p" 2>/dev/null || true
   wait "$p" 2>/dev/null || true
   rm -f "$CLAUDE_CONFIG_DIR/sessions/$p.json"

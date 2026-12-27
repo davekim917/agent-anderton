@@ -316,6 +316,11 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
            + (if $claude_name == "" then {} else {name: $claude_name} end) end)
    + (if $probe == null then {} else {probe: $probe} end)
    + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"
+# Once more, now that nothing is left but to write it: the old session may have been used while this ran.
+if [ -n "$followed" ] && ! continues_holder "$record" "$sid" "$pid"; then
+  rm -f "$state.tmp"
+  exit 3
+fi
 mv "$state.tmp" "$state"
 logged=""
 if [ -n "$displaced" ]; then
