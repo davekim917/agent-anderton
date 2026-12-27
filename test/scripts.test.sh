@@ -2642,6 +2642,37 @@ out=$(cd "$watched" && env CLAUDE_PID="$p_wa" "$scripts/waiting.sh" --blocked)
 check "a session holding no role still sees every blocked session" contains "=== lead-worker (worker)"
 registry "$p_ww" idle
 
+# While nothing a scan decides by changes, the watch looks again each tick and scans no more. git runs only in a scan.
+spawn; p_ws=$pid; session "$p_ws" ws-1 "$watched" spare-lead
+spawn; p_wx=$pid; session "$p_wx" wx-1 "$watched" spare-worker "$(date +%s)000"
+(cd "$watched" && env CLAUDE_PID="$p_ws" CLAUDE_CODE_SESSION_ID=ws-1 "$scripts/claim.sh" --scope spare >/dev/null)
+jq -nc --arg d "$watched" '{name: "spare-worker", dir: $d, spawner: "spare-lead"}' > "$CLAUDE_CONFIG_DIR/anderton/workers/spare-worker.json"
+transcript wx-1 "$recent" asking "Before the spare worker's question."
+registry "$p_wx" waiting "permission prompt"
+mkdir -p "$work/counted" "${holder_file%.json}.finished-probe"
+for tool in git claude; do
+  printf '#!/bin/sh\necho >> "%s"\nexec "%s" "$@"\n' "$work/counted/$tool.log" "$(command -v "$tool")" > "$work/counted/$tool"
+  chmod +x "$work/counted/$tool"
+done
+date +%s > "${holder_file%.json}.finished-probe/last"
+counted() { wc -l < "$work/counted/$1.log" | tr -d ' '; }
+PATH="$work/counted:$PATH" watch_start wh-1
+for _ in $(seq 1 100); do [ "$(counted claude 2>/dev/null || echo 0)" -lt 4 ] || break; sleep 0.1; done
+scans=$(counted git) looks=$(counted claude)
+for _ in $(seq 1 100); do [ "$(counted claude)" -lt "$((looks + 4))" ] || break; sleep 0.1; done
+check "a watch looks again each tick" [ "$(counted claude)" -ge "$((looks + 4))" ]
+check "and with nothing changed does not scan again" [ "$(counted git)" = "$scans" ]
+# No file changes when a project's Anderton ends, yet its blocked worker is the repository's to hear about from then on.
+kill "$p_ws" 2>/dev/null || true
+wait "$p_ws" 2>/dev/null || true
+for _ in $(seq 1 100); do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.1; done
+check "but does once a process it decides by has ended" \
+  eval '! kill -0 "$watcher_pid" 2>/dev/null && grep -qF "=== spare-worker (worker)  $watched  (waiting: permission prompt" "$work/watch.out"'
+kill "$watcher_pid" "$p_wx" 2>/dev/null || true
+wait "$p_wx" 2>/dev/null || true
+rm -f "$watcher_file" "$(holder_path "$(project_root "$watched")" spare)" "$CLAUDE_CONFIG_DIR/anderton/workers/spare-worker.json" \
+  "$CLAUDE_CONFIG_DIR/sessions/$p_ws.json" "$CLAUDE_CONFIG_DIR/sessions/$p_wx.json"
+
 # Everywhere but the holder, and on any failure, it exits 0 and prints nothing.
 watch_run wa-1
 check "another session's hook exits 0 with no output" eval '[ "$status" -eq 0 ] && [ -z "$out" ]'
