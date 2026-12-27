@@ -181,10 +181,10 @@ rc=0
 case $cmd in
   upsert)
     python3 -B "$py" upsert --db="$db" --role="$role" --root="$claim_root" --scope="$claim_scope" \
-      --legacy-md="$legacy_md" --claim-id="$claim_id" ${forwarded[@]+"${forwarded[@]}"} 9>&- || rc=$?
+      --legacy-md="$legacy_md" --claim-id="$claim_id" ${forwarded[@]+"${forwarded[@]}"} || rc=$?
     ;;
   close | ack-legacy)
-    python3 -B "$py" "$cmd" --db="$db" --claim-id="$claim_id" ${forwarded[@]+"${forwarded[@]}"} 9>&- || rc=$?
+    python3 -B "$py" "$cmd" --db="$db" --claim-id="$claim_id" ${forwarded[@]+"${forwarded[@]}"} || rc=$?
     ;;
 esac
 exit "$rc"

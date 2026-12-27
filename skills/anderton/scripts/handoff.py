@@ -7,6 +7,7 @@ and hold the repository lock around writes.
 
 import argparse
 import datetime
+import errno
 import json
 import os
 import re
@@ -89,11 +90,31 @@ def validate_iso_timestamp(value):
     return value
 
 
+def path_is_regular_file(path):
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return False
+        raise
+    if stat.S_ISREG(st.st_mode):
+        return True
+    raise OSError(errno.EINVAL, f"Not a regular file: {path}")
+
+
 def tighten_permissions(db_path):
     for suffix in ("", "-wal", "-shm"):
         target = f"{db_path}{suffix}"
-        if not os.path.exists(target):
+        try:
+            os.stat(target)
+        except FileNotFoundError:
             continue
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                continue
+            raise
         os.chmod(target, 0o600)
         mode = stat.S_IMODE(os.stat(target).st_mode)
         if mode != 0o600:
@@ -220,7 +241,7 @@ def ensure_schema_and_meta(conn, role=None, root=None, scope=None, legacy_md=Non
         set_meta(conn, "updated_at", now)
     if first_init:
         recorded_legacy = None
-        if legacy_md and os.path.isfile(legacy_md):
+        if legacy_md and path_is_regular_file(legacy_md):
             recorded_legacy = legacy_md
             set_meta(conn, "legacy_md_path", legacy_md)
         detail = {"schema_version": SCHEMA_VERSION}
@@ -317,15 +338,6 @@ def utf8_len(text):
     return len(text.encode("utf-8"))
 
 
-def truncate_utf8(text, limit):
-    if limit <= 0:
-        return ""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= limit:
-        return text
-    return encoded[:limit].decode("utf-8", errors="ignore")
-
-
 def render_show_text(db_path, meta, active_dicts, done_count, dropped_count, max_bytes):
     open_count = sum(1 for item in active_dicts if item["status"] == "open")
     blocked_count = sum(1 for item in active_dicts if item["status"] == "blocked")
@@ -378,20 +390,30 @@ def render_show_text(db_path, meta, active_dicts, done_count, dropped_count, max
     result = make_output(shown, len(active_dicts) - len(shown))
     if utf8_len(result) <= max_bytes:
         return result
-    # Extreme tiny max_bytes: preserve actionable notices (banner + closed/log footer) before header details.
-    notice_lines = []
-    if banner:
-        notice_lines.append(banner)
-    if active_dicts:
-        notice_lines.append(f"{len(active_dicts)} active item(s) omitted (limit {max_bytes} bytes).")
-    notice_lines.append(
+    # Extreme tiny max_bytes: preserve mandatory notices intact (banner + closed/log footer), or error if they do not fit.
+    closed_footer = (
         f"Closed: {closed_count} item(s) ({done_count} done, {dropped_count} dropped). "
         "History: handoff.sh log"
     )
-    notice_only = "\n".join(notice_lines) + "\n"
-    if utf8_len(notice_only) <= max_bytes:
-        return notice_only
-    return truncate_utf8(notice_only, max_bytes)
+    prefix = [banner] if banner else []
+    mandatory_only = "\n".join(prefix + [closed_footer]) + "\n"
+    candidates = []
+    if active_dicts:
+        candidates.append(
+            "\n".join(
+                prefix + [f"{len(active_dicts)} active item(s) omitted (limit {max_bytes} bytes).", closed_footer]
+            )
+            + "\n"
+        )
+        candidates.append("\n".join(prefix + [f"Omitted: {len(active_dicts)} active.", closed_footer]) + "\n")
+    candidates.append(mandatory_only)
+    for candidate in candidates:
+        if utf8_len(candidate) <= max_bytes:
+            return candidate
+    raise ValueError(
+        f"--max-bytes {max_bytes} is too small to fit mandatory handoff notices "
+        f"({utf8_len(mandatory_only)} bytes required)."
+    )
 
 
 def render_show_json(db_path, meta, active_dicts, done_count, dropped_count, max_bytes):
@@ -518,7 +540,7 @@ def cmd_init(args):
 
 
 def cmd_status(args):
-    if os.path.isfile(args.db):
+    if path_is_regular_file(args.db):
         conn = open_ro(args.db)
         try:
             def read(c):
@@ -538,7 +560,7 @@ def cmd_status(args):
             f"Handoff DB: {args.db} ({counts['open']} open, {counts['blocked']} blocked; updated {updated})."
         )
         return 0
-    if args.legacy_md and os.path.isfile(args.legacy_md):
+    if args.legacy_md and path_is_regular_file(args.legacy_md):
         print(f"Handoff file: {args.legacy_md} (last changed {mtime_utc(args.legacy_md)}).")
         return 0
     print(f"Handoff DB: {args.db} (not initialized).")
@@ -548,9 +570,9 @@ def cmd_status(args):
 def cmd_show(args):
     if args.max_bytes < 1:
         raise ValueError("--max-bytes must be a positive integer.")
-    if not os.path.isfile(args.db):
+    if not path_is_regular_file(args.db):
         meta = {"role": "", "updated_at": "unknown"}
-        if args.legacy_md and os.path.isfile(args.legacy_md):
+        if args.legacy_md and path_is_regular_file(args.legacy_md):
             meta["legacy_md_path"] = args.legacy_md
         active_dicts, done_count, dropped_count = [], 0, 0
     else:
@@ -572,9 +594,9 @@ def cmd_show(args):
 
 
 def cmd_export(args):
-    if not os.path.isfile(args.db):
+    if not path_is_regular_file(args.db):
         meta = {"role": "", "updated_at": "unknown"}
-        if args.legacy_md and os.path.isfile(args.legacy_md):
+        if args.legacy_md and path_is_regular_file(args.legacy_md):
             meta["legacy_md_path"] = args.legacy_md
         active_dicts, done_count, dropped_count = [], 0, 0
     else:
@@ -698,7 +720,7 @@ def cmd_upsert(args):
 
 def cmd_close(args):
     item_id = validate_slug(args.id)
-    if not os.path.isfile(args.db):
+    if not path_is_regular_file(args.db):
         raise ValueError(f"Handoff DB {args.db} does not exist.")
     conn = open_rw(args.db)
     try:
@@ -731,7 +753,7 @@ def cmd_close(args):
 def cmd_log(args):
     if args.limit < 1:
         raise ValueError("--limit must be a positive integer.")
-    if not os.path.isfile(args.db):
+    if not path_is_regular_file(args.db):
         if args.json:
             print("[]")
         else:
@@ -773,7 +795,7 @@ def cmd_log(args):
 
 
 def cmd_ack_legacy(args):
-    if not os.path.isfile(args.db):
+    if not path_is_regular_file(args.db):
         raise ValueError(f"Handoff DB {args.db} does not exist.")
     conn = open_rw(args.db)
     try:

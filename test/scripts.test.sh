@@ -2802,12 +2802,21 @@ check "a claim makes the role's handoff DB, for its user alone" eval '[ "$status
   [ "$(ls -l "$(handoff_of)" | cut -c1-10)" = -rw------- ]'
 check "and names it" contains "Handoff DB: $(handoff_of) (0 open, 0 blocked; updated $(date -u +%Y-)"
 (cd "$handed" && env CLAUDE_PID="$p_ho1" CLAUDE_CODE_SESSION_ID=ho-1 "$scripts/handoff.sh" upsert --id item-one --kind work --title "Keep me" >/dev/null)
+orig_events=$(cd "$handed" && "$scripts/handoff.sh" --root "$handed" log --json --item item-one)
+handoff_item_preserved() {
+  local shown events
+  shown=$(cd "$handed" && "$scripts/handoff.sh" --root "$handed" show --json) || return 1
+  events=$(cd "$handed" && "$scripts/handoff.sh" --root "$handed" log --json --item item-one) || return 1
+  printf '%s' "$shown" | jq -e 'any(.items[]; .id == "item-one" and .title == "Keep me" and .status == "open")' >/dev/null &&
+    [ "$events" = "$orig_events" ]
+}
 python3 -c 'import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 c.execute("UPDATE meta SET value = ? WHERE key = ?", ("2026-01-02T03:04:05Z", "updated_at"))
 c.commit(); c.close()' "$(handoff_of)"
 kept_handoff() { [ "$status" -eq 0 ] &&
-  contains "Handoff DB: $(handoff_of) (1 open, 0 blocked; updated 2026-01-02T03:04:05Z). Run handoff.sh show."; }
+  contains "Handoff DB: $(handoff_of) (1 open, 0 blocked; updated 2026-01-02T03:04:05Z). Run handoff.sh show." &&
+  handoff_item_preserved; }
 handed_claim 1
 check "a re-claim keeps its contents and says when it last changed" kept_handoff
 handed_claim 1 --rebind
@@ -2818,7 +2827,7 @@ out=$(cd "$handed" && env CLAUDE_PID="$p_ho2" CLAUDE_CODE_SESSION_ID=ho-2 "$scri
 check "its holder finds it without a claim" [ "$out" = "Handoff DB: $(handoff_of) (1 open, 0 blocked; updated 2026-01-02T03:04:05Z)." ]
 handed_claim 3 --project audit
 check "a project's role has its own" eval '[ "$status" -eq 0 ] && [ "$(handoff_of audit)" != "$(handoff_of)" ] &&
-  contains "Handoff DB: $(handoff_of audit) " && [ -f "$(handoff_of audit)" ]'
+  contains "Handoff DB: $(handoff_of audit) " && [ -f "$(handoff_of audit)" ] && handoff_item_preserved'
 : > "$work/not-a-directory"
 export ANDERTON_HANDOFF_DIR="$work/not-a-directory/handoff"
 handed_claim 2

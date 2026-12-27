@@ -11,6 +11,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-handoff.XXXXXX")
 sleepers=""
 cleanup() {
   for p in $sleepers; do kill "$p" 2>/dev/null || true; done
+  chmod -R u+rwx "$work" 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -401,6 +402,161 @@ check_legacy_store() {
 }
 assert_ok "legacy anderton.json holder writes canonical repo-hash DB" check_legacy_store
 rm -f "$CLAUDE_CONFIG_DIR/anderton.json"
+
+# 8. EACCES (unreadable parent dir) fails loud across status/show/log/export, while ENOENT keeps missing-DB behavior.
+perm_dir="$work/perm-handoff"
+mkdir -p "$perm_dir"
+perm_db="$perm_dir/$key.db"
+cp "$db" "$perm_db"
+chmod 000 "$perm_dir"
+set +e
+ANDERTON_HANDOFF_DIR="$perm_dir" "$scripts/handoff.sh" --root "$repo_root" show >/dev/null 2>&1; rc_p_show=$?
+ANDERTON_HANDOFF_DIR="$perm_dir" "$scripts/handoff.sh" --root "$repo_root" show --json >/dev/null 2>&1; rc_p_show_json=$?
+ANDERTON_HANDOFF_DIR="$perm_dir" "$scripts/handoff.sh" --root "$repo_root" log >/dev/null 2>&1; rc_p_log=$?
+ANDERTON_HANDOFF_DIR="$perm_dir" "$scripts/handoff.sh" --root "$repo_root" export >/dev/null 2>&1; rc_p_export=$?
+python3 -B "$scripts/handoff.py" status --db="$perm_db" >/dev/null 2>&1; rc_p_status=$?
+set -e
+chmod 700 "$perm_dir"
+check_eacces() {
+  [ "$rc_p_show" -ne 0 ] && [ "$rc_p_show_json" -ne 0 ] && [ "$rc_p_log" -ne 0 ] &&
+    [ "$rc_p_export" -ne 0 ] && [ "$rc_p_status" -ne 0 ]
+}
+assert_ok "EACCES fails loud on show, show --json, log, export, and status" check_eacces
+
+enoent_dir="$work/enoent-handoff"
+mkdir -p "$enoent_dir"
+enoent_db="$enoent_dir/$empty_key.db"
+enoent_show=$(ANDERTON_HANDOFF_DIR="$enoent_dir" "$scripts/handoff.sh" --root "$empty_root" show)
+enoent_log=$(ANDERTON_HANDOFF_DIR="$enoent_dir" "$scripts/handoff.sh" --root "$empty_root" log)
+enoent_export=$(ANDERTON_HANDOFF_DIR="$enoent_dir" "$scripts/handoff.sh" --root "$empty_root" export)
+enoent_status=$(python3 -B "$scripts/handoff.py" status --db="$enoent_db")
+check_enoent() {
+  printf '%s\n' "$enoent_show" | grep -qF "(no active items)" &&
+    [ "$enoent_log" = "No events." ] &&
+    printf '%s\n' "$enoent_export" | grep -qF "# Handoff:" &&
+    printf '%s\n' "$enoent_status" | grep -qF "(not initialized)"
+}
+assert_ok "ENOENT preserves missing-DB behavior on show, log, export, and status" check_enoent
+
+# 9. Killing only the handoff.sh wrapper while handoff.py waits on SQLite keeps the repo lock held until Python exits.
+lock_repo="$work/lock-race-repo"
+mkdir -p "$lock_repo"
+git -C "$lock_repo" init -q
+lock_root=$(cd "$lock_repo" && pwd -P)
+lock_key=$(bash -c '. "$1/session-lib.sh" && basename "$(holder_path "$2" "")" .json' _ "$scripts" "$lock_root")
+lock_db="$ANDERTON_HANDOFF_DIR/$lock_key.db"
+spawn; p_lk1=$pid; session "$p_lk1" "sess-lk1" "$lock_root" "lk-one"
+spawn; p_lk2=$pid; session "$p_lk2" "sess-lk2" "$lock_root" "lk-two"
+(cd "$lock_root" && env CLAUDE_PID="$p_lk1" CLAUDE_CODE_SESSION_ID="sess-lk1" "$scripts/claim.sh" >/dev/null)
+lk_held="$work/lk-sqlite.held"
+lk_release="$work/lk-sqlite.release"
+rm -f "$lk_held" "$lk_release"
+python3 -c '
+import sqlite3, sys, time
+db_path, held, release = sys.argv[1:4]
+conn = sqlite3.connect(db_path, isolation_level=None, timeout=10)
+conn.execute("BEGIN IMMEDIATE")
+open(held, "w").close()
+while not __import__("os").path.exists(release):
+    time.sleep(0.05)
+conn.execute("COMMIT")
+conn.close()
+' "$lock_db" "$lk_held" "$lk_release" &
+blocker_pid=$!
+sleepers="$sleepers $blocker_pid"
+for _ in $(seq 1 100); do [ -e "$lk_held" ] && break; sleep 0.05; done
+(
+  cd "$lock_root" && exec env CLAUDE_PID="$p_lk1" CLAUDE_CODE_SESSION_ID="sess-lk1" \
+    "$scripts/handoff.sh" upsert --id lock-race --kind work --title "Must wait" >/dev/null 2>&1
+) &
+wrapper_pid=$!
+py_writer=""
+for _ in $(seq 1 100); do
+  py_writer=$(pgrep -P "$wrapper_pid" -f "handoff.py upsert" 2>/dev/null | head -n 1 || true)
+  [ -n "$py_writer" ] && break
+  sleep 0.05
+done
+# Wait a moment so handoff.py is blocked inside BEGIN IMMEDIATE.
+sleep 0.3
+kill -TERM "$wrapper_pid" 2>/dev/null || true
+sleep 0.2
+(
+  cd "$lock_root" && env CLAUDE_PID="$p_lk2" CLAUDE_CODE_SESSION_ID="sess-lk2" \
+    "$scripts/claim.sh" --take-over >/dev/null 2>&1
+) &
+takeover_pid=$!
+sleep 0.6
+takeover_blocked=0
+if kill -0 "$takeover_pid" 2>/dev/null; then takeover_blocked=1; fi
+py_alive=0
+if [ -n "$py_writer" ] && kill -0 "$py_writer" 2>/dev/null; then py_alive=1; fi
+: > "$lk_release"
+wait "$blocker_pid" 2>/dev/null || true
+wait "$wrapper_pid" 2>/dev/null || true
+for _ in $(seq 1 150); do
+  if [ -n "$py_writer" ] && ! kill -0 "$py_writer" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+takeover_rc=0
+wait "$takeover_pid" || takeover_rc=$?
+lock_item=$(python3 -c '
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+row = c.execute("SELECT title FROM items WHERE id = ?", ("lock-race",)).fetchone()
+c.close()
+print(row[0] if row else "")
+' "$lock_db")
+check_lock_inherit() {
+  [ "$py_alive" -eq 1 ] && [ "$takeover_blocked" -eq 1 ] && [ "$takeover_rc" -eq 0 ] && [ "$lock_item" = "Must wait" ]
+}
+assert_ok "terminating handoff.sh wrapper leaves repo lock held until Python writer commits" check_lock_inherit
+
+# 10. Tiny --max-bytes preserves mandatory notices intact (or errors when too small).
+tiny_db="$work/tiny.db"
+tiny_md="/example/legacy.md"
+python3 -c '
+import datetime, json, sqlite3, sys
+db_path, md_path = sys.argv[1:3]
+c = sqlite3.connect(db_path)
+c.executescript("""
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
+  waiting_on TEXT, owner TEXT, parent_id TEXT, body TEXT NOT NULL DEFAULT "", expires_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT);
+CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT, at TEXT NOT NULL,
+  actor_claim_id TEXT, op TEXT NOT NULL, detail TEXT NOT NULL);
+""")
+now = "2026-01-02T03:04:05Z"
+c.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", [
+    ("schema_version", "1"), ("role", "Anderton for /example"), ("updated_at", now),
+])
+c.execute("INSERT INTO items (id, kind, status, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ("act-1", "work", "open", "Active item", "details", now, now))
+for i in range(4):
+    st = "done" if i < 2 else "dropped"
+    c.execute("INSERT INTO items (id, kind, status, title, body, created_at, updated_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (f"cls-{i}", "work", st, f"Closed {i}", "", now, now, now))
+c.commit(); c.close()
+' "$tiny_db" "$tiny_md"
+
+tiny80=$(python3 -B "$scripts/handoff.py" show --db="$tiny_db" --max-bytes 80)
+tiny80_bytes=$(printf '%s' "$tiny80" | wc -c | tr -d ' ')
+python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO meta (key, value) VALUES (?, ?)", ("legacy_md_path", sys.argv[2])); c.commit(); c.close()' "$tiny_db" "$tiny_md"
+tiny220=$(python3 -B "$scripts/handoff.py" show --db="$tiny_db" --max-bytes 220)
+tiny220_bytes=$(printf '%s' "$tiny220" | wc -c | tr -d ' ')
+set +e
+python3 -B "$scripts/handoff.py" show --db="$tiny_db" --max-bytes 20 >/dev/null 2>&1
+rc_tiny20=$?
+set -e
+check_tiny_notices() {
+  [ "$tiny80_bytes" -le 80 ] &&
+    printf '%s\n' "$tiny80" | grep -qF "Closed: 4 item(s) (2 done, 2 dropped). History: handoff.sh log" &&
+    [ "$tiny220_bytes" -le 220 ] &&
+    printf '%s\n' "$tiny220" | grep -qF "Legacy handoff file (read-only): $tiny_md." &&
+    printf '%s\n' "$tiny220" | grep -qF "Closed: 4 item(s) (2 done, 2 dropped). History: handoff.sh log" &&
+    [ "$rc_tiny20" -ne 0 ]
+}
+assert_ok "text show preserves mandatory notices intact under tiny --max-bytes and errors if too small" check_tiny_notices
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures handoff check(s) failed"
