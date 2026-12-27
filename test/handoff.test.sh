@@ -248,13 +248,18 @@ assert_ok "ack-legacy clears banner and preserves legacy .md checksum" check_aft
 # 5. Concurrent writes succeed cleanly via WAL + busy_timeout
 pids=""
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  (as_holder "$scripts/handoff.sh" upsert --id "conc-$i" --kind work --title "Concurrent item $i" --body "Writer $i") >/dev/null 2>&1 &
+  (as_holder "$scripts/handoff.sh" upsert --id "conc-$i" --kind work --title "Concurrent item $i" --body "Writer $i") >/dev/null 2>"$work/conc-$i.err" &
   pids="$pids $!"
 done
 conc_ok=1
 for p in $pids; do
   if ! wait "$p"; then conc_ok=0; fi
 done
+if [ "$conc_ok" -eq 0 ]; then
+  for ef in "$work"/conc-*.err; do
+    if [ -s "$ef" ]; then echo "--- $ef ---"; cat "$ef"; fi
+  done
+fi
 conc_count=$(python3 -c '
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])

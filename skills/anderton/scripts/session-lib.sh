@@ -2155,7 +2155,7 @@ lock_worker() {
 take_repository_lock() {
   mkdir -p "$holders" || exit 1
   repository_lock="$(holder_path "$1").lock"
-  local tries=0 owner status timeout_status=${2:-1}
+  local tries=0 owner status err timeout_status=${2:-1}
   if command -v flock >/dev/null 2>&1; then
     exec 9>>"$repository_lock.flock" || exit 1
     if flock -w 10 9; then return; else status=$?; fi
@@ -2174,13 +2174,16 @@ take_repository_lock() {
   trap 'anderton_lock_signal=1' INT TERM HUP
   until (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>/dev/null; do
     [ -z "$anderton_lock_signal" ] || exit 1
-    # Not there, so mkdir failed for another reason: retry once and let it say why.
+    # Not there, so mkdir failed for another reason: retry once and let it say why unless another contender created it.
     if [ ! -e "$repository_lock" ]; then
-      (trap '' INT TERM HUP; exec mkdir "$repository_lock") && break
-      exit 1
+      err=$( (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>&1 ) && break
+      if [ ! -e "$repository_lock" ]; then
+        printf '%s\n' "$err" >&2
+        exit 1
+      fi
     fi
     owner=$(cat "$repository_lock/pid" 2>/dev/null || true)
-    if [ -n "$owner" ] && [ -z "$(proc_age "$owner")" ]; then
+    if [ -n "$owner" ] && [ -z "$(proc_age "$owner")" ] && [ "$(cat "$repository_lock/pid" 2>/dev/null || true)" = "$owner" ]; then
       echo "$repository_lock was left by claim process $owner, which is gone. Remove it and rerun." >&2
       exit 1
     fi
