@@ -2272,8 +2272,9 @@ new_claim_id() {
 }
 
 # True only when the screen herdr reads from an agy pane shows agy's input box holding nothing. The box is the last line
-# that opens with ">" right below a rule, and it counts as empty only when that line is ">" alone, the same rule closes
-# it, and the screen's last line is agy's "? for shortcuts" hint, which agy hides once the box holds anything: a screen
+# that opens with ">" right below a rule, and it counts as empty only when that line is ">" alone, the closing rule
+# matches the upper rule (either identically or carrying agy's inline "ctx <N>%" indicator framed by dashes of the same
+# width), and the screen's last line is agy's "? for shortcuts" hint, which agy hides once the box holds anything: a screen
 # read drops trailing spaces, so a box holding only spaces otherwise reads as empty. A draft of any length, agy's grey
 # placeholder (plain text reads it as typed), a dialog in place of the box, or a screen herdr cannot read is false.
 agy_box_empty() { # agy_box_empty <socket> <pane>
@@ -2282,6 +2283,23 @@ agy_box_empty() { # agy_box_empty <socket> <pane>
   printf '%s\n' "$screen" | LC_ALL=C awk -v bar='─' '
     function rule(s) { gsub(/[ \t\r]/, "", s); if (s == "") return 0; gsub(bar, "", s); return s == "" }
     function trim(s) { sub(/[ \t\r]+$/, "", s); return s }
+    function closes(top, bot, lead, t, b, n_top, left, label, right, n_left, n_right) {
+      if (bot == top) return 1
+      match(top, /^[ \t]*/)
+      lead = substr(top, 1, RLENGTH)
+      if (substr(bot, 1, length(lead)) != lead) return 0
+      t = substr(top, length(lead) + 1)
+      b = substr(bot, length(lead) + 1)
+      n_top = gsub(bar, "", t)
+      if (t != "" || n_top == 0) return 0
+      if (!match(b, / ctx [0-9]+% /)) return 0
+      left = substr(b, 1, RSTART - 1)
+      label = substr(b, RSTART, RLENGTH)
+      right = substr(b, RSTART + RLENGTH)
+      n_left = gsub(bar, "", left)
+      n_right = gsub(bar, "", right)
+      return (left == "" && right == "" && n_left >= 1 && n_right >= 1 && n_left + length(label) + n_right == n_top)
+    }
     { line[NR] = $0 }
     END {
       box = 0
@@ -2289,7 +2307,7 @@ agy_box_empty() { # agy_box_empty <socket> <pane>
       if (!box || box == NR) exit 1
       last = NR
       while (last > box && trim(line[last]) == "") last--
-      exit (trim(line[box]) != ">" || trim(line[box - 1]) != trim(line[box + 1]) || index(line[last], "? for shortcuts") != 1)
+      exit (trim(line[box]) != ">" || !closes(trim(line[box - 1]), trim(line[box + 1])) || index(line[last], "? for shortcuts") != 1)
     }'
 }
 
