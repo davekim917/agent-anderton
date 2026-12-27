@@ -609,7 +609,11 @@ agy_watches() {
     case " $found" in *" $parent "*) ;; *) [ -z "$parent" ] || printf '%s\n' "$p" ;; esac
   done | sort
 }
-check "fixture: its watch runs" eventually eval '[ -n "$(agy_watches)" ] && [ -s "${record%.json}.watch" ]'
+other_watch_for="$(agy_id "$record")@$other_agy"
+check "fixture: its watch runs" eventually eval '
+  { read -r w f _ < "${record%.json}.watch"; } 2>/dev/null &&
+  [ "$f" = "$other_watch_for" ] && kill -0 "$w" 2>/dev/null &&
+  agy_watches | grep -qx "$w"'
 first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
 sleep 2
