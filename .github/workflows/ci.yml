@@ -50,6 +50,9 @@ jobs:
       - name: Structure
         timeout-minutes: 5
         run: /bin/bash test/structure.test.sh
+      - name: Handoff store
+        timeout-minutes: 5
+        run: /bin/bash test/handoff.test.sh
       - name: Anderton roles
         timeout-minutes: 8
         run: /bin/bash test/roles.test.sh

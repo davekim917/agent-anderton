@@ -120,31 +120,41 @@ close it.
 ### 1a. Stay ready to hand off
 
 The user may end this session, or move the role to another runtime, at any time. The next
-holder starts from the role's handoff file, whose path and last change `claim.sh` prints: read
-it before anything else when you claim. Rewrite it whenever an item opens or closes, not at exit:
-- what is open, and who each item waits on: a worker on it, or the user's answer (section 3);
-- the user's decisions and constraints still in force;
-- live workers;
-- anything running or scheduled that dies with the session, recorded when it starts: its job
-  handle, or PID and start time, and how to resume it, or that it was stopped;
-- where the helper scripts are. Nothing a successor needs lives only in a session's scratchpad.
+holder starts from the role's structured SQLite handoff store, whose path, active counts and
+last update `claim.sh` prints: run `scripts/handoff.sh show` before anything else when you
+claim. Update it whenever an item opens, changes or closes, not at exit, using
+`scripts/handoff.sh`:
+- `scripts/handoff.sh upsert --id <slug> --kind work|decision|job|script --title <t> [--status open|blocked] [--waiting-on <w>] [--owner <o>] [--parent <p>] [--body <b>] [--expires-at <iso>]`
+  — records open work and who it waits on (`work`), the user's decisions and constraints still
+  in force (`decision`), running or scheduled jobs lost when the session ends with their handle
+  or PID and start time (`job`), and helper script locations (`script`).
+- `scripts/handoff.sh close <id> [--status done|dropped] [--note <text>]` — removes a finished
+  item from the active view while keeping its history in the append-only event log.
+- `scripts/handoff.sh show [--json] [--max-bytes 8192]` — bounded active view (8 KB cap with
+  closed-item count and `handoff.sh log` pointer).
+- `scripts/handoff.sh log [--item <id>] [--limit 20]` — on-demand audit trail.
+- `scripts/handoff.sh export` — full Markdown view of active items.
+- `scripts/handoff.sh ack-legacy` — clears the one-time migration banner after migrating
+  items from a pre-existing legacy `.md` handoff file (the `.md` file is never mutated or deleted).
 
-Only the role's holder writes it. Before each rewrite run `scripts/waiting.sh --handoff` and write
-only the path it prints: it prints nothing once another session holds the role. A session whose
-role was rebound after `/clear` gets the path the same way; `last changed unknown` means there is
-no file to read, so make it there (0600). It holds no secrets, and it never carries an approval: a
-successor asks the user again.
+Do not duplicate live workers in the handoff store (`scripts/waiting.sh --workers` stays
+canonical). Only the role's holder may write to it; reads (`show`, `log`, `export`) work
+read-only with `--root` and `--project`. Nothing a successor needs lives only in a session's
+scratchpad. It holds no secrets, and it never carries an approval: a successor asks the user
+again.
 
 When the user asks whether they can exit, run the check rather than answering yes:
 `/anderton --handoff` (`$agent-anderton:anderton --handoff` in Codex), in the session that
-holds the role. It claims, changes and repairs nothing. Report on the file
-`scripts/waiting.sh --handoff` prints:
-1. **Freshness:** whether the file is older than the last change in the role's state (a worker,
-   a PR, an answer from the user, a message or probe item), and what it says that no longer holds.
-2. **Session-only state:** every scratchpad path the file names, every background job and
-   scheduled check this session started or the file records, each checked by its job handle, or
+holds the role. It claims, changes and repairs nothing. Report on the store
+`scripts/waiting.sh --handoff` prints (which reports the `.db` timestamp, falling back to a
+legacy `.md` file when no `.db` exists):
+1. **Freshness:** whether the handoff store (`scripts/handoff.sh show` / `scripts/handoff.sh log`)
+   is older than the last change in the role's state (a worker, a PR, an answer from the user,
+   a message or probe item), and what it lists that no longer holds.
+2. **Session-only state:** every scratchpad path the store names, every background job and
+   scheduled check this session started or the store records, each checked by its job handle, or
    by its PID and start time, every unsent draft, and every live worker
-   (`scripts/waiting.sh --workers`) it does not list.
+   (`scripts/waiting.sh --workers`).
 3. **The successor's step:** `/anderton`, with the project's name for a project's role, and
    `--take-over` only on the user's word.
 
@@ -422,7 +432,7 @@ After starting a worker:
 - A worker is finished when nothing it found is left without an ending. In the turn you
   retire it, each item its last `RESULT:` leaves open gets one: a worker that has started
   on it, a question the user can answer now, or a drop, with the reason. "Later", a line in
-  the handoff file and an issue nobody works on are not endings. Tell the user what was left
+  the handoff store and an issue nobody works on are not endings. Tell the user what was left
   and how each ended. `waiting.sh` lists such a worker under **Finished, open items**, and
   `retire.sh` exits 4 until you pass `--ended "<how each one ended>"`, also when that
   `RESULT:` has no `Open:` line. An agy worker's open items show only in its pane.
