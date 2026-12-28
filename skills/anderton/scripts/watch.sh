@@ -782,23 +782,56 @@ reset_batch_probes() {
   batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
   batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=()
 }
-cleanup_batch_probes() {
-  local i=0 r d prev
-  while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
-    r=${batch_probe_runs[$i]}
-    d=${batch_probe_dirs[$i]}
-    prev=${batch_probe_prev_lasts[$i]}
-    [ -z "$r" ] || rm -rf "$r"
-    if [ -n "$d" ]; then
-      if [ -n "$prev" ]; then
-        printf '%s\n' "$prev" > "$d/last" 2>/dev/null || true
-      else
-        rm -f "$d/last" 2>/dev/null || true
-      fi
+restore_probe_run() {
+  local r=$1 d=$2 prev=$3
+  [ -z "$r" ] || rm -rf "$r"
+  if [ -n "$d" ]; then
+    if [ -n "$prev" ]; then
+      printf '%s\n' "$prev" > "$d/last" 2>/dev/null || true
+    else
+      rm -f "$d/last" 2>/dev/null || true
     fi
+  fi
+}
+cleanup_batch_probes() {
+  local i=0
+  while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
+    restore_probe_run "${batch_probe_runs[$i]}" "${batch_probe_dirs[$i]}" "${batch_probe_prev_lasts[$i]}"
     i=$((i + 1))
   done
   reset_batch_probes
+}
+compact_batch_probes() {
+  local idx
+  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=() kro=() kpl=()
+  for idx in "$@"; do
+    ks+=("${batch_probe_sources[$idx]}")
+    kd+=("${batch_probe_dirs[$idx]}")
+    kr+=("${batch_probe_runs[$idx]}")
+    kn+=("${batch_probe_news[$idx]}")
+    kt+=("${batch_probe_tolds[$idx]}")
+    kf+=("${batch_probe_flaggeds[$idx]}")
+    kfs+=("${batch_probe_flagged_sets[$idx]}")
+    ka+=("${batch_probe_alerts[$idx]}")
+    kw+=("${batch_probe_whys[$idx]}")
+    kc+=("${batch_probe_commits[$idx]}")
+    kcmd+=("${batch_probe_commands[$idx]}")
+    kro+=("${batch_probe_routed[$idx]}")
+    kpl+=("${batch_probe_prev_lasts[$idx]}")
+  done
+  batch_probe_sources=(${ks[@]+"${ks[@]}"})
+  batch_probe_dirs=(${kd[@]+"${kd[@]}"})
+  batch_probe_runs=(${kr[@]+"${kr[@]}"})
+  batch_probe_news=(${kn[@]+"${kn[@]}"})
+  batch_probe_tolds=(${kt[@]+"${kt[@]}"})
+  batch_probe_flaggeds=(${kf[@]+"${kf[@]}"})
+  batch_probe_flagged_sets=(${kfs[@]+"${kfs[@]}"})
+  batch_probe_alerts=(${ka[@]+"${ka[@]}"})
+  batch_probe_whys=(${kw[@]+"${kw[@]}"})
+  batch_probe_commits=(${kc[@]+"${kc[@]}"})
+  batch_probe_commands=(${kcmd[@]+"${kcmd[@]}"})
+  batch_probe_routed=(${kro[@]+"${kro[@]}"})
+  batch_probe_prev_lasts=(${kpl[@]+"${kpl[@]}"})
 }
 append_batch_probe() {
   batch_probe_sources+=("$1")
@@ -840,7 +873,7 @@ commit_batch_probes() {
 }
 filter_replaced_custom_probes() {
   local i=0 cur_cmd=""
-  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=() kro=() kpl=()
+  local -a keep_idxs=()
   while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
     if [ "${batch_probe_sources[$i]}" = custom ]; then
       if cur_cmd=$(jq -r '.probe.command // empty' "$record" 2>/dev/null) && [ "$cur_cmd" != "${batch_probe_commands[$i]}" ]; then
@@ -850,34 +883,10 @@ filter_replaced_custom_probes() {
         continue
       fi
     fi
-    ks+=("${batch_probe_sources[$i]}")
-    kd+=("${batch_probe_dirs[$i]}")
-    kr+=("${batch_probe_runs[$i]}")
-    kn+=("${batch_probe_news[$i]}")
-    kt+=("${batch_probe_tolds[$i]}")
-    kf+=("${batch_probe_flaggeds[$i]}")
-    kfs+=("${batch_probe_flagged_sets[$i]}")
-    ka+=("${batch_probe_alerts[$i]}")
-    kw+=("${batch_probe_whys[$i]}")
-    kc+=("${batch_probe_commits[$i]}")
-    kcmd+=("${batch_probe_commands[$i]}")
-    kro+=("${batch_probe_routed[$i]}")
-    kpl+=("${batch_probe_prev_lasts[$i]}")
+    keep_idxs+=("$i")
     i=$((i + 1))
   done
-  batch_probe_sources=(${ks[@]+"${ks[@]}"})
-  batch_probe_dirs=(${kd[@]+"${kd[@]}"})
-  batch_probe_runs=(${kr[@]+"${kr[@]}"})
-  batch_probe_news=(${kn[@]+"${kn[@]}"})
-  batch_probe_tolds=(${kt[@]+"${kt[@]}"})
-  batch_probe_flaggeds=(${kf[@]+"${kf[@]}"})
-  batch_probe_flagged_sets=(${kfs[@]+"${kfs[@]}"})
-  batch_probe_alerts=(${ka[@]+"${ka[@]}"})
-  batch_probe_whys=(${kw[@]+"${kw[@]}"})
-  batch_probe_commits=(${kc[@]+"${kc[@]}"})
-  batch_probe_commands=(${kcmd[@]+"${kcmd[@]}"})
-  batch_probe_routed=(${kro[@]+"${kro[@]}"})
-  batch_probe_prev_lasts=(${kpl[@]+"${kpl[@]}"})
+  compact_batch_probes ${keep_idxs[@]+"${keep_idxs[@]}"}
 }
 text_has_human_block() {
   # shellcheck disable=SC2016 # literal backtick characters in regex classes
@@ -1106,11 +1115,6 @@ run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $
       return 1
     fi
     if [ "$(wc -c < "$probe_run/out")" -gt "$probe_out_max" ] && [ "$key_rc" -eq 1 ]; then
-      if ! copy_file_atomic "$probe_run/out" "$probe_dir/last-output"; then
-        rm -rf "$probe_run"
-        probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
-        return 1
-      fi
       probe_news="$probe_news
 (cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
     fi
@@ -1174,11 +1178,6 @@ route_probe() {
     why=$(grep . "$probe_run/route-err" 2>/dev/null | tail -n 1 | cut -c 1-300)
     if [ "${1:-}" != check ]; then
       if [ "$(wc -c < "$probe_run/out")" -gt "$probe_out_max" ]; then
-        if ! copy_file_atomic "$probe_run/out" "$probe_dir/last-output"; then
-          rm -rf "$probe_run"
-          probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
-          return 1
-        fi
         probe_news="$probe_news
 (cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
       fi
@@ -1228,11 +1227,6 @@ $probe_news"
       probe_news=""
     fi
     if [ "$(printf '%s' "$rest" | wc -c)" -gt "$probe_out_max" ]; then
-      if ! copy_file_atomic "$probe_run/routed-out" "$probe_dir/last-output"; then
-        rm -rf "$probe_run"
-        probe_run="" probe_news="" probe_alert="" probe_commit="" probe_told="" probe_repeat=""
-        return 1
-      fi
       probe_news="$probe_news
 (cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
     fi
@@ -1318,11 +1312,25 @@ byte_len() { printf '%s' "$1" | wc -c | tr -d ' '; }
 # cuts normal probe output on valid UTF-8 boundaries, and saves post-routing overflow to $probe_dir/last-output.
 prepare_notice() {
   local blocked_section="" alert_section="" probe_header="" flagged_section=""
-  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=()
+  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=() keep_idxs=()
   local i=0 j=0 n_probes=${#batch_probe_sources[@]} p_dir p_run p_news p_alert
   local fixed_bytes=0 rem=0 avail=0 block="" kept_normal="" nl_norm=""
   local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 header_overhead=0
-  local total_normal=0 min_normal=0 future_min=0 budget_i=0 this_min=0 omitted_spills=0 extra extra_len
+  local total_normal=0 min_normal=0 future_min=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0
+
+  spill_probe_output() {
+    if [ "${batch_probe_routed[$i]:-}" = 1 ]; then
+      if [ -f "$p_run/routed-out" ]; then
+        copy_file_atomic "$p_run/routed-out" "$p_dir/last-output" || return 1
+      else
+        return 1
+      fi
+    elif [ -f "$p_run/out" ]; then
+      copy_file_atomic "$p_run/out" "$p_dir/last-output" || return 1
+    else
+      write_file_atomic "$p_dir/last-output" "$nl_norm" || return 1
+    fi
+  }
 
   # "Anderton notice <36-char-uuid>.\n\n" is 55 bytes.
   if [ "$runtime" = agy ]; then header_overhead=55; fi
@@ -1452,6 +1460,7 @@ $(printf '%s\n' "$new" | cut -f1)
   while [ "$i" -lt "$n_probes" ]; do
     nl_norm=${p_normal[$i]}
     if [ -z "$nl_norm" ]; then
+      keep_idxs+=("$i")
       i=$((i + 1))
       continue
     fi
@@ -1474,68 +1483,67 @@ $(printf '%s\n' "$new" | cut -f1)
     done
     budget_i=$((rem - future_min))
     if [ "$budget_i" -lt 0 ]; then budget_i=0; fi
-    if [ "${p_block_len[$i]}" -le "$budget_i" ]; then
-      kept_normal="${kept_normal}${block}"
-      rem=$((rem - p_block_len[i]))
-    else
+    if [ "${p_block_len[$i]}" -le "$budget_i" ] || { [ "${p_block_len[$i]}" -le "$rem" ] && [ "${p_block_len[$i]}" -le "${p_ptr_len[$i]}" ]; }; then
       case $nl_norm in
-        *"(cut at "*" bytes; the whole output is in $p_dir/last-output)") ;;
-        *)
-          if [ "${batch_probe_routed[$i]:-}" = 1 ]; then
-            if [ -f "$p_run/routed-out" ]; then
-              copy_file_atomic "$p_run/routed-out" "$p_dir/last-output" || return 1
-            else
-              return 1
-            fi
-          elif [ -f "$p_run/out" ]; then
-            copy_file_atomic "$p_run/out" "$p_dir/last-output" || return 1
-          else
-            write_file_atomic "$p_dir/last-output" "$nl_norm" || return 1
-          fi
+        *"(cut at $probe_out_max bytes; the whole output is in $p_dir/last-output)")
+          spill_probe_output || return 1
           ;;
       esac
+      kept_normal="${kept_normal}${block}"
+      rem=$((rem - p_block_len[i]))
+      kept_probes=$((kept_probes + 1))
+      keep_idxs+=("$i")
+    else
       local ptr="${p_pointer[$i]}
 "
       local ptr_len=${p_ptr_len[$i]}
       avail=$((budget_i - ptr_len - 1))
       if [ "$avail" -gt 0 ]; then
         local cut_part chunk
+        spill_probe_output || return 1
         if ! cut_part=$(printf '%s' "$nl_norm" | cut_utf8_bytes "$avail"); then return 1; fi
         chunk="${cut_part}
 ${ptr}"
         kept_normal="${kept_normal}${chunk}"
         rem=$((rem - $(byte_len "$chunk")))
+        kept_probes=$((kept_probes + 1))
+        keep_idxs+=("$i")
       elif [ "$ptr_len" -le "$rem" ]; then
+        spill_probe_output || return 1
         kept_normal="${kept_normal}${ptr}"
         rem=$((rem - ptr_len))
+        kept_probes=$((kept_probes + 1))
+        keep_idxs+=("$i")
+      elif [ "${#peers[@]}" -eq 0 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$kept_probes" -eq 0 ]; then
+        if [ "${p_block_len[$i]}" -le "$ptr_len" ]; then
+          case $nl_norm in
+            *"(cut at $probe_out_max bytes; the whole output is in $p_dir/last-output)")
+              spill_probe_output || return 1
+              ;;
+          esac
+          kept_normal="${kept_normal}${block}"
+        else
+          spill_probe_output || return 1
+          kept_normal="${kept_normal}${ptr}"
+        fi
+        rem=0
+        kept_probes=$((kept_probes + 1))
+        keep_idxs+=("$i")
+      elif [ -n "${p_flagged[$i]}" ] || [ -n "${batch_probe_alerts[$i]}" ]; then
+        keep_idxs+=("$i")
       else
-        omitted_spills=$((omitted_spills + 1))
+        restore_probe_run "$p_run" "$p_dir" "${batch_probe_prev_lasts[$i]}"
+        batch_probe_runs[i]=""
+        any_deferred=1
       fi
     fi
     i=$((i + 1))
   done
-  if [ "$omitted_spills" -gt 0 ] && [ "$rem" -gt 0 ]; then
-    extra="($omitted_spills more probe output(s) saved to last-output)
-"
-    extra_len=$(byte_len "$extra")
-    if [ "$extra_len" -le "$rem" ]; then
-      kept_normal="${kept_normal}${extra}"
-      rem=$((rem - extra_len))
-    else
-      extra="(+$omitted_spills cut)
-"
-      extra_len=$(byte_len "$extra")
-      if [ "$extra_len" -le "$rem" ]; then
-        kept_normal="${kept_normal}${extra}"
-        rem=$((rem - extra_len))
-      elif [ "$rem" -ge 2 ]; then
-        if extra=$(printf '%s' "(+$omitted_spills cut)" | cut_utf8_bytes "$((rem - 1))"); then
-          kept_normal="${kept_normal}${extra}
-"
-          rem=0
-        fi
-      fi
-    fi
+  if [ "$any_deferred" -eq 1 ]; then
+    compact_batch_probes ${keep_idxs[@]+"${keep_idxs[@]}"}
+  fi
+  if [ "$has_flagged" -eq 0 ] && [ -z "$kept_normal" ]; then
+    probe_header=""
   fi
 
   notice_body=""

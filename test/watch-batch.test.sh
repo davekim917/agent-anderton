@@ -817,22 +817,59 @@ check_m_agy() {
 assert_ok "(m) 3 spills on agy obey ANDERTON_NOTICE_MAX_BYTES=900 including agy notice prefix" check_m_agy
 rm -rf "$agy_pending" "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
 
+cat > "$work/spill-defer.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'bm-deferred\n' > "$ANDERTON_PROBE_STAGE/defer-bm"
+python3 -c 'print("U" * 700 + "\nDEFERRED-TAIL-MARKER")'
+EOF
+chmod +x "$work/spill-defer.sh"
 reset_state
-write_codex_claim "$(jq -nc --arg c "$work/spill-custom.sh" '{command:$c, every:60}')"
+write_codex_claim "$(jq -nc --arg c "$work/spill-defer.sh" '{command:$c, every:60}')"
 printf '%s\n' "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json" > "$FAKE_CODEX_WORKERS"
 printf '{"name":"w1","provider":"codex"}\n' > "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
 python3 -c 'print("C" * 700)' > "$FAKE_CODEX_OUT"
 python3 -c 'print("F" * 700)' > "$FAKE_FINISHED_OUT"
-run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=400 FAKE_NOTICE_ACK=0 || true
-check_m_tiny() {
+mkdir -p "$CLAUDE_CONFIG_DIR/anderton/$key.probe"
+printf 'SENTINEL-PREV-OUTPUT\n' > "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output"
+hdr_len=$(printf 'Anderton watch: your probe found something new. Nothing has been answered or approved.\n' | wc -c | tr -d ' ')
+ptr_codex_len=$(printf '(cut: %s/anderton/%s.codex-probe/last-output)\n' "$CLAUDE_CONFIG_DIR" "$key" | wc -c | tr -d ' ')
+ptr_fin_len=$(printf '(cut: %s/anderton/%s.finished-probe/last-output)\n' "$CLAUDE_CONFIG_DIR" "$key" | wc -c | tr -d ' ')
+tight_cap=$((hdr_len + ptr_codex_len + ptr_fin_len))
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$tight_cap" FAKE_NOTICE_ACK=0 || true
+check_m_defer_stage() {
   [ -f "$pending/message" ] &&
-    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le 400 ] &&
-    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/last-output" ] &&
-    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe/last-output" ] &&
-    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
-    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message"
+    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le "$tight_cap" ] &&
+    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message" &&
+    grep -qF "$key.codex-probe/last-output" "$pending/message" &&
+    grep -qF "$key.finished-probe/last-output" "$pending/message" &&
+    ! grep -qF "$key.probe/last-output" "$pending/message" &&
+    [ ! -d "$pending/probes/custom" ] &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output")" = "SENTINEL-PREV-OUTPUT" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/defer-bm" ]
 }
-assert_ok "(m) 3 spills under tight 400-byte cap obey cap and write all 3 last-output files" check_m_tiny
+assert_ok "(m) 3 spills under tight cap defer 3rd probe without overwriting last-output or staging it" check_m_defer_stage
+run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$tight_cap" FAKE_NOTICE_ACK=1 || true
+check_m_defer_ack1() {
+  [ ! -d "$pending" ] &&
+    [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/codex-w1" ] &&
+    [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe/bookmarks/finished-w1" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/defer-bm" ] &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output")" = "SENTINEL-PREV-OUTPUT" ]
+}
+assert_ok "(m) acking first notice commits only the 2 represented probes and leaves deferred probe intact" check_m_defer_ack1
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$tight_cap" FAKE_NOTICE_ACK=0 || true
+check_m_defer_next() {
+  [ -f "$pending/message" ] &&
+    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le "$tight_cap" ] &&
+    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message" &&
+    grep -qF "$key.probe/last-output" "$pending/message" &&
+    [ -d "$pending/probes/custom" ] &&
+    grep -qF "DEFERRED-TAIL-MARKER" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/defer-bm" ]
+}
+assert_ok "(m) next watch delivers deferred 3rd probe cleanly without manual last reset" check_m_defer_next
+run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$tight_cap" FAKE_NOTICE_ACK=1 || true
+assert_ok "(m) acking deferred 3rd probe commits its bookmark" test -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/defer-bm"
 rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
 
 # (n) Final peer block always has a blank-line boundary before the next section (with and without reply command).
