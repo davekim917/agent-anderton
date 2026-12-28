@@ -713,7 +713,6 @@ trap '[ -z "$probe_pid" ] || kill -TERM "$probe_pid" 2>/dev/null
     { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
     kill -TERM "$lock_pid" 2>/dev/null
   fi' EXIT
-trap 'exit 143' TERM HUP INT
 publish_watch() {
   printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
   [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
@@ -1092,7 +1091,7 @@ run_probe() { # run_probe <command> [timeout]: sets $probe_news, $probe_alert, $
     probe_why=${probe_why:-exit $status with no message}
     probe_commit=1
   fi
-  trap 'exit 143' TERM HUP INT
+  trap - TERM HUP INT
   if [ -s "$probe_run/out" ]; then
     if ! probe_news=$(cut_utf8_bytes "$probe_out_max" < "$probe_run/out"); then
       rm -rf "$probe_run"
@@ -1984,10 +1983,12 @@ EOF
     else
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
       still_holds_role || { cleanup_batch_probes; exit 0; }
+      trap 'exit 143' TERM
       if ! printf '%s' "$notice_body" >&2; then
         cleanup_batch_probes
         exit 0
       fi
+      trap - TERM
       for p_id in ${peers[@]+"${peers[@]}"}; do
         mark_peer_attempt "$p_id"
       done
