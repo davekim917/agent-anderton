@@ -478,9 +478,19 @@ is_legacy_holder() {
 }
 stop_legacy_holder() {
   local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start="" target=""
-  is_legacy_holder "$state_file" "$mode" || return 1
   { read -r old_watch _for _parent old_start < "${state_file%.json}.watch"; } 2>/dev/null || return 1
+  case $old_watch in '' | *[!0-9]*) return 1 ;; esac
+  if [ "$mode" = agy ]; then
+    if [ "$(cat "${state_file%.json}.watch.agy-inbox" 2>/dev/null)" = "$old_watch" ] &&
+      [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
+      return 1
+    fi
+  elif [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
+    return 1
+  fi
+  watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode" || return 1
   if [ "$mode" = agy ] && kill -0 -- "-$old_watch" 2>/dev/null; then target=-$old_watch; else target=$old_watch; fi
+  process_start_matches "$old_watch" "$old_start" || return 1
   kill -TERM -- "$target" 2>/dev/null || true
   for _ in $(seq 1 50); do
     kill -0 -- "$target" 2>/dev/null || break

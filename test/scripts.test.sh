@@ -4097,7 +4097,7 @@ registry "$p_ea" idle
 
 # An earlier agy watch the file names is another runtime's, which claim.sh ends with its whole process group: a Claude
 # watch never signals it, and waits until it has gone.
-(exec -a "bash $scripts/watch.sh --agy $execd_record" sleep 3600) >/dev/null 2>&1 &
+bash -c 'sleep 3600; :' "$scripts/watch.sh" --agy "$execd_record" >/dev/null 2>&1 &
 legacy_agy=$!
 sleepers="$sleepers $legacy_agy"
 printf '%s %s %s %s\n' "$legacy_agy" "agy-example@1" 0 "$(claude_proc_start "$legacy_agy")" > "${execd_record%.json}.watch"

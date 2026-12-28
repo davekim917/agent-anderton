@@ -825,21 +825,11 @@ recorded_runtime() {
 # legacy_live <pid> <start>: true while that process, another than this one, runs watch.sh for this claim (verified by
 # exact claim path for agy/codex so a stale .watch pointing to another role's watch never blocks takeover).
 legacy_live() {
-  local rt cmd=""
+  local rt
   [ -n "$1" ] && [ "$1" != "$$" ] || return 1
   rt=$(recorded_runtime "$1")
   case $rt in
-    agy | codex)
-      if watch_pid_matches_claim "$1" "$2" "$record" "$rt"; then return 0; fi
-      # A Claude watch never signals an earlier agy/codex watch (legacy_ours returns 1); accept exec -a stubs with trailing args.
-      if [ "$runtime" = claude ] && [ -n "$2" ] && process_start_matches "$1" "$2"; then
-        cmd=$(ps -ww -o command= -p "$1" 2>/dev/null) || return 1
-        case $cmd in
-          *"watch.sh --$rt $record "*) return 0 ;;
-        esac
-      fi
-      return 1
-      ;;
+    agy | codex) watch_pid_matches_claim "$1" "$2" "$record" "$rt" ;;
     claude) process_start_matches "$1" "$2" ;;
     *) return 1 ;;
   esac
@@ -883,7 +873,7 @@ watch_token="$$ $(proc_start $$)"
 drop_watch_token() {
   drop_watch_next_token "$watcher" "$watch_token"
 }
-still_holds_role || exit 0
+if claim_lost || handoff_ready; then exit 0; fi
 wait_slice=0
 if [ "$runtime" != claude ]; then
   wait_slice=$tick
@@ -893,7 +883,7 @@ if [ "$runtime" != claude ]; then
   esac
 fi
 until watch_lock "$wait_slice"; do
-  if [ "$lock_status" != 5 ] || ! still_holds_role; then
+  if [ "$lock_status" != 5 ] || claim_lost || handoff_ready; then
     drop_watch_token
     exit 0
   fi

@@ -1416,14 +1416,16 @@ env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=1.5 FAKE_NOTICE_ACK=0 \
   "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
 coal_w1=$!
 sleepers="$sleepers $coal_w1"
-coal_done=0
-for _ in $(seq 1 50); do
-  if [ "$(cat "$work/coal-probe-runs" 2>/dev/null || echo 0)" = 1 ]; then coal_done=1; break; fi
+coal_in_debounce=0
+for _ in $(seq 1 80); do
+  if [ "$(cat "$work/coal-probe-runs" 2>/dev/null || echo 0)" = 1 ] &&
+    ps -eo ppid=,args= | awk -v p="$coal_w1" '$1 == p && $2 == "sleep" && $3 == "1.5" { found=1; exit 0 } END { exit !found }'; then
+    coal_in_debounce=1
+    break
+  fi
   sleep 0.05
 done
-assert_ok "(8) coalescing probe fixture ran once" [ "$coal_done" -eq 1 ]
-# Wait briefly so coal_w1 has exited run_probe and is actively inside its 1.5s coalesce_sec debounce sleep.
-sleep 0.4
+assert_ok "(8) coalescing probe fixture ran once and entered debounce sleep" [ "$coal_in_debounce" -eq 1 ]
 jq -c '.watchGeneration = "gen-coal-2"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
 env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
   "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &

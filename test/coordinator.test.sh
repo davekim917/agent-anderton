@@ -586,8 +586,9 @@ if [ -e "$tmp/watch-starts" ] && grep -q "$moved_home" "$tmp/watch-starts"; then
 : > "$tmp/accounts.log"
 # The old home's watch is stopped before the claim moves: a watch for the same thread would leave on finding it held.
 watcher="$(dirname "$root_claim")/$(basename "$root_claim" .json).watch"
-bash -c 'sleep 60; :' "$script/watch.sh" --codex "$root_claim" &
-old_watch=$!
+old_watch=$(python3 -c 'import subprocess, sys; print(subprocess.Popen(sys.argv[1:], start_new_session=True,
+  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' \
+  bash -c 'sleep 60 & wait' "$script/watch.sh" --codex "$root_claim")
 old_watch_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$script" "$old_watch")
 printf '%s %s 0 %s\n' "$old_watch" "$FIXTURE_THREAD" "$old_watch_start" > "$watcher"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
@@ -728,7 +729,7 @@ codex_role "$script/claim.sh"
 # last ran on another account's home, and leaves it vacant with neither, so release.sh can retire it.
 # shellcheck source=/dev/null
 liveness() { (. "$script/session-lib.sh" && role_liveness "$root_claim"); }
-bash -c 'sleep 60; :' "$script/watch.sh" --codex "$root_claim" &
+bash -c 'sleep 60 & wait' "$script/watch.sh" --codex "$root_claim" &
 loose_pid=$!
 # shellcheck source=/dev/null
 loose_start=$(. "$script/session-lib.sh" && proc_start "$loose_pid")
