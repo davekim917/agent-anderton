@@ -825,11 +825,21 @@ recorded_runtime() {
 # legacy_live <pid> <start>: true while that process, another than this one, runs watch.sh for this claim (verified by
 # exact claim path for agy/codex so a stale .watch pointing to another role's watch never blocks takeover).
 legacy_live() {
-  local rt
+  local rt cmd=""
   [ -n "$1" ] && [ "$1" != "$$" ] || return 1
   rt=$(recorded_runtime "$1")
   case $rt in
-    agy | codex) watch_pid_matches_claim "$1" "$2" "$record" "$rt" ;;
+    agy | codex)
+      if watch_pid_matches_claim "$1" "$2" "$record" "$rt"; then return 0; fi
+      # A Claude watch never signals an earlier agy/codex watch (legacy_ours returns 1); accept exec -a stubs with trailing args.
+      if [ "$runtime" = claude ] && [ -n "$2" ] && process_start_matches "$1" "$2"; then
+        cmd=$(ps -ww -o command= -p "$1" 2>/dev/null) || return 1
+        case $cmd in
+          *"watch.sh --$rt $record "*) return 0 ;;
+        esac
+      fi
+      return 1
+      ;;
     claude) process_start_matches "$1" "$2" ;;
     *) return 1 ;;
   esac

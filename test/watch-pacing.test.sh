@@ -1397,14 +1397,17 @@ assert_ok "(8) failed replacement launch keeps live daemon running and deliverin
 kill "$stay_w1" 2>/dev/null || true
 wait "$stay_w1" 2>/dev/null || true
 
-# P2-4: settings-only re-claim during nonzero coalescing sleep preserves completed probe output instead of discarding it.
+# P2-4: settings-only re-claim during nonzero coalescing sleep preserves completed probe output instead of discarding
+# and re-running it (unique batch-1 output + exact 1 invocation).
 reset_state
-rm -f "$work/coal-probe-done"
+rm -f "$work/coal-probe-runs"
 cat > "$work/coal-probe.sh" <<EOF
 #!/usr/bin/env bash
-printf 'bm-coal\n' > "\$ANDERTON_PROBE_STAGE/coal-bm"
-echo "[urgent] Coalescing probe result preserved across re-claim"
-: > "$work/coal-probe-done"
+n=\$(cat "$work/coal-probe-runs" 2>/dev/null || echo 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" > "$work/coal-probe-runs"
+printf 'bm-coal-%s\n' "\$n" > "\$ANDERTON_PROBE_STAGE/coal-bm"
+echo "[urgent] Coalescing probe result batch-\$n"
 EOF
 chmod +x "$work/coal-probe.sh"
 write_codex_claim "$(jq -nc --arg c "$work/coal-probe.sh" '{command:$c, every:300}')" 300
@@ -1415,11 +1418,12 @@ coal_w1=$!
 sleepers="$sleepers $coal_w1"
 coal_done=0
 for _ in $(seq 1 50); do
-  if [ -e "$work/coal-probe-done" ]; then coal_done=1; break; fi
+  if [ "$(cat "$work/coal-probe-runs" 2>/dev/null || echo 0)" = 1 ]; then coal_done=1; break; fi
   sleep 0.05
 done
-assert_ok "(8) coalescing probe fixture ran and entered coalesce sleep" [ "$coal_done" -eq 1 ]
-# Re-claim while coal_w1 is inside its 1.5s coalesce sleep.
+assert_ok "(8) coalescing probe fixture ran once" [ "$coal_done" -eq 1 ]
+# Wait briefly so coal_w1 has exited run_probe and is actively inside its 1.5s coalesce_sec debounce sleep.
+sleep 0.4
 jq -c '.watchGeneration = "gen-coal-2"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
 env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
   "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
@@ -1429,18 +1433,21 @@ coal_preserved=0
 for _ in $(seq 1 80); do
   if ! kill -0 "$coal_w1" 2>/dev/null &&
     [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$coal_w2" ] &&
-    grep -qsF "Coalescing probe result preserved across re-claim" "$pending/message" &&
+    grep -qsF "Coalescing probe result batch-1" "$pending/message" &&
+    ! grep -qsF "Coalescing probe result batch-2" "$pending/message" &&
+    [ "$(cat "$work/coal-probe-runs" 2>/dev/null || echo 0)" = 1 ] &&
     [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/coal-bm" ]; then
     coal_preserved=1
     break
   fi
   sleep 0.1
 done
-assert_ok "(8) settings-only re-claim during nonzero coalescing sleep preserves completed probe output" [ "$coal_preserved" -eq 1 ]
+assert_ok "(8) settings-only re-claim during nonzero coalescing sleep preserves batch-1 with exactly 1 probe run" [ "$coal_preserved" -eq 1 ]
 kill "$coal_w2" 2>/dev/null || true
 wait "$coal_w2" 2>/dev/null || true
 run_codex_watch_until 40 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
-assert_ok "(8) ack commits preserved coalescing probe bookmark" [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/coal-bm" ]
+assert_ok "(8) ack commits preserved coalescing probe bookmark bm-coal-1" \
+  eval '[ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/coal-bm" 2>/dev/null || true)" = "bm-coal-1" ]'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-pacing check(s) failed"

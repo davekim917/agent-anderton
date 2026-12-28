@@ -247,14 +247,15 @@ codex_thread_home() {
   (cd "$home" 2>/dev/null && pwd -P)
 }
 
-# True when process $1 is live, matches recorded start $2, and its command line runs watch.sh --$4 for exact claim $3.
+# True when process $1 is live, matches recorded start $2, and its command line runs exact watch.sh --$4 $3 with no trailing args.
 watch_pid_matches_claim() {
   local pid=$1 start=$2 claim_file=$3 mode=$4 cmd=""
   case $pid in '' | *[!0-9]*) return 1 ;; esac
   [ -n "$start" ] && process_start_matches "$pid" "$start" || return 1
   cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null) || return 1
+  cmd=${cmd%"${cmd##*[![:space:]]}"}
   case $cmd in
-    *"watch.sh --$mode $claim_file" | *"watch.sh --$mode $claim_file "*) return 0 ;;
+    "watch.sh --$mode $claim_file" | *"/watch.sh --$mode $claim_file" | *" watch.sh --$mode $claim_file") return 0 ;;
     *) return 1 ;;
   esac
 }

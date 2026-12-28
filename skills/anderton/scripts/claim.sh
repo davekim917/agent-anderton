@@ -421,9 +421,31 @@ if [ -n "$followed" ]; then
   # The caller announces a move only when this call made it.
   exit 10
 fi
-stop_watch_waiter() {
-  local state_file=$1 mode=$2 next_pid="" next_start="" target=""
-  { read -r next_pid next_start < "${state_file%.json}.watch.next"; } 2>/dev/null || return 0
+# Waits briefly for the newly launched replacement watch (serving $watch_gen) to prove it opened .watch.flock and
+# queued on .watch.next.gen (or already published .watch/.watch.gen). Never stops a prior holder or waiter unless the
+# replacement is confirmed live.
+wait_replacement_ready() {
+  local state_file=$1 mode=$2 gen=$3 old_pid=${4:-} gp="" gv="" wp="" _f="" _p="" ws=""
+  for _ in $(seq 1 50); do
+    gp="" gv=""
+    if { read -r gp gv < "${state_file%.json}.watch.next.gen"; } 2>/dev/null &&
+      [ -n "$gp" ] && [ "$gv" = "$gen" ] && kill -0 "$gp" 2>/dev/null; then
+      return 0
+    fi
+    wp="" ws=""
+    if { read -r wp _f _p ws < "${state_file%.json}.watch"; } 2>/dev/null &&
+      [ -n "$wp" ] && [ "$wp" != "$old_pid" ] &&
+      [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$wp" ] &&
+      watch_pid_matches_claim "$wp" "$ws" "$state_file" "$mode"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+stop_prior_waiter() {
+  local state_file=$1 mode=$2 next_pid=$3 next_start=$4 target=""
+  [ -n "$next_pid" ] && [ -n "$next_start" ] || return 0
   watch_pid_matches_claim "$next_pid" "$next_start" "$state_file" "$mode" || return 0
   if [ "$mode" = agy ] && kill -0 -- "-$next_pid" 2>/dev/null; then target=-$next_pid; else target=$next_pid; fi
   kill -TERM -- "$target" 2>/dev/null || true
@@ -440,8 +462,8 @@ stop_watch_waiter() {
   fi
   drop_watch_next_token "${state_file%.json}.watch" "$next_pid $next_start"
 }
-stop_legacy_holder() {
-  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start="" target=""
+is_legacy_holder() {
+  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start=""
   { read -r old_watch _for _parent old_start < "${state_file%.json}.watch"; } 2>/dev/null || return 1
   case $old_watch in '' | *[!0-9]*) return 1 ;; esac
   if [ "$mode" = agy ]; then
@@ -452,7 +474,12 @@ stop_legacy_holder() {
   elif [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
     return 1
   fi
-  watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode" || return 1
+  watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode"
+}
+stop_legacy_holder() {
+  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start="" target=""
+  is_legacy_holder "$state_file" "$mode" || return 1
+  { read -r old_watch _for _parent old_start < "${state_file%.json}.watch"; } 2>/dev/null || return 1
   if [ "$mode" = agy ] && kill -0 -- "-$old_watch" 2>/dev/null; then target=-$old_watch; else target=$old_watch; fi
   kill -TERM -- "$target" 2>/dev/null || true
   for _ in $(seq 1 50); do
@@ -469,34 +496,48 @@ stop_legacy_holder() {
   return 0
 }
 if [ "$provider" = codex ]; then
-  # Stop any queued waiter from an earlier claim first so a legacy waiter cannot grab .watch.flock when a legacy holder
-  # exits, then stop any pre-watchGeneration holder (verified by start time and exact claim path).
-  stop_watch_waiter "$state" codex
-  for _ in 1 2; do
-    if stop_legacy_holder "$state" codex; then
-      stop_watch_waiter "$state" codex
-    else
-      break
-    fi
-  done
+  # Record any pre-existing legacy waiter/holder, launch the new replacement FIRST, and only stop legacy processes
+  # once the replacement has opened .watch.flock and published readiness so a failed launch never leaves the role unwatched.
+  prior_w_pid="" prior_w_start="" prior_h_pid=""
+  { read -r prior_w_pid prior_w_start < "${state%.json}.watch.next"; } 2>/dev/null || true
+  { read -r prior_h_pid _ < "${state%.json}.watch"; } 2>/dev/null || true
+  prior_waiter_legacy=""
+  if [ -n "$prior_w_pid" ] && [ "$(awk '{print $1}' "${state%.json}.watch.next.gen" 2>/dev/null || true)" != "$prior_w_pid" ]; then
+    prior_waiter_legacy=1
+  fi
+  prior_holder_legacy=""
+  if is_legacy_holder "$state" codex; then prior_holder_legacy=1; fi
   "$anderton_scripts/codex-worker.py" start-watch "$anderton_scripts/watch.sh" "$state"
+  if { [ -n "$prior_waiter_legacy" ] || [ -n "$prior_holder_legacy" ]; } &&
+    wait_replacement_ready "$state" codex "$watch_gen" "$prior_h_pid"; then
+    [ -z "$prior_waiter_legacy" ] || stop_prior_waiter "$state" codex "$prior_w_pid" "$prior_w_start"
+    for _ in 1 2; do
+      stop_legacy_holder "$state" codex || break
+    done
+  fi
   echo "$role claimed by Codex thread $sid."
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"
-  # Stop any queued waiter from an earlier claim first so a legacy waiter cannot acquire .watch.flock when a legacy
-  # holder exits. A watch from before the inbox listener or before watchGeneration handoff will not exit on re-claim:
-  # end it before returning (verified by start time and exact claim path). Current watches write both markers and exit
-  # cooperatively on their own.
-  stop_watch_waiter "$state" agy
-  for _ in 1 2; do
-    if stop_legacy_holder "$state" agy; then
-      stop_watch_waiter "$state" agy
-    else
-      break
-    fi
-  done
+  # Record any pre-existing legacy waiter/holder, launch the new replacement FIRST, and only stop legacy processes
+  # once the replacement has opened .watch.flock and published readiness so a failed launch never leaves the role unwatched.
+  prior_w_pid="" prior_w_start="" prior_h_pid=""
+  { read -r prior_w_pid prior_w_start < "${state%.json}.watch.next"; } 2>/dev/null || true
+  { read -r prior_h_pid _ < "${state%.json}.watch"; } 2>/dev/null || true
+  prior_waiter_legacy=""
+  if [ -n "$prior_w_pid" ] && [ "$(awk '{print $1}' "${state%.json}.watch.next.gen" 2>/dev/null || true)" != "$prior_w_pid" ]; then
+    prior_waiter_legacy=1
+  fi
+  prior_holder_legacy=""
+  if is_legacy_holder "$state" agy; then prior_holder_legacy=1; fi
   start_agy_watch "$state"
+  if { [ -n "$prior_waiter_legacy" ] || [ -n "$prior_holder_legacy" ]; } &&
+    wait_replacement_ready "$state" agy "$watch_gen" "$prior_h_pid"; then
+    [ -z "$prior_waiter_legacy" ] || stop_prior_waiter "$state" agy "$prior_w_pid" "$prior_w_start"
+    for _ in 1 2; do
+      stop_legacy_holder "$state" agy || break
+    done
+  fi
   echo "$role claimed by agy session $sid ($name, herdr pane $agy_pane)."
   echo "Start the role's inbox listener now: $(agy_listener_start "$state"). It ends with the watch's next message, which agy then hands you, and its output says how to start it again. Nothing is typed into this pane: while no listener runs, messages wait, and agy's Stop hook says to start one at the end of your next turn."
   if ! jq -e 'has("agent-anderton-agy-inbox")' "$agy_home/.gemini/config/hooks.json" >/dev/null 2>&1; then
