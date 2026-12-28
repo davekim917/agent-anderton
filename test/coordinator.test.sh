@@ -588,7 +588,7 @@ if [ -e "$tmp/watch-starts" ] && grep -q "$moved_home" "$tmp/watch-starts"; then
 watcher="$(dirname "$root_claim")/$(basename "$root_claim" .json).watch"
 old_watch=$(python3 -c 'import subprocess, sys; print(subprocess.Popen(sys.argv[1:], start_new_session=True,
   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' \
-  bash -c 'sleep 60 & wait' "$script/watch.sh" --codex "$root_claim")
+  python3 -c 'import time; time.sleep(60)' "$script/watch.sh" --codex "$root_claim")
 old_watch_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$script" "$old_watch")
 printf '%s %s 0 %s\n' "$old_watch" "$FIXTURE_THREAD" "$old_watch_start" > "$watcher"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
@@ -597,9 +597,12 @@ grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\
 [ "$(grep -c -- --move-thread "$tmp/accounts.log")" -eq 1 ]
 [ "$(head -n 2 "$tmp/codex.args" | tr '\n' ' ')" = "resume $FIXTURE_THREAD " ]
 grep -qxF "unix://$moved_home/app-server-control/app-server-control.sock" "$tmp/codex.args"
-for _ in $(seq 1 50); do [ -s "$tmp/watch-starts" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do grep -qxF "$FIXTURE_THREAD $moved_home $root_claim" "$tmp/watch-starts" 2>/dev/null && break; sleep 0.1; done
 tail -n 1 "$tmp/watch-starts" | grep -qxF "$FIXTURE_THREAD $moved_home $root_claim"
-if kill -0 "$old_watch" 2>/dev/null; then exit 1; fi
+if kill -0 "$old_watch" 2>/dev/null; then
+  echo "old_watch=$old_watch still alive: $(ps -ww -o pid=,ppid=,stat=,command= -p "$old_watch" 2>/dev/null || true)" >&2
+  exit 1
+fi
 [ ! -e "$watcher" ]
 refused_claim codex_role "$script/claim.sh"
 codex_role env CODEX_HOME="$moved_home" "$script/claim.sh"
@@ -729,7 +732,7 @@ codex_role "$script/claim.sh"
 # last ran on another account's home, and leaves it vacant with neither, so release.sh can retire it.
 # shellcheck source=/dev/null
 liveness() { (. "$script/session-lib.sh" && role_liveness "$root_claim"); }
-bash -c 'sleep 60 & wait' "$script/watch.sh" --codex "$root_claim" &
+bash -c 'sleep 60; :' "$script/watch.sh" --codex "$root_claim" &
 loose_pid=$!
 # shellcheck source=/dev/null
 loose_start=$(. "$script/session-lib.sh" && proc_start "$loose_pid")
