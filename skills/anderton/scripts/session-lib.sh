@@ -251,9 +251,11 @@ codex_thread_home() {
 # another home would otherwise leave on finding it held. TERM runs the watch's EXIT trap, which a sleep between ticks
 # delays; one that outlives that is killed and its job file removed.
 stop_codex_watch() {
-  local watcher pid owner command waited=0 limit=$(( ${ANDERTON_WATCH_TICK:-30} + 15 ))
+  local watcher pid _for _parent start owner command waited=0 limit=$(( ${ANDERTON_WATCH_TICK:-30} + 15 ))
   watcher="$holders/$(basename "$1" .json).watch"
-  { read -r pid _ <"$watcher"; } 2>/dev/null || return 0
+  { read -r pid _for _parent start <"$watcher"; } 2>/dev/null || return 0
+  case $pid in '' | *[!0-9]*) return 0 ;; esac
+  if [ -n "${start:-}" ] && ! process_start_matches "$pid" "$start"; then return 0; fi
   command=$(ps -ww -o command= -p "$pid" 2>/dev/null) || return 0
   case $command in *watch.sh*) ;; *) return 0 ;; esac
   kill -TERM "$pid" 2>/dev/null || return 0

@@ -605,6 +605,7 @@ path, watch, wait, monitor, wrapper = sys.argv[1], int(sys.argv[2]), float(sys.a
 poll, grace, reap = (float(a) / 10 for a in sys.argv[6:9])
 named, token = sys.argv[9], sys.argv[10]
 fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+next_lock_fd = os.open(named + ".next.lock", os.O_RDWR | os.O_CREAT, 0o600)
 channels = []
 if monitor:
     try:
@@ -672,9 +673,13 @@ def proc_start(pid):
     state, _, stamp = out.partition(" ")
     return None if not stamp or state.startswith("Z") else stamp.strip()
 def name_self():
-    with open(named + ".next." + str(watch), "w") as f:
-        f.write(token + "\n")
-    os.replace(named + ".next." + str(watch), named + ".next")
+    fcntl.flock(next_lock_fd, fcntl.LOCK_EX)
+    try:
+        with open(named + ".next." + str(watch), "w") as f:
+            f.write(token + "\n")
+        os.replace(named + ".next." + str(watch), named + ".next")
+    finally:
+        fcntl.flock(next_lock_fd, fcntl.LOCK_UN)
 def superseded():
     try:
         with open(named + ".next") as f:
@@ -696,12 +701,16 @@ def superseded():
     return False
 # A waiter that stops waiting takes its token with it, when the file still holds it.
 def drop_token():
+    fcntl.flock(next_lock_fd, fcntl.LOCK_EX)
     try:
-        with open(named + ".next") as f:
-            if f.read() == token + "\n":
-                os.unlink(named + ".next")
-    except OSError:
-        pass
+        try:
+            with open(named + ".next") as f:
+                if f.read() == token + "\n":
+                    os.unlink(named + ".next")
+        except OSError:
+            pass
+    finally:
+        fcntl.flock(next_lock_fd, fcntl.LOCK_UN)
 # Its pid first, then "locked", or why it stopped waiting: 4 once a newer watch waits, 3 once nothing can hear this one,
 # 1 once it has gone, 5 at the end of a limited wait.
 def stop(reason):
@@ -711,6 +720,9 @@ def stop(reason):
         pass
     sys.exit(0)
 os.write(1, (str(os.getpid()) + "\n").encode())
+if superseded():
+    stop("4")
+name_self()
 end = time.time() + wait if wait > 0 else None
 while True:
     if superseded():
@@ -828,12 +840,21 @@ stop_legacy() {
 # Codex, which have no reply channel). The watch holding the lock is never signalled from here.
 watch_token="$$ $(proc_start $$)"
 drop_watch_token() {
-  if [ "$(cat "$watcher.next" 2>/dev/null)" = "$watch_token" ]; then
-    rm -f "$watcher.next"
-  fi
+  python3 -c 'import fcntl, os, sys
+named, token = sys.argv[1], sys.argv[2] + "\n"
+fd = os.open(named + ".next.lock", os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+try:
+    with open(named + ".next") as f:
+        if f.read() == token:
+            os.unlink(named + ".next")
+except OSError:
+    pass
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)' "$watcher" "$watch_token" 2>/dev/null || true
 }
 still_holds_role || exit 0
-printf '%s\n' "$watch_token" >"$watcher.next.$$" && mv -f "$watcher.next.$$" "$watcher.next" || exit 0
 wait_slice=0
 if [ "$runtime" != claude ]; then
   wait_slice=$tick

@@ -1372,6 +1372,19 @@ check "re-claim stops both active legacy watch and queued legacy waiter so repla
   [ "$(cat "${reload_record%.json}.watch.gen" 2>/dev/null)" = "$w" ] &&
   [ ! -e "${reload_record%.json}.watch.next" ]'
 
+# A stale .watch PID pointing to another role's watch (wrong claim path) or with a mismatched start time is never signaled.
+other_role_watch=$(python3 -c 'import subprocess, sys
+print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$tmp/legacy-queued/watch.sh" --agy "$tmp/other-role.json")
+fixture_groups="$fixture_groups $other_role_watch"
+other_role_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$other_role_watch")
+printf '%s %s 0 %s\n' "$other_role_watch" "$(agy_id "$reload_record")@$reload_agy" "$other_role_start" > "${reload_record%.json}.watch"
+rm -f "${reload_record%.json}.watch.gen"
+in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload
+check "stale .watch pointing to another role's watch is never signaled by claim.sh" \
+  eval '[ "$status" -eq 0 ] && kill -0 "$other_role_watch" 2>/dev/null'
+kill -TERM -- "-$other_role_watch" 2>/dev/null || true
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures agy-anderton check(s) failed"
   exit 1
