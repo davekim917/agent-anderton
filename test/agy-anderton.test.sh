@@ -483,6 +483,23 @@ check "an empty input box, with agy's task panel below it, reads as empty" box_e
 check "a draft over several lines does not, though an empty-looking box shows above it" eval '! box_empty "$rule" ">" "$rule" "  Example reply." "$rule" "> first line" "  second line" "$rule"'
 check "nor a draft whose first line is blank" eval '! box_empty "$rule" ">" "  second line" "$rule"'
 check "nor a box whose lower edge is not its upper edge" eval '! box_empty "$rule" ">" "──── example ────" "? for shortcuts"'
+rule52="────────────────────────────────────────────────────"
+ctx72="───────────────────────────────────────── ctx 72% ──"
+ctx100="──────────────────────────────────────── ctx 100% ──"
+check "an empty input box whose bottom border shows agy's ctx usage reads as empty" \
+  box_empty "  Example reply." "$rule52" ">" "$ctx72" "  ● task" "$rule52" "? for shortcuts"
+check "including ctx 100%" box_empty "  Example reply." "$rule52" ">" "$ctx100" "? for shortcuts"
+check "nor a ctx border whose width does not match the upper edge" \
+  eval '! box_empty "$rule52" ">" "──────────────────────────────────────── ctx 72% ──" "? for shortcuts"'
+check "nor a ctx border using other rule characters or missing dash framing" eval '
+  ! box_empty "$rule52" ">" "========================================= ctx 72% ==" "? for shortcuts" &&
+  ! box_empty "$rule52" ">" "ctx 72% ────────────────────────────────────────────" "? for shortcuts" &&
+  ! box_empty "$rule52" ">" "──────────────────────────────────────────── ctx 72%" "? for shortcuts"'
+check "nor a draft or placeholder text above a ctx border" eval '
+  ! box_empty "$rule52" "> draft text" "$ctx72" "? for shortcuts" &&
+  ! box_empty "$rule52" "> Ask anything..." "$ctx72" "? for shortcuts"'
+check "nor a ctx border missing agy's shortcuts hint" \
+  eval '! box_empty "$rule52" ">" "$ctx72" "                        auto · example model"'
 check "nor a dialog in place of the box" eval '! box_empty "  Allow this command?" "  1. Yes" "  2. No"'
 check "nor a box holding only spaces, which reads as \">\" alone but hides agy's shortcuts hint" \
   eval '! box_empty "$rule" ">" "$rule" "                        auto · example model"'
@@ -603,7 +620,11 @@ agy_watches() {
     case " $found" in *" $parent "*) ;; *) [ -z "$parent" ] || printf '%s\n' "$p" ;; esac
   done | sort
 }
-check "fixture: its watch runs" eventually eval '[ -n "$(agy_watches)" ] && [ -s "${record%.json}.watch" ]'
+other_watch_for="$(agy_id "$record")@$other_agy"
+check "fixture: its watch runs" eventually eval '
+  { read -r w f _ < "${record%.json}.watch"; } 2>/dev/null &&
+  [ "$f" = "$other_watch_for" ] && kill -0 "$w" 2>/dev/null &&
+  agy_watches | grep -qx "$w"'
 first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
 in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
 sleep 2

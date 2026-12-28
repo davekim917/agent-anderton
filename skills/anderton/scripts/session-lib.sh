@@ -1388,19 +1388,35 @@ mailbox_put() {
   printf '%s\n' "$mailbox"
 }
 
-# The handoff file of the role whose claim file is $1: plain text its holder keeps current for whoever holds the role
-# next, on any runtime, so it is keyed like the claim and kept outside any one runtime's home.
-handoff_path() {
-  printf '%s/%s.md\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(basename "$1" .json)"
+# Canonical handoff store key for claim file $1 (using root/scope for legacy machine-wide anderton.json claims).
+handoff_key() {
+  local base r s
+  base=$(basename "$1" .json)
+  if [ "$1" = "$legacy_holder" ] && [ -f "$1" ]; then
+    r=$(jq -r '.root // empty' "$1" 2>/dev/null || true)
+    r=${r:-${2:-}}
+    s=$(jq -r '.scope // empty' "$1" 2>/dev/null || true)
+    s=${s:-${3:-}}
+    if [ -n "$r" ]; then
+      base=$(basename "$(holder_path "$r" "$s")" .json)
+    fi
+  fi
+  printf '%s\n' "$base"
 }
 
-# handoff_line <claim file>: that path and when the file last changed.
+# The legacy Markdown handoff file of the role whose claim file is $1; kept read-only when present.
+handoff_path() {
+  printf '%s/%s.md\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(handoff_key "$1" "${root:-}" "")"
+}
+
+# The structured SQLite handoff DB of the role whose claim file is $1.
+handoff_db_path() {
+  printf '%s/%s.db\n' "${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}" "$(handoff_key "$1" "${root:-}" "")"
+}
+
+# handoff_line <claim file>: DB path, active counts and last update (falls back to legacy .md if no .db exists).
 handoff_line() {
-  local f changed
-  f=$(handoff_path "$1")
-  changed=$(python3 -c 'import datetime, os, sys
-print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$f" 2>/dev/null) || changed=unknown
-  echo "Handoff file: $f (last changed $changed)."
+  python3 -B "$anderton_scripts/handoff.py" status --db="$(handoff_db_path "$1")" --legacy-md="$(handoff_path "$1")"
 }
 
 # mailbox_head <dir>: the oldest message file in it, if any.
@@ -2158,13 +2174,16 @@ take_repository_lock() {
   trap 'anderton_lock_signal=1' INT TERM HUP
   until (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>/dev/null; do
     [ -z "$anderton_lock_signal" ] || exit 1
-    # Not there, so mkdir failed for another reason: retry once and let it say why.
+    # Not there, so mkdir failed for another reason: retry once and let it say why unless another contender created it.
     if [ ! -e "$repository_lock" ]; then
-      (trap '' INT TERM HUP; exec mkdir "$repository_lock") && break
-      exit 1
+      (trap '' INT TERM HUP; exec mkdir "$repository_lock") 2>/dev/null && break
+      if [ ! -e "$repository_lock" ]; then
+        (trap '' INT TERM HUP; exec mkdir "$repository_lock") && break
+        [ -e "$repository_lock" ] || exit 1
+      fi
     fi
     owner=$(cat "$repository_lock/pid" 2>/dev/null || true)
-    if [ -n "$owner" ] && [ -z "$(proc_age "$owner")" ]; then
+    if [ -n "$owner" ] && [ -z "$(proc_age "$owner")" ] && [ "$(cat "$repository_lock/pid" 2>/dev/null || true)" = "$owner" ]; then
       echo "$repository_lock was left by claim process $owner, which is gone. Remove it and rerun." >&2
       exit 1
     fi
@@ -2272,8 +2291,9 @@ new_claim_id() {
 }
 
 # True only when the screen herdr reads from an agy pane shows agy's input box holding nothing. The box is the last line
-# that opens with ">" right below a rule, and it counts as empty only when that line is ">" alone, the same rule closes
-# it, and the screen's last line is agy's "? for shortcuts" hint, which agy hides once the box holds anything: a screen
+# that opens with ">" right below a rule, and it counts as empty only when that line is ">" alone, the closing rule
+# matches the upper rule (either identically or carrying agy's inline "ctx <N>%" indicator framed by dashes of the same
+# width), and the screen's last line is agy's "? for shortcuts" hint, which agy hides once the box holds anything: a screen
 # read drops trailing spaces, so a box holding only spaces otherwise reads as empty. A draft of any length, agy's grey
 # placeholder (plain text reads it as typed), a dialog in place of the box, or a screen herdr cannot read is false.
 agy_box_empty() { # agy_box_empty <socket> <pane>
@@ -2282,6 +2302,23 @@ agy_box_empty() { # agy_box_empty <socket> <pane>
   printf '%s\n' "$screen" | LC_ALL=C awk -v bar='─' '
     function rule(s) { gsub(/[ \t\r]/, "", s); if (s == "") return 0; gsub(bar, "", s); return s == "" }
     function trim(s) { sub(/[ \t\r]+$/, "", s); return s }
+    function closes(top, bot, lead, t, b, n_top, left, label, right, n_left, n_right) {
+      if (bot == top) return 1
+      match(top, /^[ \t]*/)
+      lead = substr(top, 1, RLENGTH)
+      if (substr(bot, 1, length(lead)) != lead) return 0
+      t = substr(top, length(lead) + 1)
+      b = substr(bot, length(lead) + 1)
+      n_top = gsub(bar, "", t)
+      if (t != "" || n_top == 0) return 0
+      if (!match(b, / ctx [0-9]+% /)) return 0
+      left = substr(b, 1, RSTART - 1)
+      label = substr(b, RSTART, RLENGTH)
+      right = substr(b, RSTART + RLENGTH)
+      n_left = gsub(bar, "", left)
+      n_right = gsub(bar, "", right)
+      return (left == "" && right == "" && n_left >= 1 && n_right >= 1 && n_left + length(label) + n_right == n_top)
+    }
     { line[NR] = $0 }
     END {
       box = 0
@@ -2289,7 +2326,7 @@ agy_box_empty() { # agy_box_empty <socket> <pane>
       if (!box || box == NR) exit 1
       last = NR
       while (last > box && trim(line[last]) == "") last--
-      exit (trim(line[box]) != ">" || trim(line[box - 1]) != trim(line[box + 1]) || index(line[last], "? for shortcuts") != 1)
+      exit (trim(line[box]) != ">" || !closes(trim(line[box - 1]), trim(line[box + 1])) || index(line[last], "? for shortcuts") != 1)
     }'
 }
 

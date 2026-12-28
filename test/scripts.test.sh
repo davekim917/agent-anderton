@@ -2780,14 +2780,14 @@ set -e
 check "and the displaced session takes the role back by running it as printed" \
   eval '[ "$status" -eq 0 ] && contains "claimed by session qa-2" && contains "Took it over from claude session qa-3"'
 
-# The role's handoff file: the first claim makes it, and no later one writes it.
+# The role's handoff DB: the first claim opens it (0600), and later claims preserve its rows and updated_at.
 handed="$work/handed"
 mkdir -p "$handed"
 git -C "$handed" init -q
 spawn; p_ho1=$pid; session "$p_ho1" ho-1 "$handed" ho-one "$(date +%s)000"
 spawn; p_ho2=$pid; session "$p_ho2" ho-2 "$handed" ho-two "$(date +%s)000"
 spawn; p_ho3=$pid; session "$p_ho3" ho-3 "$handed" ho-three "$(date +%s)000"
-handoff_of() { printf '%s/%s.md' "$ANDERTON_HANDOFF_DIR" "$(basename "$(holder_path "$(project_root "$handed")" "${1:-}")" .json)"; }
+handoff_of() { printf '%s/%s.db' "$ANDERTON_HANDOFF_DIR" "$(basename "$(holder_path "$(project_root "$handed")" "${1:-}")" .json)"; }
 handed_claim() { # handed_claim <n> [args...]: session ho-<n> claims; sets $out and $status
   local n=$1 p
   shift
@@ -2798,14 +2798,25 @@ handed_claim() { # handed_claim <n> [args...]: session ho-<n> claims; sets $out 
   set -e
 }
 handed_claim 1
-check "a claim makes the role's handoff file, for its user alone" eval '[ "$status" -eq 0 ] &&
-  [ "$(ls -l "$(handoff_of)" | cut -c1-10)" = -rw------- ] && grep -qx "# Handoff: Anderton for $handed" "$(handoff_of)"'
-check "and names it" contains "Handoff file: $(handoff_of) (last changed $(date -u +%Y-)"
-mkdir -p "$ANDERTON_HANDOFF_DIR"
-printf 'what is open\n' > "$(handoff_of)"
-TZ=UTC touch -t 202601020304.05 "$(handoff_of)"
-kept_handoff() { [ "$status" -eq 0 ] && [ "$(cat "$(handoff_of)")" = "what is open" ] &&
-  contains "Handoff file: $(handoff_of) (last changed 2026-01-02T03:04:05Z)"; }
+check "a claim makes the role's handoff DB, for its user alone" eval '[ "$status" -eq 0 ] &&
+  [ "$(ls -l "$(handoff_of)" | cut -c1-10)" = -rw------- ]'
+check "and names it" contains "Handoff DB: $(handoff_of) (0 open, 0 blocked; updated $(date -u +%Y-)"
+(cd "$handed" && env CLAUDE_PID="$p_ho1" CLAUDE_CODE_SESSION_ID=ho-1 "$scripts/handoff.sh" upsert --id item-one --kind work --title "Keep me" >/dev/null)
+orig_events=$(cd "$handed" && "$scripts/handoff.sh" --root "$handed" log --json --item item-one)
+handoff_item_preserved() {
+  local shown events
+  shown=$(cd "$handed" && "$scripts/handoff.sh" --root "$handed" show --json) || return 1
+  events=$(cd "$handed" && "$scripts/handoff.sh" --root "$handed" log --json --item item-one) || return 1
+  printf '%s' "$shown" | jq -e 'any(.items[]; .id == "item-one" and .title == "Keep me" and .status == "open")' >/dev/null &&
+    [ "$events" = "$orig_events" ]
+}
+python3 -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("UPDATE meta SET value = ? WHERE key = ?", ("2026-01-02T03:04:05Z", "updated_at"))
+c.commit(); c.close()' "$(handoff_of)"
+kept_handoff() { [ "$status" -eq 0 ] &&
+  contains "Handoff DB: $(handoff_of) (1 open, 0 blocked; updated 2026-01-02T03:04:05Z). Run handoff.sh show." &&
+  handoff_item_preserved; }
 handed_claim 1
 check "a re-claim keeps its contents and says when it last changed" kept_handoff
 handed_claim 1 --rebind
@@ -2813,15 +2824,15 @@ check "so does a rebind" kept_handoff
 handed_claim 2 --take-over
 check "and a take-over" kept_handoff
 out=$(cd "$handed" && env CLAUDE_PID="$p_ho2" CLAUDE_CODE_SESSION_ID=ho-2 "$scripts/waiting.sh" --handoff 2>&1) || true
-check "its holder finds it without a claim" [ "$out" = "Handoff file: $(handoff_of) (last changed 2026-01-02T03:04:05Z)." ]
+check "its holder finds it without a claim" [ "$out" = "Handoff DB: $(handoff_of) (1 open, 0 blocked; updated 2026-01-02T03:04:05Z)." ]
 handed_claim 3 --project audit
 check "a project's role has its own" eval '[ "$status" -eq 0 ] && [ "$(handoff_of audit)" != "$(handoff_of)" ] &&
-  contains "Handoff file: $(handoff_of audit) " && [ -f "$(handoff_of audit)" ] && [ "$(cat "$(handoff_of)")" = "what is open" ]'
+  contains "Handoff DB: $(handoff_of audit) " && [ -f "$(handoff_of audit)" ] && handoff_item_preserved'
 : > "$work/not-a-directory"
 export ANDERTON_HANDOFF_DIR="$work/not-a-directory/handoff"
 handed_claim 2
-check "a handoff file that cannot be made is a warning, and the claim stands" eval '[ "$status" -eq 0 ] &&
-  contains "claimed by session ho-2" && contains "Warning: could not make the handoff file $(handoff_of)"'
+check "a handoff DB that cannot be opened is a warning, and the claim stands" eval '[ "$status" -eq 0 ] &&
+  contains "claimed by session ho-2" && contains "Warning: could not open the handoff DB $(handoff_of)"'
 export ANDERTON_HANDOFF_DIR="$work/handoff"
 
 # A holder from an earlier version has its record in the machine-wide file and may have no anderton directory.
