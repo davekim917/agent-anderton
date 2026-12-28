@@ -133,7 +133,9 @@ agy_turn_state() {
   jq -rnR 'reduce (inputs | fromjson? | objects) as $e ({id: "", kind: ""};
     if $e.type == "USER_INPUT" then
       (($e.step_index // "" | tostring) + "@" + ($e.created_at // "" | tostring)) as $tid |
-      if $tid != "@" then {id: $tid, kind: "human"} else . end
+      if $tid != "@" and ($e.content | type == "string") and ($e.content | test("\\S")) then
+        {id: $tid, kind: "human"}
+      else . end
     elif $e.type == "SYSTEM_MESSAGE" then
       .kind = "auto"
     else . end) | "\(.id)\u001f\(.kind)"' "$log" 2>/dev/null

@@ -13,9 +13,16 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-watch-pacing.XXXXXX")
 work=$(cd "$work" && pwd -P)
 sleepers=""
 cleanup() {
+  local w wf
   for p in $sleepers; do kill "$p" 2>/dev/null || true; done
+  for wf in "$work"/claude/anderton/*.watch; do
+    [ -f "$wf" ] || continue
+    w=$(awk '{print $1}' "$wf" 2>/dev/null || true)
+    [ -z "$w" ] || kill "$w" 2>/dev/null || true
+  done
+  rm -f "$work"/claude/anderton/*.json 2>/dev/null || true
   chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work" 2>/dev/null; } || { sleep 3; rm -rf "$work" 2>/dev/null; } || true
 }
 trap cleanup EXIT
 
@@ -896,6 +903,11 @@ tg_peer_origin=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$cl_
   '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"13 16 * * *", recurring:false, prompt:"Quiet."}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_peer_origin_rc=$?
+printf '%s\n' '{"type":"user","uuid":"tm1","message":{"role":"user","content":"<teammate-message teammate_id=\"helper\">Done</teammate-message>"}}' >> "$cl_transcript"
+tg_teammate_attr=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$cl_transcript" \
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"14 16 * * *", recurring:false, prompt:"Quiet."}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_teammate_attr_rc=$?
 rm -f "${claim%.json}.oneshot-timer"
 printf '%s\n' '{"type":"user","uuid":"n1","message":{"role":"user","content":"<task-notification>timer fired</task-notification>"}}' >> "$cl_transcript"
 tg_task_notif=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$cl_transcript" \
@@ -906,6 +918,18 @@ tg_missing_transcript=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg 
   '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"16 16 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_missing_transcript_rc=$?
+: > "$work/empty-transcript.jsonl"
+tg_empty_transcript=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$work/empty-transcript.jsonl" \
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"17 16 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_empty_transcript_rc=$?
+printf '%s\n' '{"type":"user","uuid":"u-unreadable","message":{"role":"user","content":"Remind Dave at 6pm"}}' > "$work/unreadable-transcript.jsonl"
+chmod 000 "$work/unreadable-transcript.jsonl"
+tg_unreadable_transcript=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$work/unreadable-transcript.jsonl" \
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"18 16 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_unreadable_transcript_rc=$?
+chmod 600 "$work/unreadable-transcript.jsonl"
 printf '%s\n' '{"type":"user","uuid":"u2","origin":{"kind":"human"},"message":{"role":"user","content":"Also remind me at 6pm"}}' >> "$cl_transcript"
 tg_next_turn=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$cl_transcript" \
   '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 18 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
@@ -920,10 +944,18 @@ assert_ok "(7) timer-gate.sh refuses one-shot on auto-continuation entry after u
   eval '[ "$tg_autocont_rc" -eq 2 ] && printf "%s\n" "$tg_autocont" | grep -qF "active human turn"'
 assert_ok "(7) timer-gate.sh refuses one-shot on peer origin entry after u1 locked" \
   eval '[ "$tg_peer_origin_rc" -eq 2 ] && printf "%s\n" "$tg_peer_origin" | grep -qF "active human turn"'
+assert_ok "(7) timer-gate.sh refuses one-shot on origin-less <teammate-message ...> with attributes after u1 locked" \
+  eval '[ "$tg_teammate_attr_rc" -eq 2 ] && printf "%s\n" "$tg_teammate_attr" | grep -qF "active human turn"'
 assert_ok "(7) timer-gate.sh refuses one-shot on task-notification wake even without Stop lock file" \
   eval '[ "$tg_task_notif_rc" -eq 2 ] && printf "%s\n" "$tg_task_notif" | grep -qF "active human turn"'
-assert_ok "(7) timer-gate.sh refuses one-shot when transcript is missing or unreadable" \
+assert_ok "(7) timer-gate.sh refuses one-shot when transcript is missing" \
   eval '[ "$tg_missing_transcript_rc" -eq 2 ] && printf "%s\n" "$tg_missing_transcript" | grep -qF "active human turn"'
+assert_ok "(7) timer-gate.sh refuses one-shot when transcript is empty (0 bytes)" \
+  eval '[ "$tg_empty_transcript_rc" -eq 2 ] && printf "%s\n" "$tg_empty_transcript" | grep -qF "active human turn"'
+if [ "$(id -u)" != 0 ]; then
+  assert_ok "(7) timer-gate.sh refuses one-shot when transcript file exists but is unreadable (chmod 000)" \
+    eval '[ "$tg_unreadable_transcript_rc" -eq 2 ] && printf "%s\n" "$tg_unreadable_transcript" | grep -qF "active human turn"'
+fi
 assert_ok "(7) timer-gate.sh allows a new one-shot deadline reminder after a new human turn" \
   eval '[ "$tg_next_turn_rc" -eq 0 ] && [ -z "$tg_next_turn" ]'
 
@@ -988,13 +1020,31 @@ agy_build_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","
 assert_ok "(7) watch.sh --agy-timer-gate denies one-shot 'See whether the build passed' after Stop locks human turn" \
   eval '[ "$(printf "%s" "$agy_build_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_build_deny" | jq -r .reason | grep -qF "active human turn"'
 
-# Missing/unreadable transcript log and SYSTEM_MESSAGE-only transcript must both be refused (never fall back to unlocked).
-mv "$gate_log" "$gate_log.saved"
+# Empty, whitespace-only, or missing USER_INPUT content after SYSTEM_MESSAGE & locked step 1 must never unlock.
+cp "$gate_log" "$gate_log.saved"
+printf '%s\n' '{"step_index":3,"type":"USER_INPUT","created_at":"2026-01-01T00:05:10Z","content":""}' >> "$gate_log"
+agy_empty_input_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"Quiet."}}}')
+assert_ok "(7) watch.sh --agy-timer-gate denies one-shot when USER_INPUT has empty content" \
+  eval '[ "$(printf "%s" "$agy_empty_input_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_empty_input_deny" | jq -r .reason | grep -qF "active human turn"'
+
+printf '%s\n' '{"step_index":4,"type":"USER_INPUT","created_at":"2026-01-01T00:05:20Z","content":"   \t\n  "}' >> "$gate_log"
+printf '%s\n' '{"step_index":5,"type":"USER_INPUT","created_at":"2026-01-01T00:05:30Z"}' >> "$gate_log"
+agy_blank_input_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"Quiet."}}}')
+assert_ok "(7) watch.sh --agy-timer-gate denies one-shot when USER_INPUT has whitespace-only or missing content" \
+  eval '[ "$(printf "%s" "$agy_blank_input_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_blank_input_deny" | jq -r .reason | grep -qF "active human turn"'
+
+# Missing/unreadable transcript log, SYSTEM_MESSAGE after USER_INPUT with NO Stop lock, and SYSTEM_MESSAGE-only log must all be refused.
+rm -f "$gate_log"
 agy_nolog_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"Quiet."}}}')
 assert_ok "(7) watch.sh --agy-timer-gate denies one-shot when transcript log is missing/unreadable" \
   eval '[ "$(printf "%s" "$agy_nolog_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_nolog_deny" | jq -r .reason | grep -qF "active human turn"'
 
 rm -f "${claim%.json}.oneshot-timer"
+cp "$gate_log.saved" "$gate_log"
+agy_sys_unlocked_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"Quiet."}}}')
+assert_ok "(7) watch.sh --agy-timer-gate denies one-shot on SYSTEM_MESSAGE after USER_INPUT even without Stop lock" \
+  eval '[ "$(printf "%s" "$agy_sys_unlocked_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_sys_unlocked_deny" | jq -r .reason | grep -qF "active human turn"'
+
 printf '%s\n' '{"step_index":1,"type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:05:00Z","content":"timer fired"}' > "$gate_log"
 agy_sysonly_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"Quiet."}}}')
 assert_ok "(7) watch.sh --agy-timer-gate denies one-shot on SYSTEM_MESSAGE-only transcript with no USER_INPUT" \

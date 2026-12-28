@@ -2411,7 +2411,9 @@ claude_turn_state() {
   local transcript=$1
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 1
   python3 -B -c '
-import json, sys
+import json, re, sys
+auto_re = re.compile(r"^(?:Another Claude session sent a message:\s*)?<(?:task-notification|teammate-message|agent-message|cross-session-message)(?:[\s>]|$)")
+skip_re = re.compile(r"^<(?:system|system-reminder|local-command-[a-z-]+|bash-std(?:out|err))(?:[\s>]|$)")
 last_human = ""
 last_kind = ""
 with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
@@ -2444,10 +2446,10 @@ with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
             text = ""
         if not text:
             continue
-        if text.startswith(("<task-notification>", "<teammate-message>", "<cross-session-message", "Another Claude session sent a message:")):
+        if text.startswith("Another Claude session sent a message:") or auto_re.match(text):
             last_kind = "auto"
             continue
-        if text.startswith(("<system-reminder>", "<local-command-", "<bash-stdout>", "<bash-stderr>")):
+        if skip_re.match(text) or text.startswith(("[Request interrupted by user", "Tool loaded.")):
             continue
         last_human = str(e.get("uuid") or idx)
         last_kind = "human"
