@@ -1287,17 +1287,25 @@ eventually_slow() { # eventually_slow <command...>: 30s budget for full watch+pr
   done
   return 1
 }
+eventually_handoff() { # eventually_handoff <command...>: 12s budget, materially shorter than the 30s tick
+  local _
+  for _ in $(seq 1 60); do
+    if "$@"; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
 check "reload fixture: watch runs and defers routine probe item into digest without committing bookmark" \
   eventually_slow eval '[ -s "${reload_record%.json}.watch" ] && [ -d "$reload_digest/probes/custom/run" ] && [ ! -e "$reload_bookmarks/cursor" ]'
 reload_watch_1=$(cut -d" " -f1 "${reload_record%.json}.watch")
 # Active agy_listen started BEFORE settings-only re-claim stays alive and bound across the re-claim.
 listener_job "$reload_jobs" "$reload_record" "" "${reload_env[@]}"
 check "reload fixture: inbox listener registered before re-claim" eventually_slow eval 'ls "${reload_record%.json}.listener".* >/dev/null 2>&1'
-# Re-claim with --digest-every 0 while old watch is sleeping a 30s tick: handoff completes within seconds and flushes
-# the saved digest item without losing it or prematurely committing its bookmark.
+# Re-claim with --digest-every 0 while old watch is sleeping a 30s tick: handoff completes well before the 30s tick
+# elapses and flushes the saved digest item without losing it or prematurely committing its bookmark.
 in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload --digest-every 0
 check "settings-only re-claim hands off 30s-tick watch within seconds and clears .watch.next" \
-  eventually_slow eval '[ "$status" -eq 0 ] &&
+  eventually_handoff eval '[ "$status" -eq 0 ] &&
   [ "$(jq -r .claimId "$reload_record")" = "$reload_claim" ] &&
   ! kill -0 "$reload_watch_1" 2>/dev/null &&
   w=$(cut -d" " -f1 "${reload_record%.json}.watch" 2>/dev/null) &&
@@ -1380,7 +1388,7 @@ check "re-claim stops both active legacy watch and queued legacy waiter so repla
   [ "$(cat "${reload_record%.json}.watch.gen" 2>/dev/null)" = "$w" ] &&
   [ ! -e "${reload_record%.json}.watch.next" ]'
 
-# A stale .watch PID pointing to another role's watch (wrong claim path) or with a mismatched start time is never signaled.
+# A stale .watch PID pointing to another role's watch (wrong claim path) is never signaled AND does not block takeover.
 other_role_watch=$(python3 -c 'import subprocess, sys
 print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$tmp/legacy-queued/watch.sh" --agy "$tmp/other-role.json")
@@ -1389,8 +1397,12 @@ other_role_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start
 printf '%s %s 0 %s\n' "$other_role_watch" "$(agy_id "$reload_record")@$reload_agy" "$other_role_start" > "${reload_record%.json}.watch"
 rm -f "${reload_record%.json}.watch.gen"
 in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload
-check "stale .watch pointing to another role's watch is never signaled by claim.sh" \
-  eval '[ "$status" -eq 0 ] && kill -0 "$other_role_watch" 2>/dev/null'
+check "stale .watch pointing to another role's watch is never signaled and replacement takes over cleanly" \
+  eventually_slow eval '[ "$status" -eq 0 ] &&
+  kill -0 "$other_role_watch" 2>/dev/null &&
+  w=$(cut -d" " -f1 "${reload_record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && [ "$w" != "$other_role_watch" ] && kill -0 "$w" 2>/dev/null &&
+  [ "$(cat "${reload_record%.json}.watch.gen" 2>/dev/null)" = "$w" ]'
 kill -TERM -- "-$other_role_watch" 2>/dev/null || true
 
 if [ "$failures" -gt 0 ]; then

@@ -422,34 +422,26 @@ if [ -n "$followed" ]; then
   exit 10
 fi
 stop_watch_waiter() {
-  local state_file=$1 mode=$2 next_pid="" next_start="" cmd="" target=""
+  local state_file=$1 mode=$2 next_pid="" next_start="" target=""
   { read -r next_pid next_start < "${state_file%.json}.watch.next"; } 2>/dev/null || return 0
-  case $next_pid in '' | *[!0-9]*) return 0 ;; esac
-  [ -n "$next_start" ] && process_start_matches "$next_pid" "$next_start" || return 0
-  cmd=$(ps -ww -o command= -p "$next_pid" 2>/dev/null) || return 0
-  case $cmd in
-    *"watch.sh --$mode $state_file") ;;
-    *) return 0 ;;
-  esac
+  watch_pid_matches_claim "$next_pid" "$next_start" "$state_file" "$mode" || return 0
   if [ "$mode" = agy ] && kill -0 -- "-$next_pid" 2>/dev/null; then target=-$next_pid; else target=$next_pid; fi
   kill -TERM -- "$target" 2>/dev/null || true
   for _ in $(seq 1 50); do
     kill -0 -- "$target" 2>/dev/null || break
     sleep 0.1
   done
-  if process_start_matches "$next_pid" "$next_start"; then
+  if watch_pid_matches_claim "$next_pid" "$next_start" "$state_file" "$mode"; then
     kill -KILL -- "$target" 2>/dev/null || true
     for _ in $(seq 1 20); do
       kill -0 -- "$target" 2>/dev/null || break
       sleep 0.1
     done
   fi
-  if [ "$(cat "${state_file%.json}.watch.next" 2>/dev/null)" = "$next_pid $next_start" ]; then
-    rm -f "${state_file%.json}.watch.next"
-  fi
+  drop_watch_next_token "${state_file%.json}.watch" "$next_pid $next_start"
 }
 stop_legacy_holder() {
-  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start="" cmd="" target=""
+  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start="" target=""
   { read -r old_watch _for _parent old_start < "${state_file%.json}.watch"; } 2>/dev/null || return 1
   case $old_watch in '' | *[!0-9]*) return 1 ;; esac
   if [ "$mode" = agy ]; then
@@ -460,19 +452,14 @@ stop_legacy_holder() {
   elif [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
     return 1
   fi
-  [ -n "$old_start" ] && process_start_matches "$old_watch" "$old_start" || return 1
-  cmd=$(ps -ww -o command= -p "$old_watch" 2>/dev/null) || return 1
-  case $cmd in
-    *"watch.sh --$mode $state_file") ;;
-    *) return 1 ;;
-  esac
+  watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode" || return 1
   if [ "$mode" = agy ] && kill -0 -- "-$old_watch" 2>/dev/null; then target=-$old_watch; else target=$old_watch; fi
   kill -TERM -- "$target" 2>/dev/null || true
   for _ in $(seq 1 50); do
     kill -0 -- "$target" 2>/dev/null || break
     sleep 0.1
   done
-  if process_start_matches "$old_watch" "$old_start"; then
+  if watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode"; then
     kill -KILL -- "$target" 2>/dev/null || true
     for _ in $(seq 1 20); do
       kill -0 -- "$target" 2>/dev/null || break

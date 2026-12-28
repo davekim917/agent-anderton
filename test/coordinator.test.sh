@@ -586,9 +586,10 @@ if [ -e "$tmp/watch-starts" ] && grep -q "$moved_home" "$tmp/watch-starts"; then
 : > "$tmp/accounts.log"
 # The old home's watch is stopped before the claim moves: a watch for the same thread would leave on finding it held.
 watcher="$(dirname "$root_claim")/$(basename "$root_claim" .json).watch"
-bash -c 'exec -a watch.sh sleep 60' &
+bash -c 'sleep 60; :' "$script/watch.sh" --codex "$root_claim" &
 old_watch=$!
-echo "$old_watch $FIXTURE_THREAD 0" > "$watcher"
+old_watch_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$script" "$old_watch")
+printf '%s %s 0 %s\n' "$old_watch" "$FIXTURE_THREAD" "$old_watch_start" > "$watcher"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
 handed_over "$moved_home"
 grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\"thread-id\"]" "$tmp/accounts.log"
