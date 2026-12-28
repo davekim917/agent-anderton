@@ -301,6 +301,10 @@ if [ -n "$same_holder" ]; then
   claim_id=$(jq -r '.claimId // empty' "$record" 2>/dev/null || true)
 fi
 claim_id=${claim_id:-$(new_claim_id)} || { echo "Could not make a claim id." >&2; exit 1; }
+watch_gen=""
+if [ "$provider" = agy ] || [ "$provider" = codex ]; then
+  watch_gen=$(new_claim_id) || { echo "Could not make a watch generation id." >&2; exit 1; }
+fi
 if [ -n "$same_holder" ] && [ -z "$agy_conv" ]; then agy_conv=$(jq -r '.agyConversation // empty' "$record" 2>/dev/null || true); fi
 # An agy that resumed the claim's conversation keeps the claim's session id too: what was staged for it is kept under it.
 if [ -n "$same_holder" ] && [ "$provider" = agy ] && [ "$(record_provider "$record")" = agy ]; then
@@ -336,14 +340,14 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg agy_home "$agy_home" --arg agy_conv "$agy_conv" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
   --arg claude_name "$(if [ "$provider" = claude ]; then jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true; fi)" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson digest_every "${kept_digest:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
-  --arg moves_after "$moves_after" \
+  --arg watch_gen "$watch_gen" --arg moves_after "$moves_after" \
   'def stamp: (. * 1000 | floor) as $ms | ($ms / 1000 | floor | todate | rtrimstr("Z")) + "." + ("00\($ms % 1000)" | .[-3:]) + "Z";
   {root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
     sessionId: $sid, claimId: $claim_id, claimedAt: $at, inbox: "mailbox-1"}
-   + (if $provider == "codex" then {codexHome: $codex_home, dir: $codex_dir, name: $name, claudeReportSince: $claude_report_since,
-                                    claudeReportPreviousHolder: $previous_claude}
+   + (if $provider == "codex" then {codexHome: $codex_home, dir: $codex_dir, name: $name, watchGeneration: $watch_gen,
+                                    claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
       elif $provider == "agy" then {dir: $agy_dir, name: $name, pane: $agy_pane, socket: $agy_socket, agyPid: ($agy_pid | tonumber), agyStart: $agy_start,
-                                    agyHome: $agy_home, agyWorkspaces: $agy_dirs,
+                                    agyHome: $agy_home, agyWorkspaces: $agy_dirs, watchGeneration: $watch_gen,
                                     claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
                                    + (if $agy_conv == "" then {} else {agyConversation: $agy_conv} end)
       else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)}
@@ -417,36 +421,133 @@ if [ -n "$followed" ]; then
   # The caller announces a move only when this call made it.
   exit 10
 fi
+# Waits briefly for the newly launched replacement watch (serving $watch_gen) to prove it opened .watch.flock and
+# queued on .watch.next.gen (or already published .watch/.watch.gen). Never stops a prior holder or waiter unless the
+# replacement is confirmed live.
+wait_replacement_ready() {
+  local state_file=$1 mode=$2 gen=$3 old_pid=${4:-} gp="" gv="" wp="" _f="" _p="" ws=""
+  for _ in $(seq 1 50); do
+    gp="" gv=""
+    if { read -r gp gv < "${state_file%.json}.watch.next.gen"; } 2>/dev/null &&
+      [ -n "$gp" ] && [ "$gv" = "$gen" ] && kill -0 "$gp" 2>/dev/null; then
+      return 0
+    fi
+    wp="" ws=""
+    if { read -r wp _f _p ws < "${state_file%.json}.watch"; } 2>/dev/null &&
+      [ -n "$wp" ] && [ "$wp" != "$old_pid" ] &&
+      [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$wp" ] &&
+      watch_pid_matches_claim "$wp" "$ws" "$state_file" "$mode"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+stop_prior_waiter() {
+  local state_file=$1 mode=$2 next_pid=$3 next_start=$4 target=""
+  [ -n "$next_pid" ] && [ -n "$next_start" ] || return 0
+  watch_pid_matches_claim "$next_pid" "$next_start" "$state_file" "$mode" || return 0
+  if [ "$mode" = agy ] && kill -0 -- "-$next_pid" 2>/dev/null; then target=-$next_pid; else target=$next_pid; fi
+  kill -TERM -- "$target" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    kill -0 -- "$target" 2>/dev/null || break
+    sleep 0.1
+  done
+  if watch_pid_matches_claim "$next_pid" "$next_start" "$state_file" "$mode"; then
+    kill -KILL -- "$target" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 -- "$target" 2>/dev/null || break
+      sleep 0.1
+    done
+  fi
+  drop_watch_next_token "${state_file%.json}.watch" "$next_pid $next_start"
+}
+is_legacy_holder() {
+  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start=""
+  { read -r old_watch _for _parent old_start < "${state_file%.json}.watch"; } 2>/dev/null || return 1
+  case $old_watch in '' | *[!0-9]*) return 1 ;; esac
+  if [ "$mode" = agy ]; then
+    if [ "$(cat "${state_file%.json}.watch.agy-inbox" 2>/dev/null)" = "$old_watch" ] &&
+      [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
+      return 1
+    fi
+  elif [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
+    return 1
+  fi
+  watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode"
+}
+stop_legacy_holder() {
+  local state_file=$1 mode=$2 old_watch="" _for="" _parent="" old_start="" target=""
+  { read -r old_watch _for _parent old_start < "${state_file%.json}.watch"; } 2>/dev/null || return 1
+  case $old_watch in '' | *[!0-9]*) return 1 ;; esac
+  if [ "$mode" = agy ]; then
+    if [ "$(cat "${state_file%.json}.watch.agy-inbox" 2>/dev/null)" = "$old_watch" ] &&
+      [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
+      return 1
+    fi
+  elif [ "$(cat "${state_file%.json}.watch.gen" 2>/dev/null)" = "$old_watch" ]; then
+    return 1
+  fi
+  watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode" || return 1
+  if [ "$mode" = agy ] && kill -0 -- "-$old_watch" 2>/dev/null; then target=-$old_watch; else target=$old_watch; fi
+  process_start_matches "$old_watch" "$old_start" || return 1
+  kill -TERM -- "$target" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    kill -0 -- "$target" 2>/dev/null || break
+    sleep 0.1
+  done
+  if watch_pid_matches_claim "$old_watch" "$old_start" "$state_file" "$mode"; then
+    kill -KILL -- "$target" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 -- "$target" 2>/dev/null || break
+      sleep 0.1
+    done
+  fi
+  return 0
+}
 if [ "$provider" = codex ]; then
+  # Record any pre-existing legacy waiter/holder, launch the new replacement FIRST, and only stop legacy processes
+  # once the replacement has opened .watch.flock and published readiness so a failed launch never leaves the role unwatched.
+  prior_w_pid="" prior_w_start="" prior_h_pid=""
+  { read -r prior_w_pid prior_w_start < "${state%.json}.watch.next"; } 2>/dev/null || true
+  { read -r prior_h_pid _ < "${state%.json}.watch"; } 2>/dev/null || true
+  prior_waiter_legacy=""
+  if [ -n "$prior_w_pid" ] && [ "$(awk '{print $1}' "${state%.json}.watch.next.gen" 2>/dev/null || true)" != "$prior_w_pid" ]; then
+    prior_waiter_legacy=1
+  fi
+  prior_holder_legacy=""
+  if is_legacy_holder "$state" codex; then prior_holder_legacy=1; fi
   "$anderton_scripts/codex-worker.py" start-watch "$anderton_scripts/watch.sh" "$state"
+  if { [ -n "$prior_waiter_legacy" ] || [ -n "$prior_holder_legacy" ]; } &&
+    wait_replacement_ready "$state" codex "$watch_gen" "$prior_h_pid"; then
+    [ -z "$prior_waiter_legacy" ] || stop_prior_waiter "$state" codex "$prior_w_pid" "$prior_w_start"
+    for _ in 1 2; do
+      stop_legacy_holder "$state" codex || break
+    done
+  fi
   echo "$role claimed by Codex thread $sid."
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"
-  # A watch from before the inbox listener types into this pane: it ends before this claim returns, with every process
-  # it started (claim.sh starts each watch in a session of its own, so its process group is the watch and its
-  # children), not when the new watch gets to it.
-  old_watch=""
-  { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
-  case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
-  if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ]; then
-    case $(ps -ww -o command= -p "$old_watch" 2>/dev/null) in
-      *watch.sh*--agy*)
-        if kill -0 -- "-$old_watch" 2>/dev/null; then old_group=-$old_watch; else old_group=$old_watch; fi
-        kill -TERM -- "$old_group" 2>/dev/null || true
-        for _ in $(seq 1 50); do
-          kill -0 -- "$old_group" 2>/dev/null || break
-          sleep 0.1
-        done
-        if kill -0 -- "$old_group" 2>/dev/null; then kill -KILL -- "$old_group" 2>/dev/null || true; fi
-        for _ in $(seq 1 20); do
-          kill -0 -- "$old_group" 2>/dev/null || break
-          sleep 0.1
-        done
-        ;;
-    esac
+  # Record any pre-existing legacy waiter/holder, launch the new replacement FIRST, and only stop legacy processes
+  # once the replacement has opened .watch.flock and published readiness so a failed launch never leaves the role unwatched.
+  prior_w_pid="" prior_w_start="" prior_h_pid=""
+  { read -r prior_w_pid prior_w_start < "${state%.json}.watch.next"; } 2>/dev/null || true
+  { read -r prior_h_pid _ < "${state%.json}.watch"; } 2>/dev/null || true
+  prior_waiter_legacy=""
+  if [ -n "$prior_w_pid" ] && [ "$(awk '{print $1}' "${state%.json}.watch.next.gen" 2>/dev/null || true)" != "$prior_w_pid" ]; then
+    prior_waiter_legacy=1
   fi
+  prior_holder_legacy=""
+  if is_legacy_holder "$state" agy; then prior_holder_legacy=1; fi
   start_agy_watch "$state"
+  if { [ -n "$prior_waiter_legacy" ] || [ -n "$prior_holder_legacy" ]; } &&
+    wait_replacement_ready "$state" agy "$watch_gen" "$prior_h_pid"; then
+    [ -z "$prior_waiter_legacy" ] || stop_prior_waiter "$state" agy "$prior_w_pid" "$prior_w_start"
+    for _ in 1 2; do
+      stop_legacy_holder "$state" agy || break
+    done
+  fi
   echo "$role claimed by agy session $sid ($name, herdr pane $agy_pane)."
   echo "Start the role's inbox listener now: $(agy_listener_start "$state"). It ends with the watch's next message, which agy then hands you, and its output says how to start it again. Nothing is typed into this pane: while no listener runs, messages wait, and agy's Stop hook says to start one at the end of your next turn."
   if ! jq -e 'has("agent-anderton-agy-inbox")' "$agy_home/.gemini/config/hooks.json" >/dev/null 2>&1; then

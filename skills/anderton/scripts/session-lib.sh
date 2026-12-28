@@ -36,7 +36,7 @@ fi
 
 # Whether /proc answers for processes here. On Linux ps reads the whole process table even for one pid, which on a host
 # with thousands of processes is much of what a watch costs. ANDERTON_PROCESS_TABLE=ps, for tests, asks ps instead.
-proc_table() { [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && [ -r "/proc/$$/stat" ]; }
+proc_table() { [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && [ -r "/proc/self/stat" ]; }
 
 # Sets proc_fields to process $1's /proc stat fields from the state on (0 its state, 1 its parent, 19 its start) and
 # starts no process. False when it is gone.
@@ -247,21 +247,54 @@ codex_thread_home() {
   (cd "$home" 2>/dev/null && pwd -P)
 }
 
+# True when process $1 is live, matches recorded start $2, and its command line runs exact watch.sh --$4 $3 with no trailing args.
+watch_pid_matches_claim() {
+  local pid=$1 start=$2 claim_file=$3 mode=$4 cmd=""
+  case $pid in '' | *[!0-9]*) return 1 ;; esac
+  [ -n "$start" ] && process_start_matches "$pid" "$start" || return 1
+  cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null) || return 1
+  cmd=${cmd%"${cmd##*[![:space:]]}"}
+  case $cmd in
+    "watch.sh --$mode $claim_file" | *"/watch.sh --$mode $claim_file" | *" watch.sh --$mode $claim_file") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Atomically removes $1.next (and its companion $1.next.gen) under $1.next.lock iff $1.next still holds token $2.
+drop_watch_next_token() {
+  python3 -c 'import fcntl, os, sys
+named, token = sys.argv[1], sys.argv[2] + "\n"
+fd = os.open(named + ".next.lock", os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+try:
+    with open(named + ".next") as f:
+        if f.read() == token:
+            os.unlink(named + ".next")
+            try:
+                os.unlink(named + ".next.gen")
+            except OSError:
+                pass
+except OSError:
+    pass
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)' "$1" "$2" 2>/dev/null || true
+}
+
 # Stops the watch of claim $1, if one runs, and waits until it has let go of the job: a watch for the same thread on
-# another home would otherwise leave on finding it held. TERM runs the watch's EXIT trap, which a sleep between ticks
-# delays; one that outlives that is killed and its job file removed.
+# another home would otherwise leave on finding it held. Verifies recorded start time and exact claim path before
+# signaling so a stale PID belonging to another role is never touched.
 stop_codex_watch() {
-  local watcher pid owner command waited=0 limit=$(( ${ANDERTON_WATCH_TICK:-30} + 15 ))
+  local watcher pid _for _parent start owner waited=0 limit=$(( ${ANDERTON_WATCH_TICK:-30} + 15 ))
   watcher="$holders/$(basename "$1" .json).watch"
-  { read -r pid _ <"$watcher"; } 2>/dev/null || return 0
-  command=$(ps -ww -o command= -p "$pid" 2>/dev/null) || return 0
-  case $command in *watch.sh*) ;; *) return 0 ;; esac
+  { read -r pid _for _parent start <"$watcher"; } 2>/dev/null || return 0
+  watch_pid_matches_claim "$pid" "$start" "$1" codex || return 0
   kill -TERM "$pid" 2>/dev/null || return 0
   while [ "$waited" -lt "$limit" ] && kill -0 "$pid" 2>/dev/null; do
     sleep 1
     waited=$((waited + 1))
   done
-  if [ "$(ps -ww -o command= -p "$pid" 2>/dev/null)" = "$command" ]; then kill -KILL "$pid" 2>/dev/null; fi
+  if watch_pid_matches_claim "$pid" "$start" "$1" codex; then kill -KILL "$pid" 2>/dev/null || true; fi
   { read -r owner _ <"$watcher"; } 2>/dev/null && [ "$owner" = "$pid" ] && rm -f "$watcher"
   return 0
 }

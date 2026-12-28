@@ -4097,7 +4097,7 @@ registry "$p_ea" idle
 
 # An earlier agy watch the file names is another runtime's, which claim.sh ends with its whole process group: a Claude
 # watch never signals it, and waits until it has gone.
-(exec -a "bash $scripts/watch.sh --agy $execd_record" sleep 3600) >/dev/null 2>&1 &
+python3 -c 'import time; time.sleep(3600)' "$scripts/watch.sh" --agy "$execd_record" >/dev/null 2>&1 &
 legacy_agy=$!
 sleepers="$sleepers $legacy_agy"
 printf '%s %s %s %s\n' "$legacy_agy" "agy-example@1" 0 "$(claude_proc_start "$legacy_agy")" > "${execd_record%.json}.watch"
@@ -4109,6 +4109,7 @@ sleepers="$sleepers $agy_waiter"
 sleep 3
 check "a Claude watch never signals an earlier agy watch the file names" eval 'kill -0 "$legacy_agy" && kill -0 "$agy_waiter" && [ ! -s "$work/agy-wait.out" ]'
 kill "$legacy_agy"
+wait "$legacy_agy" 2>/dev/null || true
 watch_gone "$agy_waiter" || { sleep 5; watch_gone "$agy_waiter"; } || kill "$agy_waiter" 2>/dev/null || true
 set +e; wait "$agy_waiter"; status=$?; set -e
 check "  and once it has gone, takes the role's watch and wakes the holder" \

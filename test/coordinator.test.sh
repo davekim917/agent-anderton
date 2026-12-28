@@ -586,16 +586,23 @@ if [ -e "$tmp/watch-starts" ] && grep -q "$moved_home" "$tmp/watch-starts"; then
 : > "$tmp/accounts.log"
 # The old home's watch is stopped before the claim moves: a watch for the same thread would leave on finding it held.
 watcher="$(dirname "$root_claim")/$(basename "$root_claim" .json).watch"
-bash -c 'exec -a watch.sh sleep 60' &
-old_watch=$!
-echo "$old_watch $FIXTURE_THREAD 0" > "$watcher"
+mkdir -p "$tmp/stub-watch"
+printf '#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n' > "$tmp/stub-watch/watch.sh"
+chmod +x "$tmp/stub-watch/watch.sh"
+old_watch=$(python3 -c 'import subprocess, sys; print(subprocess.Popen(sys.argv[1:], start_new_session=True,
+  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' \
+  "$tmp/stub-watch/watch.sh" --codex "$root_claim")
+# shellcheck source=/dev/null
+old_watch_start=$(. "$script/session-lib.sh" && proc_start "$old_watch")
+[ -n "$old_watch_start" ]
+printf '%s %s 0 %s\n' "$old_watch" "$FIXTURE_THREAD" "$old_watch_start" > "$watcher"
 codex_role env ANDERTON_CODEX_ACCOUNTS="$tmp/accounts" "$script/codex-anderton.sh" --move "$FIXTURE_THREAD"
 handed_over "$moved_home"
 grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\"thread-id\"]" "$tmp/accounts.log"
 [ "$(grep -c -- --move-thread "$tmp/accounts.log")" -eq 1 ]
 [ "$(head -n 2 "$tmp/codex.args" | tr '\n' ' ')" = "resume $FIXTURE_THREAD " ]
 grep -qxF "unix://$moved_home/app-server-control/app-server-control.sock" "$tmp/codex.args"
-for _ in $(seq 1 50); do [ -s "$tmp/watch-starts" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do grep -qxF "$FIXTURE_THREAD $moved_home $root_claim" "$tmp/watch-starts" 2>/dev/null && break; sleep 0.1; done
 tail -n 1 "$tmp/watch-starts" | grep -qxF "$FIXTURE_THREAD $moved_home $root_claim"
 if kill -0 "$old_watch" 2>/dev/null; then exit 1; fi
 [ ! -e "$watcher" ]

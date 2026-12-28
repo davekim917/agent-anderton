@@ -864,7 +864,8 @@ normally only the newest waits. The exception is a watch from a version that too
 `/reload-plugins`, the next `Stop`'s watch stops a Claude one (and an agy re-claim's watch stops its own role's agy
 one), so that update reaches a live role without a restart. From then on, a Claude watch from an earlier install runs
 until its next wake or until its session ends, and a waiting watch takes over then; an agy or Codex one keeps watching
-after it stages a notice, and runs until its role moves or its session ends.
+after it stages a notice, and hands off cleanly when `claim.sh` re-claims the role (bumping `watchGeneration`), when
+`watch.sh` changes on disk between notices, or when its role moves or its session ends.
 
 A role can also name a **probe** (`claim.sh --probe '<command>' [--probe-every <seconds>] [--digest-every <seconds>]`,
 probe default 60, digest default `ANDERTON_DIGEST_EVERY=300`; `--no-probe` removes the probe): a plain script that checks
