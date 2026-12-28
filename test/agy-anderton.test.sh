@@ -1252,7 +1252,10 @@ stop_listeners "$acked_record" "$bg_job"
 reload_jobs=$(mktemp -d "$tmp/agy-jobs.XXXXXX")
 mkfifo "$reload_jobs/fifo"
 "$tmp/plainbin/agy" -c 'exec 7> "$HOME/.gemini/antigravity-cli/presence/conv-reload.lock"
-  while read -r job < "$1/fifo"; do
+  exec 8<> "$1/fifo"
+  while :; do
+    IFS= read -r job <&8 || continue
+    [ -n "$job" ] || continue
     /bin/bash -c '\''bash "$1" > "$1.out" 2>&1 < "$1.in"; echo $? > "$1.st"; mv "$1.st" "$1.status"'\'' _ "$job" &
   done' agy "$reload_jobs" &
 reload_agy=$!
@@ -1293,7 +1296,7 @@ check "settings-only re-claim hands off 30s-tick watch within seconds and clears
   [ -n "$w" ] && [ "$w" != "$reload_watch_1" ] && kill -0 "$w" 2>/dev/null &&
   [ ! -e "${reload_record%.json}.watch.next" ]'
 check "the same active agy_listen survives settings-only re-claim and delivers the flushed digest item" \
-  eventually eval 'grep -qsF "Routine example update item-1" "$bg_job.out" &&
+  eventually eval '[ -e "$bg_job.status" ] && grep -qsF "Routine example update item-1" "$bg_job.out" &&
   ! grep -qsF "no longer holds" "$bg_job.out"'
 reload_notice=$(sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' "$bg_job.out" | head -n 1)
 check "saved digest bookmark does not commit before listener ack" eval '[ -n "$reload_notice" ] && [ ! -e "$reload_bookmarks/cursor" ]'
@@ -1319,7 +1322,7 @@ check "active agy_listen is not invalidated by a quiet settings-only re-claim" \
   eval '[ ! -e "$bg_job.status" ] && ! grep -qsF "no longer holds" "$bg_job.out"'
 in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/role-message.sh" --project reload 'QUESTION: Example after quiet re-claim.'
 check "and that same listener delivers the next peer message" \
-  eventually eval 'grep -qsF "Example after quiet re-claim." "$bg_job.out"'
+  eventually eval '[ -e "$bg_job.status" ] && grep -qsF "Example after quiet re-claim." "$bg_job.out"'
 reload_notice_2=$(sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' "$bg_job.out" | head -n 1)
 stop_listeners "$reload_record" "$bg_job"
 listener_job "$reload_jobs" "$reload_record" "$reload_notice_2" "${reload_env[@]}"
