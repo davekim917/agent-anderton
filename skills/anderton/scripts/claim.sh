@@ -421,41 +421,84 @@ if [ -n "$followed" ]; then
   # The caller announces a move only when this call made it.
   exit 10
 fi
-if [ "$provider" = codex ]; then
-  old_watch=""
-  { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
-  case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
-  if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.gen" 2>/dev/null)" != "$old_watch" ]; then
-    stop_codex_watch "$state"
+stop_watch_waiter() {
+  local state_file=$1 mode=$2 next_pid="" next_start="" cmd="" target=""
+  { read -r next_pid next_start < "${state_file%.json}.watch.next"; } 2>/dev/null || return 0
+  case $next_pid in '' | *[!0-9]*) return 0 ;; esac
+  [ -n "$next_start" ] && process_start_matches "$next_pid" "$next_start" || return 0
+  cmd=$(ps -ww -o command= -p "$next_pid" 2>/dev/null) || return 0
+  case $cmd in
+    *"watch.sh --$mode $state_file") ;;
+    *) return 0 ;;
+  esac
+  if [ "$mode" = agy ] && kill -0 -- "-$next_pid" 2>/dev/null; then target=-$next_pid; else target=$next_pid; fi
+  kill -TERM -- "$target" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    kill -0 -- "$target" 2>/dev/null || break
+    sleep 0.1
+  done
+  if process_start_matches "$next_pid" "$next_start"; then
+    kill -KILL -- "$target" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 -- "$target" 2>/dev/null || break
+      sleep 0.1
+    done
   fi
+  if [ "$(cat "${state_file%.json}.watch.next" 2>/dev/null)" = "$next_pid $next_start" ]; then
+    rm -f "${state_file%.json}.watch.next"
+  fi
+}
+if [ "$provider" = codex ]; then
+  # Stop any queued waiter from an earlier claim first so a legacy waiter cannot grab .watch.flock when a legacy holder
+  # exits, then stop any pre-watchGeneration holder (one without a matching .watch.gen marker).
+  stop_watch_waiter "$state" codex
+  for _ in 1 2; do
+    old_watch=""
+    { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
+    case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
+    if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.gen" 2>/dev/null)" != "$old_watch" ]; then
+      stop_codex_watch "$state"
+      stop_watch_waiter "$state" codex
+    else
+      break
+    fi
+  done
   "$anderton_scripts/codex-worker.py" start-watch "$anderton_scripts/watch.sh" "$state"
   echo "$role claimed by Codex thread $sid."
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"
-  # A watch from before the inbox listener or before watchGeneration handoff will not exit on re-claim: end it before
-  # returning, with every process it started. Current watches write both markers and exit cooperatively on their own.
-  old_watch=""
-  { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
-  case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
-  if [ -n "$old_watch" ] && { [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ] ||
-    [ "$(cat "${state%.json}.watch.gen" 2>/dev/null)" != "$old_watch" ]; }; then
-    case $(ps -ww -o command= -p "$old_watch" 2>/dev/null) in
-      *watch.sh*--agy*)
-        if kill -0 -- "-$old_watch" 2>/dev/null; then old_group=-$old_watch; else old_group=$old_watch; fi
-        kill -TERM -- "$old_group" 2>/dev/null || true
-        for _ in $(seq 1 50); do
-          kill -0 -- "$old_group" 2>/dev/null || break
-          sleep 0.1
-        done
-        if kill -0 -- "$old_group" 2>/dev/null; then kill -KILL -- "$old_group" 2>/dev/null || true; fi
-        for _ in $(seq 1 20); do
-          kill -0 -- "$old_group" 2>/dev/null || break
-          sleep 0.1
-        done
-        ;;
-    esac
-  fi
+  # Stop any queued waiter from an earlier claim first so a legacy waiter cannot acquire .watch.flock when a legacy
+  # holder exits. A watch from before the inbox listener or before watchGeneration handoff will not exit on re-claim:
+  # end it before returning, with every process it started. Current watches write both markers and exit cooperatively.
+  stop_watch_waiter "$state" agy
+  for _ in 1 2; do
+    old_watch=""
+    { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
+    case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
+    if [ -n "$old_watch" ] && { [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ] ||
+      [ "$(cat "${state%.json}.watch.gen" 2>/dev/null)" != "$old_watch" ]; }; then
+      case $(ps -ww -o command= -p "$old_watch" 2>/dev/null) in
+        *watch.sh*--agy*)
+          if kill -0 -- "-$old_watch" 2>/dev/null; then old_group=-$old_watch; else old_group=$old_watch; fi
+          kill -TERM -- "$old_group" 2>/dev/null || true
+          for _ in $(seq 1 50); do
+            kill -0 -- "$old_group" 2>/dev/null || break
+            sleep 0.1
+          done
+          if kill -0 -- "$old_group" 2>/dev/null; then kill -KILL -- "$old_group" 2>/dev/null || true; fi
+          for _ in $(seq 1 20); do
+            kill -0 -- "$old_group" 2>/dev/null || break
+            sleep 0.1
+          done
+          stop_watch_waiter "$state" agy
+          ;;
+        *) break ;;
+      esac
+    else
+      break
+    fi
+  done
   start_agy_watch "$state"
   echo "$role claimed by agy session $sid ($name, herdr pane $agy_pane)."
   echo "Start the role's inbox listener now: $(agy_listener_start "$state"). It ends with the watch's next message, which agy then hands you, and its output says how to start it again. Nothing is typed into this pane: while no listener runs, messages wait, and agy's Stop hook says to start one at the end of your next turn."

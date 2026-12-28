@@ -389,7 +389,7 @@ watch_script_changed() {
 }
 
 runtime=claude
-codex_watch_gen=""
+codex_watch_gen="" agy_watch_gen="" agy_holder_identity=""
 if [ "${1:-}" = --codex ]; then
   runtime=codex
   record=$2
@@ -413,7 +413,8 @@ elif [ "${1:-}" = --agy ]; then
   # The claim this watch serves, read once, so its pane, socket, claim id and watchGeneration are one claim's: a
   # take-over or re-claim writes another identity or generation into the record.
   snapshot=$(jq -c '{claimId, agyPid, agyStart, pane, socket, sessionId, dir, watchGeneration}' "$record") || exit 0
-  agy_claim_identity=$(printf '%s' "$snapshot" | jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket, (.watchGeneration // null)]') || exit 0
+  agy_holder_identity=$(printf '%s' "$snapshot" | jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]') || exit 0
+  agy_watch_gen=$(printf '%s' "$snapshot" | jq -r '.watchGeneration // empty') || exit 0
   watch_script_start_fp=$(watch_script_fp)
   sid=$(printf '%s' "$snapshot" | jq -r '.sessionId // empty')
   cwd=$(printf '%s' "$snapshot" | jq -r '.dir // empty')
@@ -531,16 +532,23 @@ EOF
     [ -z "$cl_turn_id" ] || oneshot_timer_lock "$record" "claude:${sid:-unknown}:$cl_turn_id"
   fi
 fi
-still_holds_role() {
+still_owns_claim() {
   case $runtime in
-    agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket, (.watchGeneration // null)]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
-    codex)
-      caller_matches_claim "$record" &&
-        [ "$(jq -r '.watchGeneration // empty' "$record" 2>/dev/null)" = "$codex_watch_gen" ]
-      ;;
+    agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]' "$record" 2>/dev/null)" = "$agy_holder_identity" ] ;;
+    codex) caller_matches_claim "$record" ;;
     # A no is asked twice: one read that fails says no too, and this ends the watch.
     *) is_holder "$reg" "$record" || is_holder "$reg" "$record" ;;
   esac
+}
+watch_gen_current() {
+  case $runtime in
+    agy) [ "$(jq -r '.watchGeneration // empty' "$record" 2>/dev/null)" = "$agy_watch_gen" ] ;;
+    codex) [ "$(jq -r '.watchGeneration // empty' "$record" 2>/dev/null)" = "$codex_watch_gen" ] ;;
+    *) return 0 ;;
+  esac
+}
+still_holds_role() {
+  still_owns_claim && watch_gen_current
 }
 # The staged notice, by its id, has reached the agy holder once a listener started with its id (agy_listen): nothing
 # here types into agy's pane. Until then the notice stays staged, and its sources, the mailbox and the block and probe
@@ -582,7 +590,7 @@ mkdir -p "$holders" 2>/dev/null || exit 0
 # Who the watch serves: for agy, the claim's session and the agy process holding it, from the identity read once at its
 # start, so a resumed process's watch waits for the ended process's watch to leave rather than leaving itself.
 watch_for=$pid
-if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_claim_identity" | jq -r '.[1]')"; fi
+if [ "$runtime" = agy ]; then watch_for="$pid@$(printf '%s' "$agy_holder_identity" | jq -r '.[1]')"; fi
 # One watch per role: it holds an OS lock on $watcher.flock for as long as it runs, and the kernel releases the lock when
 # the process holding it ends, so there is no lock file to judge or clear. A python3 helper holds it, through a
 # descriptor no other child of this watch inherits, and ends when this watch does. $watcher names the holder for
@@ -819,6 +827,12 @@ stop_legacy() {
 # waiter leaves once another has. It leaves too once nothing can hear it (Claude), or once its role is not held (agy,
 # Codex, which have no reply channel). The watch holding the lock is never signalled from here.
 watch_token="$$ $(proc_start $$)"
+drop_watch_token() {
+  if [ "$(cat "$watcher.next" 2>/dev/null)" = "$watch_token" ]; then
+    rm -f "$watcher.next"
+  fi
+}
+still_holds_role || exit 0
 printf '%s\n' "$watch_token" >"$watcher.next.$$" && mv -f "$watcher.next.$$" "$watcher.next" || exit 0
 wait_slice=0
 if [ "$runtime" != claude ]; then
@@ -829,8 +843,10 @@ if [ "$runtime" != claude ]; then
   esac
 fi
 until watch_lock "$wait_slice"; do
-  [ "$lock_status" = 5 ] || exit 0
-  still_holds_role || exit 0
+  if [ "$lock_status" != 5 ] || ! still_holds_role; then
+    drop_watch_token
+    exit 0
+  fi
 done
 probe_pid=""
 # A probe runs in its own process group, so a watch that ends must end it too; ending the helper frees the lock at once.
@@ -841,6 +857,7 @@ trap '[ -z "$probe_pid" ] || kill -TERM "$probe_pid" 2>/dev/null
     { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
     kill -TERM "$lock_pid" 2>/dev/null
   fi' EXIT
+still_holds_role || exit 0
 publish_watch() {
   [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
   [ "$runtime" = claude ] || echo "$$" >"$watcher.gen"
@@ -2453,19 +2470,30 @@ while still_holds_role; do
   fi
   if { [ "$runtime" = agy ] || [ "$runtime" = codex ]; } && [ ! -d "$pending" ] && watch_script_changed; then
     if [ -r "$watch_script_path" ] && [ -x "$watch_script_path" ] && bash -n "$watch_script_path" 2>/dev/null; then
-      if [ -n "$lock_pid" ]; then
-        { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
-        kill -TERM "$lock_pid" 2>/dev/null
-        for _ in $(seq 1 20); do
-          kill -0 "$lock_pid" 2>/dev/null || break
-          sleep 0.05
+      # Start the replacement while still holding .watch.flock and .watch so a transient file disappearance or failed
+      # launch never leaves the role unwatched. Hand off only once the replacement is live and queued on .watch.next.
+      reload_pid=$(python3 -c 'import subprocess, sys
+try:
+    p = subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(p.pid)
+except OSError:
+    sys.exit(1)' "$watch_script_path" "--$runtime" "$record" 2>/dev/null) || reload_pid=""
+      if [ -n "$reload_pid" ]; then
+        reload_ready=0
+        for _ in $(seq 1 30); do
+          kill -0 "$reload_pid" 2>/dev/null || break
+          if [ "$(cut -d' ' -f1 "$watcher.next" 2>/dev/null)" = "$reload_pid" ]; then
+            reload_ready=1
+            break
+          fi
+          sleep 0.1
         done
-        kill -KILL "$lock_pid" 2>/dev/null || true
-        wait "$lock_pid" 2>/dev/null || true
-        lock_pid=""
+        if [ "$reload_ready" -eq 1 ]; then
+          exit 0
+        fi
+        kill -TERM "$reload_pid" 2>/dev/null || true
       fi
-      trap - EXIT
-      exec "$watch_script_path" "--$runtime" "$record"
     fi
   fi
   emit_statuses
@@ -2545,9 +2573,10 @@ EOF
         ANDERTON_AGY_WATCH_CLAIM="" run_probe "$probe" "$this_timeout" || return 0
       fi
       if [ "$source" = custom ]; then custom_elapsed=$(( $(date +%s) - custom_began )); fi
-      # A run can take minutes: what it found is this holder's to hear only if the role and the watch are still its.
-      if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then
-        rm -rf "$probe_run"
+      # A run can take minutes: discard only if the role was actually lost (or lock/parent gone). If the same holder
+      # merely re-claimed (watchGeneration changed), preserve the completed output so nothing is lost before handoff.
+      if ! still_owns_claim || ! holds_lock || orphaned "$$" "$parent_pid"; then
+        restore_probe_run "$probe_run" "$probe_dir" "$probe_prev_last"
         cleanup_batch_probes
         exit 0
       fi
@@ -2588,9 +2617,10 @@ EOF
     fi
   }
   for source in ${sources[@]+"${sources[@]}"}; do
+    watch_gen_current || break
     run_source "$source"
   done
-  if [ -z "$now" ] && [ -z "$new" ] && ! has_fast_human_block; then
+  if watch_gen_current && [ -z "$now" ] && [ -z "$new" ] && ! has_fast_human_block; then
     run_source custom
   fi
   revalidate_digest
@@ -2634,7 +2664,7 @@ EOF
     fi
   elif [ "$is_urgent" -eq 1 ]; then
     # Optional short burst debounce when a fast urgent trigger fired without a slow custom probe already running longer.
-    if coalesce_enabled && awk -v e="$custom_elapsed" -v c="$coalesce_sec" 'BEGIN { exit !(e + 0 <= c + 0) }'; then
+    if watch_gen_current && coalesce_enabled && awk -v e="$custom_elapsed" -v c="$coalesce_sec" 'BEGIN { exit !(e + 0 <= c + 0) }'; then
       sleep "$coalesce_sec"
       if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then
         cleanup_batch_probes
@@ -2701,7 +2731,9 @@ EOF
       if stage_delivery; then
         prune_digest "$staged_had_peers" ${staged_sources[@]+"${staged_sources[@]}"}
         rm -f "$blocked_backlog"
-        deliver_pending || true
+        if watch_gen_current; then
+          deliver_pending || true
+        fi
       fi
     else
       # No lock: the mailbox is this watch's alone to take from, so a busy repository only delays the next pass.
@@ -2729,6 +2761,7 @@ EOF
     echo "Anderton watch: renewing before Claude Code's time limit on this watch. Nothing is new; end your turn and it starts again." >&2
     exit 2
   fi
+  watch_gen_current || exit 0
   watch_sleep "$tick" || exit 0
 done
 exit 0

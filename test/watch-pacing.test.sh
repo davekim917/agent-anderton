@@ -1196,23 +1196,155 @@ for _ in $(seq 1 60); do
 done
 assert_ok "(8) codex watch hands off 30s-tick daemon on watchGeneration change and clears .watch.next" [ "$handed_off" -eq 1 ]
 
-# In-place watch.sh update without re-claim exec-reloads cleanly between notices and keeps serving the role.
-printf '\n# in-place upgrade marker\n' >> "$fake_bin/watch.sh"
+# Transient missing or failing replacement script never drops the running daemon or leaves the role unwatched.
+# Replace atomically (new inode, as git pull / install does) rather than truncating the running shell's open fd.
+cp "$fake_bin/watch.sh" "$work/watch.sh.orig"
+cat > "$fake_bin/watch.sh.new" <<'BROKEN'
+#!/usr/bin/env bash
+exit 1
+BROKEN
+chmod +x "$fake_bin/watch.sh.new"
+mv -f "$fake_bin/watch.sh.new" "$fake_bin/watch.sh"
+sleep 0.8
+assert_ok "(8) failing replacement script keeps existing daemon alive and holding .watch" \
+  eval 'kill -0 "$codex_w2" 2>/dev/null && [ "$(awk "{print \$1}" "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$codex_w2" ]'
+rm -f "$fake_bin/watch.sh"
 sleep 0.6
-printf '=== post-upgrade-block (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
+assert_ok "(8) transiently missing watch.sh keeps existing daemon alive and holding .watch" \
+  eval 'kill -0 "$codex_w2" 2>/dev/null && [ "$(awk "{print \$1}" "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$codex_w2" ]'
+
+# In-place watch.sh upgrade with an observable marker starts the replacement before releasing .watch.flock,
+# hands off to the new PID, executes the new script, and continues serving the role.
+reload_marker="$work/reloaded-watch.pid"
+rm -f "$reload_marker"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf "%%s\\n" "$$" > %q\n' "$reload_marker"
+  tail -n +2 "$work/watch.sh.orig"
+} > "$fake_bin/watch.sh.new"
+chmod +x "$fake_bin/watch.sh.new"
+mv -f "$fake_bin/watch.sh.new" "$fake_bin/watch.sh"
 reloaded_ok=0
-for _ in $(seq 1 50); do
-  if kill -0 "$codex_w2" 2>/dev/null &&
-    [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$codex_w2" ] &&
-    grep -qsF "=== post-upgrade-block" "$pending/message"; then
+codex_w3=""
+for _ in $(seq 1 60); do
+  codex_w3=$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)
+  if [ -n "$codex_w3" ] && [ "$codex_w3" != "$codex_w2" ] &&
+    ! kill -0 "$codex_w2" 2>/dev/null &&
+    kill -0 "$codex_w3" 2>/dev/null &&
+    [ "$(cat "$reload_marker" 2>/dev/null || true)" = "$codex_w3" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.watch.next" ]; then
     reloaded_ok=1
     break
   fi
   sleep 0.1
 done
-assert_ok "(8) in-place watch.sh update reloads cleanly between notices and continues serving the role" [ "$reloaded_ok" -eq 1 ]
-kill "$codex_w2" 2>/dev/null || true
-wait "$codex_w2" 2>/dev/null || true
+assert_ok "(8) in-place watch.sh update hands off to new PID with observable script execution" [ "$reloaded_ok" -eq 1 ]
+printf '=== post-upgrade-block (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
+served_ok=0
+for _ in $(seq 1 50); do
+  if grep -qsF "=== post-upgrade-block" "$pending/message"; then
+    served_ok=1
+    break
+  fi
+  sleep 0.1
+done
+assert_ok "(8) reloaded watch continues serving new notices" [ "$served_ok" -eq 1 ]
+[ -z "$codex_w3" ] || kill "$codex_w3" 2>/dev/null || true
+wait "$codex_w3" 2>/dev/null || true
+cp "$work/watch.sh.orig" "$fake_bin/watch.sh"
+chmod +x "$fake_bin/watch.sh"
+
+# Settings-only re-claim during a running probe preserves the completed output (no discard, no 300s deferral).
+reset_state
+rm -f "$work/inflight-started"
+cat > "$work/inflight-probe.sh" <<EOF
+#!/usr/bin/env bash
+: > "$work/inflight-started"
+sleep 1.5
+printf 'bm-inflight\n' > "\$ANDERTON_PROBE_STAGE/inflight-bm"
+echo "[urgent] In-flight probe result preserved across re-claim"
+EOF
+chmod +x "$work/inflight-probe.sh"
+write_codex_claim "$(jq -nc --arg c "$work/inflight-probe.sh" '{command:$c, every:300}')" 300
+jq -c '.watchGeneration = "gen-inflight-1"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+inf_w1=$!
+sleepers="$sleepers $inf_w1"
+inf_started=0
+for _ in $(seq 1 50); do
+  if [ -e "$work/inflight-started" ]; then inf_started=1; break; fi
+  sleep 0.1
+done
+assert_ok "(8) in-flight probe fixture started" [ "$inf_started" -eq 1 ]
+# Re-claim (bump watchGeneration) while the probe is mid-run.
+jq -c '.watchGeneration = "gen-inflight-2"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+inf_w2=$!
+sleepers="$sleepers $inf_w2"
+inf_preserved=0
+for _ in $(seq 1 80); do
+  if ! kill -0 "$inf_w1" 2>/dev/null &&
+    [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$inf_w2" ] &&
+    grep -qsF "In-flight probe result preserved across re-claim" "$pending/message" &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/inflight-bm" ]; then
+    inf_preserved=1
+    break
+  fi
+  sleep 0.1
+done
+assert_ok "(8) settings-only re-claim during running probe preserves completed output and holds bookmark pre-ack" [ "$inf_preserved" -eq 1 ]
+kill "$inf_w2" 2>/dev/null || true
+wait "$inf_w2" 2>/dev/null || true
+run_codex_watch_until 40 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
+assert_ok "(8) ack commits preserved in-flight probe bookmark" [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/inflight-bm" ]
+
+# Rapid N -> N+1 -> N+2 re-claims hand off cleanly to N+2 with no stale .watch.next left behind.
+reset_state
+write_codex_claim null 300
+jq -c '.watchGeneration = "gen-r1"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=30 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+rap_w1=$!
+sleepers="$sleepers $rap_w1"
+for _ in $(seq 1 50); do
+  [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$rap_w1" ] && break
+  sleep 0.1
+done
+jq -c '.watchGeneration = "gen-r2"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+rap_w2=$!
+sleepers="$sleepers $rap_w2"
+# Wait until N+1 has snapshotted gen-r2 and queued on .watch.next (or taken .watch) before N+2 supersedes it.
+for _ in $(seq 1 50); do
+  if [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch.next" 2>/dev/null || true)" = "$rap_w2" ] ||
+    [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$rap_w2" ]; then
+    break
+  fi
+  sleep 0.05
+done
+jq -c '.watchGeneration = "gen-r3"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+rap_w3=$!
+sleepers="$sleepers $rap_w3"
+rapid_ok=0
+for _ in $(seq 1 80); do
+  if ! kill -0 "$rap_w1" 2>/dev/null && ! kill -0 "$rap_w2" 2>/dev/null &&
+    kill -0 "$rap_w3" 2>/dev/null &&
+    [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$rap_w3" ] &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.watch.gen" 2>/dev/null || true)" = "$rap_w3" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.watch.next" ]; then
+    rapid_ok=1
+    break
+  fi
+  sleep 0.1
+done
+assert_ok "(8) rapid N -> N+1 -> N+2 re-claims settle cleanly on N+2 with no stale .watch.next" [ "$rapid_ok" -eq 1 ]
+kill "$rap_w3" 2>/dev/null || true
+wait "$rap_w3" 2>/dev/null || true
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-pacing check(s) failed"

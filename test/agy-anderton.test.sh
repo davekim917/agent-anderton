@@ -1326,6 +1326,49 @@ listener_job "$reload_jobs" "$reload_record" "$reload_notice_2" "${reload_env[@]
 check "and its ack clears the mailbox" eventually eval '! grep -qsF "Example after quiet re-claim." "$reload_mailbox"/[0-9]*.json'
 stop_listeners "$reload_record" "$bg_job"
 
+# Upgrading from a pre-watchGeneration legacy watch that ALSO has a queued legacy waiter on .watch.flock:
+# claim.sh stops both the queued waiter and the active legacy holder so the replacement watch acquires .watch.flock.
+reload_cur_w=$(cut -d" " -f1 "${reload_record%.json}.watch" 2>/dev/null || true)
+[ -z "$reload_cur_w" ] || kill "$reload_cur_w" 2>/dev/null || true
+check "legacy-waiter fixture: current reload watch stopped" eventually eval '[ -z "$reload_cur_w" ] || ! kill -0 "$reload_cur_w" 2>/dev/null'
+mkdir -p "$tmp/legacy-queued"
+cat > "$tmp/legacy-queued/watch.sh" <<'LEG'
+#!/usr/bin/env bash
+rec=$2
+flock_file="${rec%.json}.watch.flock"
+python3 -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+if sys.argv[2]:
+    open(sys.argv[2], "w").close()
+time.sleep(600)' "$flock_file" "${LEGACY_LOCKED_FILE:-}"
+LEG
+chmod +x "$tmp/legacy-queued/watch.sh"
+rm -f "${reload_record%.json}.watch" "${reload_record%.json}.watch.gen" "${reload_record%.json}.watch.next" "$tmp/legacy-active-locked"
+legacy_active=$(LEGACY_LOCKED_FILE="$tmp/legacy-active-locked" python3 -c 'import subprocess, sys
+print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$tmp/legacy-queued/watch.sh" --agy "$reload_record")
+fixture_groups="$fixture_groups $legacy_active"
+check "legacy-waiter fixture: legacy active watch holds .watch.flock" eventually [ -e "$tmp/legacy-active-locked" ]
+legacy_active_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$legacy_active")
+printf '%s %s 0 %s\n' "$legacy_active" "$(agy_id "$reload_record")@$reload_agy" "$legacy_active_start" > "${reload_record%.json}.watch"
+printf '%s\n' "$legacy_active" > "${reload_record%.json}.watch.agy-inbox"
+legacy_waiter=$(LEGACY_LOCKED_FILE="" python3 -c 'import subprocess, sys
+print(subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' "$tmp/legacy-queued/watch.sh" --agy "$reload_record")
+fixture_groups="$fixture_groups $legacy_waiter"
+legacy_waiter_start=$(bash -c '. "$1/session-lib.sh" && proc_start "$2"' proc-start "$scripts" "$legacy_waiter")
+printf '%s %s\n' "$legacy_waiter" "$legacy_waiter_start" > "${reload_record%.json}.watch.next"
+in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload
+check "re-claim stops both active legacy watch and queued legacy waiter so replacement takes .watch.flock" \
+  eventually eval '[ "$status" -eq 0 ] &&
+  ! kill -0 "$legacy_active" 2>/dev/null &&
+  ! kill -0 "$legacy_waiter" 2>/dev/null &&
+  w=$(cut -d" " -f1 "${reload_record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && [ "$w" != "$legacy_active" ] && [ "$w" != "$legacy_waiter" ] && kill -0 "$w" 2>/dev/null &&
+  [ "$(cat "${reload_record%.json}.watch.gen" 2>/dev/null)" = "$w" ] &&
+  [ ! -e "${reload_record%.json}.watch.next" ]'
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures agy-anderton check(s) failed"
   exit 1
