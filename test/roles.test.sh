@@ -536,7 +536,7 @@ group_watch() { # group_watch <ANDERTON_PROBE_FAILURES>: the group's watch, ende
   # and $status, 124 when it was still running then
   local w kids
   printf '{"session_id":"r-group-1","cwd":"%s","hook_event_name":"Stop"}' "$routed" |
-    ANDERTON_PROBE_FAILURES=$1 "$scripts/watch.sh" > "$work/group-watch.out" 2>&1 &
+    ANDERTON_PROBE_FAILURES=$1 ANDERTON_DIGEST_EVERY=0 "$scripts/watch.sh" > "$work/group-watch.out" 2>&1 &
   w=$!
   sleepers="$sleepers $w"
   for _ in $(seq 1 200); do

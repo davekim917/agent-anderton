@@ -122,8 +122,11 @@ close it.
 The user may end this session, or move the role to another runtime, at any time. The next
 holder starts from the role's structured SQLite handoff store, whose path, active counts and
 last update `claim.sh` prints: run `scripts/handoff.sh show` before anything else when you
-claim. Update it whenever an item opens, changes or closes, not at exit, using
-`scripts/handoff.sh`:
+claim, **and again immediately after context compaction** (with `scripts/waiting.sh --workers`)
+instead of relying on fuzzy compacted prose — the SQLite handoff store is authoritative. Under
+Claude Code, a `SessionStart` (`compact`) hook reminds you automatically; under Codex and agy,
+run `scripts/handoff.sh show` yourself right after any compaction. Update it whenever an item
+opens, changes or closes, not at exit, using `scripts/handoff.sh`:
 - `scripts/handoff.sh upsert --id <slug> --kind work|decision|job|script --title <t> [--status open|blocked] [--waiting-on <w>] [--owner <o>] [--parent <p>] [--body <b>] [--expires-at <iso>]`
   — records open work and who it waits on (`work`), the user's decisions and constraints still
   in force (`decision`), running or scheduled jobs lost when the session ends with their handle
@@ -197,13 +200,30 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    (`--project <name>` or `--repository`, and their reason), never on your own judgment, and
    never claim it yourself.
 
-   **Sources outside Claude Code wake you the same way, through a probe, never a cron.**
+   **Sources outside Claude Code wake you the same way, through a probe, never a timer or cron.**
    A probe is a plain script, with no model, that reads your sources from bookmarks and
    prints one line per new item, or nothing. Set it with
-   `scripts/claim.sh [--project <name>] --probe '<command>' [--probe-every <seconds>]`
-   (default 60; `--no-probe` removes it). The watch runs it on that interval and wakes
-   you with what it prints, so an idle role costs nothing and news arrives within a
-   minute. When woken by it, run your sweep. A wake that says "renewing" (once in 13 quiet days, before Claude
+   `scripts/claim.sh [--project <name>] --probe '<command>' [--probe-every <seconds>] [--digest-every <seconds>]`
+   (probe default 60; digest default `ANDERTON_DIGEST_EVERY=300`; `--no-probe` removes the probe).
+   The watch runs the probe on its interval and paces wakes across two tiers so an idle role
+   costs nothing and routine chatter never reloads your full context window every minute:
+   - **Urgent tier (immediate, subject only to short burst coalescing):** human permission prompts
+     (`waiting.sh --blocked`), worker milestone/blocker reports (`BLOCKED:`, `QUESTION:`, `ANSWER:`,
+     `RESULT:`, plus worker exits/failures), direct peer `role-message.sh` messages (`DEPLOY:`,
+     handoffs, questions), `probe failing:` alerts, `NOT ROUTED`/`NOT FORWARDED` routing failures,
+     stuck sub-agents (>10m), and custom probe lines prefixed with `[urgent]` (or
+     `[key <key>...] [urgent] <text>` when keyed).
+   - **Routine tier (batched digest every `--digest-every` / `ANDERTON_DIGEST_EVERY` seconds, default 300;
+     `0` disables deferral):** routine mid-flight agy worker turn-ends (turns whose log has no
+     `RESULT:`/`QUESTION:`/`BLOCKED:`/`ANSWER:` report), `finished` worker retirement notices, and
+     untagged custom probe lines accumulate in the role's per-role digest queue and flush together in
+     one digest wake once the interval elapses — or piggyback early onto the next urgent wake so no
+     extra wake is burned. Bookmarks advance only after verified delivery.
+   - **Deterministic whose-turn / noise suppression:** a custom probe (Slack, Linear, MR/PR threads)
+     must decide actionability in script code without invoking an LLM — drop passive observer chatter
+     outright, leave informational updates untagged (routine digest), and emit `[urgent]` **only** on
+     items that genuinely require immediate human or coordinator action.
+   When woken by a probe or digest, run your sweep. A wake that says "renewing" (once in 13 quiet days, before Claude
    Code's limit on the watch) needs nothing: end your turn. The contract:
    - It reads its bookmarks from `$ANDERTON_PROBE_STATE` and writes the ones it would
      advance to into `$ANDERTON_PROBE_STAGE`, one flat file each. The watch moves them
@@ -217,7 +237,8 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      poll a remote API only when nothing local has it.
    - **Each item goes to the one Anderton that owns it, and the watch decides who that is, not the probe or the
      model.** A probe starts each item's line with its keys, `[key <key>...] `: thread first (a thread key such as
-     `slack:<channel>:<ts>`, or a Slack link to a message in it), then a project's name when the item names one. The
+     `slack:<channel>:<ts>`, or a Slack link to a message in it), then a project's name when the item names one. Put
+     `[urgent]` immediately after `[key <key>...] ` when an item is both keyed and urgent. The
      owner is the project whose map lists a key, then the scope above it (`a` above `a/b`), then the repository's
      role, skipping any whose holder is gone. The watch delivers a line only if this role owns it, and puts the rest
      in the owner's mailbox. An item that names a live project whose map lists none of its keys goes to that project
@@ -228,8 +249,14 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      failing: routing`. A flagged item is never your news: hand it to its owner with `role-message.sh` (the
      repository's Anderton when its owner is unknown or in another workgroup), and never report it to the user. The maps, and
      what a key matches, are listed by `scripts/owner.sh -h`.
-   A session cron (`CronCreate`) that wakes you to sweep is retired: delete it with
-   `CronDelete` once the probe is set.
+   **Never arm a self-polling timer on a probed role — across every runtime.** Both Claude Code
+   session crons (`CronCreate`; delete any existing one with `CronDelete` once the probe is set) and
+   **`agy`'s `schedule` tool** (both one-shot `DurationSeconds` self-poll loops and recurring
+   `CronExpression` sweep timers) are forbidden whenever a claim has a `--probe`. An Anderton with a
+   probe stays asleep until `watch.sh` wakes it — never arm a self-timer that prints "Quiet." and
+   re-arms itself; any missing source belongs in the zero-token shell probe, not an LLM timer.
+   `PreToolUse` hooks enforce this structurally (`timer-gate.sh` on `CronCreate` in Claude Code;
+   `watch.sh --agy-timer-gate` on `schedule` in agy).
 
    **Answer a Claude worker's permission prompt from your tab**, so the user never has to
    switch to it. This needs a Claude Code Anderton: under Codex or agy, `prompt.sh` refuses,
@@ -443,6 +470,11 @@ After starting a worker:
   `scripts/retire.sh <name> --reviewed-through <time>` with the last time it listed.
   A conversation it cannot read, and any agy worker, is held the same way. Each hold
   stays listed in `waiting.sh`, and your watch tells you once, until the worker is retired.
+
+**Batch coordination into waves.** Every wake reloads your full context window. Tune
+`--digest-every` (default 300s) for each role's cadence, reserve `[urgent]` probe tags strictly for
+items needing immediate action, and when multiple workers need steers, reviews, or retirements,
+collect and dispatch them together in one coordinator wave instead of per-message ping-pong.
 
 **Before anything is built**, settle the data model, the module boundary and the
 caller's usage. That decision is yours even when the build is not.

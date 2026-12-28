@@ -65,8 +65,8 @@ check "register refuses before agy has set up its configuration" eval '[ "$statu
 hooks register --guard "$guard"
 check "register writes the guard's entry and the Anderton inbox's alone" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\"]" ]'
 check "with agy's hook timeout" [ "$(jq -r --arg k "$key" '.[$k].PreToolUse[0].hooks[0].timeout' "$file")" = 3660 ]
-check "the inbox's entry a Stop hook running this checkout's watch.sh in place" \
-  [ "$(jq -c --arg k "$inbox" '.[$k]' "$file")" = "{\"Stop\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\",\"timeout\":10}]}" ]
+check "the inbox's entry runs watch.sh --agy-stop on Stop and --agy-timer-gate on schedule PreToolUse" \
+  [ "$(jq -c --arg k "$inbox" '.[$k]' "$file")" = "{\"Stop\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\",\"timeout\":10}],\"PreToolUse\":[{\"matcher\":\"schedule\",\"hooks\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-timer-gate\",\"timeout\":10}]}]}" ]
 check "and leaves the file read-only" [ "$(perms)" = "-r--r--r--" ]
 hooks check
 check "check accepts it" eval '[ "$status" -eq 0 ] && contains "$guard/plugins/workflow-agents/hooks/agy-guard.sh"'
@@ -125,9 +125,15 @@ rewrite() { # rewrite <jq filter>: hooks.json rewritten, read-only again
 rewrite 'del(.[$k])'
 hooks check
 check "check accepts a registration from before the inbox's Stop hook" [ "$status" -eq 0 ]
+rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\", timeout: 10}]}}"
+hooks check
+check "check accepts a legacy Stop-only inbox registration from before --agy-timer-gate" [ "$status" -eq 0 ]
 rewrite '. + {($k): {Stop: [{type: "command", command: "/bin/bash /example/watch.sh --agy-stop --example", timeout: 10}]}}'
 hooks check
 check "and refuses an inbox entry register did not write" eval '[ "$status" -eq 1 ] && contains "$inbox entry other than"'
+rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\", timeout: 10}], PreToolUse: [{matcher: \"*\", hooks: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-timer-gate\", timeout: 10}]}]}}"
+hooks check
+check "and refuses a tampered PreToolUse matcher in the inbox entry" eval '[ "$status" -eq 1 ] && contains "$inbox entry other than"'
 mkdir -p "$work/older/scripts"
 printf '#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n' > "$work/older/scripts/watch.sh"
 rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $work/older/scripts/watch.sh --agy-stop\", timeout: 10}]}}"

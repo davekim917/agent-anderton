@@ -56,6 +56,9 @@ jobs:
       - name: Batched wakes
         timeout-minutes: 8
         run: /bin/bash test/watch-batch.test.sh
+      - name: Two-tier wake pacing
+        timeout-minutes: 8
+        run: /bin/bash test/watch-pacing.test.sh
       - name: Anderton roles
         timeout-minutes: 8
         run: /bin/bash test/roles.test.sh

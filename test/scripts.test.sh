@@ -2932,7 +2932,7 @@ probe_dones() { if [ -e "$work/probe.dones" ]; then wc -l < "$work/probe.dones" 
 probe_run() { # probe_run: with the probe due, runs the holder's watch to its end (30 seconds at most); sets $out and $status
   local w
   probe_due
-  watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
+  watch_in ph-1 "$probed" | env ANDERTON_DIGEST_EVERY=0 "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
   w=$!
   sleepers="$sleepers $w"
   for _ in $(seq 1 300); do
@@ -2953,7 +2953,7 @@ probe_watch() { # probe_watch [not-due]: runs the holder's watch until its probe
   local before
   [ "${1:-}" = not-due ] || probe_due
   before=$(probe_dones)
-  watch_in ph-1 "$probed" | "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
+  watch_in ph-1 "$probed" | env ANDERTON_DIGEST_EVERY=0 "$scripts/watch.sh" > "$work/probe.out" 2>&1 &
   watcher_pid=$!
   sleepers="$sleepers $watcher_pid"
   for _ in $(seq 1 100); do
@@ -4577,7 +4577,7 @@ registry "$p_fb" idle
 printf '{"session_id":"rl-1","cwd":"%s","hook_event_name":"Stop"}' "$rho" > "$work/rho-stop.json"
 set +e
 watch_began=$(date +%s)
-out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 "$scripts/watch.sh" < "$work/rho-stop.json" 2>&1)
+out=$(cd "$rho" && env CLAUDE_PID="$p_rl" ANDERTON_WATCH_TICK=0.2 ANDERTON_DIGEST_EVERY=0 "$scripts/watch.sh" < "$work/rho-stop.json" 2>&1)
 status=$?
 set -e
 echo "     (the watch woke after $(( $(date +%s) - watch_began ))s, status $status)"
@@ -4607,7 +4607,7 @@ echo news >"$work/probe.mode"
 echo 1 >"$probe_dir/last"
 echo 2 >"${probe_record%.json}.codex-probe/last"
 set +e
-out=$(watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" 2>&1)
+out=$(watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 ANDERTON_DIGEST_EVERY=0 "$scheduler/watch.sh" 2>&1)
 status=$?
 set -e
 check "a due custom probe and a due Codex probe both report in the same wake" eval \
@@ -4630,7 +4630,7 @@ chmod +x "$work/slow-custom.sh"
 probe_claim --probe "$work/slow-custom.sh"
 echo 0 >"$probe_dir/last"
 set +e
-out=$(watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 "$scheduler/watch.sh" 2>&1)
+out=$(watch_in ph-1 "$probed" | env ANDERTON_WATCH_TICK=1 ANDERTON_DIGEST_EVERY=0 "$scheduler/watch.sh" 2>&1)
 status=$?
 set -e
 check "the watch reports a blocked session without running a due slow custom probe first" eval \

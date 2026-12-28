@@ -170,7 +170,7 @@ mail_count() {
 run_codex_watch_until() { # run_codex_watch_until <max_tries> <check_fn> [env...]
   local tries=$1 fn=$2 wp=""
   shift 2
-  (trap - EXIT; exec env ANDERTON_WATCH_TICK=0.1 "$@" "$fake_bin/watch.sh" --codex "$claim") > "$work/watch.out" 2>&1 &
+  (trap - EXIT; exec env ANDERTON_WATCH_TICK=0.1 ANDERTON_DIGEST_EVERY=0 "$@" "$fake_bin/watch.sh" --codex "$claim") > "$work/watch.out" 2>&1 &
   wp=$!
   local i=0 ok=1
   while [ "$i" -lt "$tries" ]; do
@@ -801,7 +801,7 @@ printf '%s\n' "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json" > "$FAKE_CODEX_WORKE
 printf '{"name":"w1","provider":"codex"}\n' > "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
 python3 -c 'print("C" * 700)' > "$FAKE_CODEX_OUT"
 python3 -c 'print("F" * 700)' > "$FAKE_FINISHED_OUT"
-(trap - EXIT; exec env ANDERTON_WATCH_TICK=0.1 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=900 "$fake_bin/watch.sh" --agy "$claim") > "$work/agy-watch.out" 2>&1 &
+(trap - EXIT; exec env ANDERTON_WATCH_TICK=0.1 ANDERTON_COALESCE_SEC=0 ANDERTON_DIGEST_EVERY=0 ANDERTON_NOTICE_MAX_BYTES=900 "$fake_bin/watch.sh" --agy "$claim") > "$work/agy-watch.out" 2>&1 &
 awp=$!
 for _ in $(seq 1 100); do [ -f "$agy_pending/message" ] && break; kill -0 "$awp" 2>/dev/null || break; sleep 0.1; done
 kill "$awp" 2>/dev/null || true

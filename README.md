@@ -866,11 +866,16 @@ one), so that update reaches a live role without a restart. From then on, a Clau
 until its next wake or until its session ends, and a waiting watch takes over then; an agy or Codex one keeps watching
 after it stages a notice, and runs until its role moves or its session ends.
 
-A role can also name a **probe** (`claim.sh --probe '<command>' [--probe-every <seconds>]`, default 60;
-`--no-probe` removes it): a plain script that checks sources outside Claude Code and prints new items, or
-nothing. The watch runs it on its interval, in the holder's directory, and wakes the holder with what it
-prints (cut at 6,000 bytes), so a role whose sources are quiet costs no tokens. The probe belongs to the
-role, so a rebind or take-over keeps it. It reads bookmarks from `$ANDERTON_PROBE_STATE` and writes the
+A role can also name a **probe** (`claim.sh --probe '<command>' [--probe-every <seconds>] [--digest-every <seconds>]`,
+probe default 60, digest default `ANDERTON_DIGEST_EVERY=300`; `--no-probe` removes the probe): a plain script that checks
+sources outside Claude Code and prints new items, or nothing. The watch runs it on its interval, in the holder's directory,
+and paces wakes into two tiers: urgent items (blocked sessions, worker `RESULT:`/`QUESTION:`/`BLOCKED:`/`ANSWER:` reports
+and exits, direct peer `role-message.sh` messages, `probe failing:` alerts, `NOT ROUTED`/`NOT FORWARDED` routing failures,
+and `[urgent]`-prefixed probe lines) wake immediately (subject to short burst coalescing); routine items (mid-flight agy
+worker turn-ends without a report kind, `finished` retirement notices, and untagged custom probe lines) accumulate in a
+per-role digest queue and flush together once `--digest-every` elapses, or piggyback early onto the next urgent wake.
+Setting `--digest-every 0` (or `ANDERTON_DIGEST_EVERY=0`) disables routine deferral for immediate wakes. Both `probe` and
+`digestEvery` belong to the role, so a rebind or take-over keeps them. It reads bookmarks from `$ANDERTON_PROBE_STATE` and writes the
 ones it would advance to into `$ANDERTON_PROBE_STAGE`; the watch moves them over only once the holder has
 been woken with that output, or when the probe printed nothing. A run that exits non-zero or outlasts
 `ANDERTON_PROBE_TIMEOUT` (120 seconds, which ends its whole process group) is a failure: after
@@ -878,7 +883,9 @@ been woken with that output, or when the probe printed nothing. A run that exits
 stderr line, at most once an hour, so a probe that fails and recovers by turns cannot loop. A timed-out run's
 output and stage are both dropped, since they would come back unchanged every run. Output identical to the last
 delivery that moves no bookmark wakes no one, a stage must hold only plain files, and a run of a probe that was
-replaced or removed meanwhile is dropped. State lives in `~/.claude/anderton/<key>.probe/`.
+replaced or removed meanwhile is dropped. State lives in `~/.claude/anderton/<key>.probe/` (and deferred routine items in
+`~/.claude/anderton/<key>.digest/`). On a probed role, `PreToolUse` gates refuse self-polling `CronCreate` (Claude Code)
+and `schedule` (`agy`) timers so the role stays asleep until `watch.sh` wakes it.
 
 Claude Code ends the watch at the timeout `hooks.json` gives it (14 days), and only the holder's next turn
 starts it again. So a watch that has had nothing to tell for 13 days wakes the holder once with "renewing";
