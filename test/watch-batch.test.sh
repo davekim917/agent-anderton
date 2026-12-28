@@ -507,7 +507,7 @@ jq -nc --arg root "$repo_root" --argjson pid "$p_clf" --arg sid "$clf_sid" \
 : > "$clf_transcript"
 mkdir -p "$mailbox"
 python3 -c 'import json, sys; open(sys.argv[1], "w").write(json.dumps({"id": "clf-peer", "from": "peer-example", "fromScope": None, "fromRoot": "/example/peer", "text": "B" * 160000}))' \
-  "$mailbox/0000000000000000090-clf-peer.json"
+  "$mailbox/000000000090-clf-peer.json"
 printf '=== clf-block (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
 printf 'Worker w1 has been idle 25m since its last report.\n' > "$FAKE_FINISHED_OUT"
 clf_rc=$(python3 -c '
@@ -886,7 +886,7 @@ assert_ok "(n) peer with reply command separates cleanly from next section" chec
 reset_state
 write_codex_claim null
 mkdir -p "$mailbox"
-jq -nc '{id:"sep-noreply", from:"peer-example", fromScope:null, fromRoot:null, text:"NO-REPLY-BODY"}' > "$mailbox/0000000000000000099-sep-noreply.json"
+jq -nc '{id:"sep-noreply", from:"peer-example", fromScope:null, fromRoot:null, text:"NO-REPLY-BODY"}' > "$mailbox/000000000099-sep-noreply.json"
 printf '=== sep-block-2 (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
 run_codex_watch_until 40 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
 check_n_noreply() {
