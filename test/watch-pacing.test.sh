@@ -860,7 +860,7 @@ tg_poll_word=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_poll_word_rc=$?
 tg_second_same_turn=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
-  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 17 * * *", recurring:false, prompt:"Remind Dave at 5pm about release sign-off"}}' |
+  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 17 * * *", recurring:false, prompt:"Remind Alice at 5pm about release sign-off"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_second_same_turn_rc=$?
 set -e
@@ -915,24 +915,24 @@ tg_task_notif=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$cl_t
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_task_notif_rc=$?
 tg_missing_transcript=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$work/nonexistent-transcript.jsonl" \
-  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"16 16 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"16 16 * * *", recurring:false, prompt:"Remind Alice at 6pm"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_missing_transcript_rc=$?
 : > "$work/empty-transcript.jsonl"
 tg_empty_transcript=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$work/empty-transcript.jsonl" \
-  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"17 16 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"17 16 * * *", recurring:false, prompt:"Remind Alice at 6pm"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_empty_transcript_rc=$?
-printf '%s\n' '{"type":"user","uuid":"u-unreadable","message":{"role":"user","content":"Remind Dave at 6pm"}}' > "$work/unreadable-transcript.jsonl"
+printf '%s\n' '{"type":"user","uuid":"u-unreadable","message":{"role":"user","content":"Remind Alice at 6pm"}}' > "$work/unreadable-transcript.jsonl"
 chmod 000 "$work/unreadable-transcript.jsonl"
 tg_unreadable_transcript=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$work/unreadable-transcript.jsonl" \
-  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"18 16 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"18 16 * * *", recurring:false, prompt:"Remind Alice at 6pm"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_unreadable_transcript_rc=$?
 chmod 600 "$work/unreadable-transcript.jsonl"
 printf '%s\n' '{"type":"user","uuid":"u2","origin":{"kind":"human"},"message":{"role":"user","content":"Also remind me at 6pm"}}' >> "$cl_transcript"
 tg_next_turn=$(jq -nc --arg cwd "$repo_root" --arg sid "$cl_sid" --arg t "$cl_transcript" \
-  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 18 * * *", recurring:false, prompt:"Remind Dave at 6pm"}}' |
+  '{cwd:$cwd, session_id:$sid, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 18 * * *", recurring:false, prompt:"Remind Alice at 6pm"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_next_turn_rc=$?
 set -e
@@ -994,7 +994,7 @@ rm -f "${claim%.json}.oneshot-timer"
 jq -nc --arg root "$repo_root" --arg sid "agy-gate-1" --arg sock "$gate_sock" --arg cmd "$work/digest-custom.sh" \
   '{root:$root, scope:null, provider:"agy", sessionId:$sid, agyPid:1, agyStart:"0", pane:"w2:p1", socket:$sock, dir:$root, name:"lead-agy-gate", claimId:"claim-agy-gate", agyConversation:"conv-gate-1", probe:{command:$cmd, every:60}}' \
   > "$claim"
-agy_cron_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"CronExpression":"*/5 * * * *","Prompt":"Remind Dave at 4pm"}}}')
+agy_cron_deny=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"CronExpression":"*/5 * * * *","Prompt":"Remind Alice at 4pm"}}}')
 assert_ok "(7) watch.sh --agy-timer-gate denies recurring CronExpression during a human turn on probed agy Anderton" \
   eval '[ "$(printf "%s" "$agy_cron_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_cron_deny" | jq -r .reason | grep -qF "already has a --probe"'
 
@@ -1002,7 +1002,7 @@ agy_poll_word_ok=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse"
 assert_ok "(7) watch.sh --agy-timer-gate allows one-shot 'Remind me at noon to vote in the poll' during an active human turn" \
   test "$agy_poll_word_ok" = "{}"
 
-agy_second_ok=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":600,"Prompt":"Remind Dave at 5pm about release sign-off"}}}')
+agy_second_ok=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":600,"Prompt":"Remind Alice at 5pm about release sign-off"}}}')
 assert_ok "(7) watch.sh --agy-timer-gate allows a second one-shot reminder in the same active human turn" \
   test "$agy_second_ok" = "{}"
 
@@ -1052,7 +1052,7 @@ assert_ok "(7) watch.sh --agy-timer-gate denies one-shot on SYSTEM_MESSAGE-only 
 mv -f "$gate_log.saved" "$gate_log"
 
 printf '%s\n' '{"step_index":3,"type":"USER_INPUT","created_at":"2026-01-01T00:06:00Z","content":"Also remind me at 6pm"}' >> "$gate_log"
-agy_next_ok=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":600,"Prompt":"Remind Dave at 6pm"}}}')
+agy_next_ok=$(run_under_agy --agy-timer-gate '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":600,"Prompt":"Remind Alice at 6pm"}}}')
 assert_ok "(7) watch.sh --agy-timer-gate allows a new one-shot deadline reminder after a new USER_INPUT turn" \
   test "$agy_next_ok" = "{}"
 
