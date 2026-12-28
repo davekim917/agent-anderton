@@ -47,7 +47,7 @@ grep -qx '  allow_implicit_invocation: false' "$root/skills/anderton/agents/open
 hooks="$root/hooks/hooks.json"
 [ "$(jq -c '.hooks | keys' "$hooks")" = '["PermissionRequest","PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
   fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse, PostToolUse and PermissionRequest"
-[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 8 ] || fail "hooks.json must have eight handlers"
+[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 10 ] || fail "hooks.json must have ten handlers"
 relay="$root/skills/anderton/scripts/permission-relay.sh"
 request_wait=$(sed -n 's/.*ANDERTON_REQUEST_WAIT:-\([0-9]*\)}.*/\1/p' "$relay")
 [ "$request_wait" = 86400 ] || fail "a permission request must be answerable for 24 hours"
@@ -66,24 +66,30 @@ jq -e '.hooks.SessionStart[0] | .matcher == "startup" and
   fail "the startup hook must register the Claude launch"
 # A resumed or restarted holder is idle until someone prompts it, so its watch starts with the session, as a Stop's does.
 # One whose conversation was moved into the background starts as a fork, and its role follows it there.
-jq -e '(.hooks.SessionStart | length) == 2 and (.hooks.Stop[0].hooks[0].timeout as $limit | .hooks.SessionStart[1] | .matcher == "resume|fork" and
+# After context compaction, a synchronous SessionStart hook reminds the holder to re-read its SQLite handoff store.
+jq -e '(.hooks.SessionStart | length) == 3 and (.hooks.Stop[0].hooks[0].timeout as $limit | .hooks.SessionStart[1] | .matcher == "resume|fork" and
   (.hooks | length == 1) and (.hooks[0] | .asyncRewake == true and .timeout == $limit and
   (.command | endswith("/skills/anderton/scripts/watch.sh\" --claude-resume"))))' "$hooks" >/dev/null ||
   fail "the resume hook must run watch.sh --claude-resume in the background with asyncRewake, for as long as the Stop hook"
+jq -e '.hooks.SessionStart[2] | .matcher == "compact" and (.hooks | length == 1) and
+  (.hooks[0] | .type == "command" and (.asyncRewake | not) and (.async | not) and
+  (.command | endswith("/skills/anderton/scripts/watch.sh\" --claude-compact")))' "$hooks" >/dev/null ||
+  fail "the compact hook must run watch.sh --claude-compact synchronously"
 jq -e '.hooks.PostToolUse | length == 1 and .[0].matcher == "SendMessage"
   and (.[0].hooks | length == 1) and (.[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))' "$hooks" >/dev/null ||
   fail "the PostToolUse hook must run report-gate.sh on SendMessage only"
-# PreToolUse: report-gate.sh on SendMessage and subagent-gate.sh on Agent, each alone on its tool.
-jq -e '.hooks.PreToolUse | length == 2 and (map(.matcher) | sort) == ["Agent", "SendMessage"] and all(.hooks | length == 1)
+# PreToolUse: report-gate.sh on SendMessage, subagent-gate.sh on Agent, and timer-gate.sh on CronCreate, each alone on its tool.
+jq -e '.hooks.PreToolUse | length == 3 and (map(.matcher) | sort) == ["Agent", "CronCreate", "SendMessage"] and all(.hooks | length == 1)
   and (map(select(.matcher == "SendMessage"))[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))
-  and (map(select(.matcher == "Agent"))[0].hooks[0].command | endswith("/skills/anderton/scripts/subagent-gate.sh\""))' \
-  "$hooks" >/dev/null || fail "PreToolUse must run report-gate.sh on SendMessage and subagent-gate.sh on Agent only"
+  and (map(select(.matcher == "Agent"))[0].hooks[0].command | endswith("/skills/anderton/scripts/subagent-gate.sh\""))
+  and (map(select(.matcher == "CronCreate"))[0].hooks[0].command | endswith("/skills/anderton/scripts/timer-gate.sh\""))' \
+  "$hooks" >/dev/null || fail "PreToolUse must run report-gate.sh on SendMessage, subagent-gate.sh on Agent and timer-gate.sh on CronCreate only"
 # In a session that has run code, Claude Code refuses a call whose PreToolUse hook times out. onFailure "continue" would
 # let a call the gate never judged through, so it stays unset, and the limit leaves room for a slow host.
 jq -e 'all(.hooks.PreToolUse[].hooks[]; (has("onFailure") | not) and .timeout == 30)' "$hooks" >/dev/null ||
-  fail "report-gate.sh and subagent-gate.sh must have 30 seconds and leave a timeout to Claude Code"
+  fail "report-gate.sh, subagent-gate.sh and timer-gate.sh must have 30 seconds and leave a timeout to Claude Code"
 # A PreToolUse hook that printed a decision could allow a call; each gate's only verdict is exit 2.
-for gate in report-gate.sh subagent-gate.sh; do
+for gate in report-gate.sh subagent-gate.sh timer-gate.sh; do
   ! grep -q 'permissionDecision\|"decision"\|"allow"' "$root/skills/anderton/scripts/$gate" ||
     fail "$gate must not print a hook decision"
 done
@@ -98,10 +104,21 @@ awk 'NR == 1 { if ($0 != "---") exit; next }
   END { exit (closed && found) ? 0 : 1 }' "$root/skills/anderton/SKILL.md" ||
   fail "SKILL.md frontmatter must set disable-model-invocation: true"
 
-for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh release.sh agy-hooks.sh agy-anderton.sh owner.sh handoff.sh handoff.py; do
+for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh timer-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh release.sh agy-hooks.sh agy-anderton.sh owner.sh handoff.sh handoff.py; do
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"
+
+# Wake pacing, post-compaction handoff re-read, wave batching, and cross-runtime self-polling timer ban in SKILL.md.
+skill_md="$root/skills/anderton/SKILL.md"
+grep -qF -- '--digest-every' "$skill_md" || fail "SKILL.md must document --digest-every"
+grep -qF -- '[urgent]' "$skill_md" || fail "SKILL.md must document the [urgent] probe tag"
+{ grep -qF 'context compaction' "$skill_md" && grep -qF 'handoff.sh show' "$skill_md"; } ||
+  fail "SKILL.md must instruct running handoff.sh show after context compaction"
+{ grep -qF 'CronCreate' "$skill_md" && grep -qF 'schedule' "$skill_md" &&
+  grep -qF 'DurationSeconds' "$skill_md" && grep -qF 'CronExpression' "$skill_md"; } ||
+  fail "SKILL.md must forbid both CronCreate and agy schedule (DurationSeconds and CronExpression) on probed roles"
+grep -qF 'Batch coordination into waves' "$skill_md" || fail "SKILL.md must document wave-batching guidance"
 
 # pstack/LICENSE at the commit NOTICE.md pins; the copy must be verbatim.
 expected=bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e

@@ -124,6 +124,12 @@ guard_entry() { # guard_entry <checkout>
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $command, timeout: $timeout}]}]}'
 }
 inbox_entry() { # inbox_entry <scripts directory>
+  jq -nc --arg stop "/bin/bash $1/watch.sh --agy-stop" \
+    --arg timer "/bin/bash $1/watch.sh --agy-timer-gate" \
+    '{Stop: [{type: "command", command: $stop, timeout: 10}],
+      PreToolUse: [{matcher: "schedule", hooks: [{type: "command", command: $timer, timeout: 10}]}]}'
+}
+legacy_inbox_entry() { # legacy_inbox_entry <scripts directory>
   jq -nc --arg command "/bin/bash $1/watch.sh --agy-stop" '{Stop: [{type: "command", command: $command, timeout: 10}]}'
 }
 
@@ -238,11 +244,12 @@ register() {
 }
 
 check() {
-  local workspaces=() workspace snapshot hooks command guard root path content
+  local workspaces=() workspace snapshot hooks command guard root path content require_timer_gate=""
   while [ $# -gt 0 ]; do
     case $1 in
       --workspace) [ $# -ge 2 ] || die "--workspace needs a directory."; workspaces+=("$2"); shift 2 ;;
-      *) die "usage: agy-hooks.sh check [--workspace <dir>]..." ;;
+      --require-timer-gate) require_timer_gate=1; shift ;;
+      *) die "usage: agy-hooks.sh check [--require-timer-gate] [--workspace <dir>]..." ;;
     esac
   done
   snapshot=$(current_hooks)
@@ -268,17 +275,26 @@ check() {
       die "$file has a herdr entry other than herdr's antigravity-cli integration writes; reinstall it, then rerun agy-hooks.sh register."
     [ -f "$herdr_script" ] || die "$file runs $herdr_script, which is missing."
   fi
-  # The inbox's Stop hook, when registered, is the one register writes, from a checkout whose watch.sh is there.
+  # The inbox's Stop (and schedule PreToolUse) hook, when registered, is the one register writes, from a checkout whose watch.sh is there.
   if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" 'has($inbox)' >/dev/null; then
     path=$(printf '%s' "$hooks" | jq -r --arg inbox "$inbox_key" '.[$inbox].Stop[0].command // empty' | sed -n 's|^/bin/bash \(/[A-Za-z0-9._/-]*\)/watch\.sh --agy-stop$|\1|p')
     if [ -z "$path" ] ||
-      ! printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" --argjson entry "$(inbox_entry "$path")" '.[$inbox] == $entry' >/dev/null; then
+      ! printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" --argjson entry "$(inbox_entry "$path")" \
+        --argjson legacy "$(legacy_inbox_entry "$path")" '.[$inbox] == $entry or .[$inbox] == $legacy' >/dev/null; then
       die "$file has an $inbox_key entry other than agy-hooks.sh register writes; rerun that."
     fi
     [ -f "$path/watch.sh" ] || die "$file runs $path/watch.sh, which is missing."
     # Run as agy would, with no payload: one that handles --agy-stop answers {}, an older watch.sh nothing.
     [ "$(/bin/bash "$path/watch.sh" --agy-stop < /dev/null 2>/dev/null)" = "{}" ] ||
       die "$file runs $path/watch.sh --agy-stop, which does not answer as agy's Stop hook (an older checkout?); rerun agy-hooks.sh register from a current one."
+    if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" '.[$inbox] | has("PreToolUse")' >/dev/null; then
+      [ "$(/bin/bash "$path/watch.sh" --agy-timer-gate < /dev/null 2>/dev/null)" = "{}" ] ||
+        die "$file runs $path/watch.sh --agy-timer-gate, which does not answer as agy's PreToolUse hook (an older checkout?); rerun agy-hooks.sh register from a current one."
+    elif [ -n "$require_timer_gate" ]; then
+      die "$file does not register the schedule timer-gate PreToolUse hook required for a probed agy role. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
+    fi
+  elif [ -n "$require_timer_gate" ]; then
+    die "$file does not register the Anderton inbox and schedule timer-gate hooks required for a probed agy role. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
   fi
   # agy-guard.sh runs bun from the hook's environment, which is agy's own.
   command -v bun >/dev/null 2>&1 || die "bun is not on PATH, so the guard would deny every agy tool call."

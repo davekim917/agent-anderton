@@ -28,17 +28,18 @@ if [ -n "${ANDERTON_AGY_SANDBOXED:-}" ]; then
 fi
 sid=$(invoking_session)
 [ -n "$sid" ] || { echo "Run claim.sh from the designated Claude Code, Codex or agy session." >&2; exit 1; }
-usage="usage: claim.sh [--project <name>] [--take-over | --rebind] [--probe <command> [--probe-every <seconds>] | --no-probe]"
-force="" scope="" rebind="" probe="" every="" probe_set=""
+usage="usage: claim.sh [--project <name>] [--take-over | --rebind] [--probe <command> [--probe-every <seconds>] | --no-probe] [--digest-every <seconds>]"
+force="" scope="" rebind="" probe="" every="" probe_set="" digest_every="" digest_set=""
 while [ $# -gt 0 ]; do
   case $1 in
     --take-over) force=1 ;;
     --rebind) rebind=1 ;;
-    --project | --scope | --probe | --probe-every)
+    --project | --scope | --probe | --probe-every | --digest-every)
       if [ -z "${2:-}" ]; then echo "$usage" >&2; exit 2; fi
       case $1 in
         --probe) probe=$2 probe_set=1 ;;
         --probe-every) every=$2 ;;
+        --digest-every) digest_every=$2 digest_set=1 ;;
         *) scope=$2 ;;
       esac
       shift
@@ -62,6 +63,14 @@ if [ -n "$every" ]; then
     echo "--probe-every takes whole seconds, 10 or more, with --probe." >&2
     exit 2
   fi
+fi
+if [ -n "$digest_set" ]; then
+  case $digest_every in
+    '' | *[!0-9]*)
+      echo "--digest-every takes whole seconds, 0 or more." >&2
+      exit 2
+      ;;
+  esac
 fi
 
 provider=$(invoking_provider)
@@ -235,12 +244,29 @@ fi
 old_probe=$(jq -r '.probe.command // empty' "${record:-/dev/null}" 2>/dev/null || true)
 if [ -n "$probe_set" ]; then
   kept=$(jq -nc --arg c "$probe" --arg e "${every:-60}" 'if $c == "" then null else {command: $c, every: ($e | tonumber)} end')
-  # A different probe starts with no failures or alerts of the old one's to inherit.
-  if [ "$probe" != "$old_probe" ]; then
-    rm -f "${state%.json}.probe/failures" "${state%.json}.probe/alerted" "${state%.json}.probe/told" "${state%.json}.probe/last"
-  fi
 else
   kept=$(jq -c '.probe // null' "${record:-/dev/null}" 2>/dev/null || true)
+fi
+# A probed agy role requires the schedule PreToolUse timer-gate hook in hooks.json; validate before mutating probe state.
+if [ "$provider" = agy ] && [ "$kept" != null ] && [ -n "$kept" ]; then
+  if ! out=$(HOME=$agy_home "$anderton_scripts/agy-hooks.sh" check --require-timer-gate "${workspaces[@]}" 2>&1); then
+    echo "$out
+A probed agy role requires the schedule timer-gate hook; upgrade hooks.json and restart agy, or claim with --no-probe." >&2
+    exit 1
+  fi
+fi
+# A different probe starts with no failures or alerts of the old one's to inherit.
+if [ -n "$probe_set" ] && [ "$probe" != "$old_probe" ]; then
+  rm -f "${state%.json}.probe/failures" "${state%.json}.probe/alerted" "${state%.json}.probe/told" "${state%.json}.probe/last"
+fi
+# Digest pacing belongs to the role too: a rebind, take-over or plain re-claim keeps any explicit setting.
+old_digest=$(jq -r 'if has("digestEvery") and (.digestEvery | type) == "number" then (.digestEvery | floor | tostring) else "" end' "${record:-/dev/null}" 2>/dev/null || true)
+if [ -n "$digest_set" ]; then
+  kept_digest=$(jq -nc --arg d "$digest_every" '($d | tonumber)')
+elif [ -n "$old_digest" ]; then
+  kept_digest=$(jq -nc --arg d "$old_digest" '($d | tonumber)')
+else
+  kept_digest=null
 fi
 started=$(jq -r '.startedAt // empty | floor' "$sessions/$pid.json" 2>/dev/null || true)
 proc_started=""
@@ -309,7 +335,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg agy_pane "$agy_pane" --arg agy_socket "$agy_socket" --arg agy_dir "$agy_dir" --arg agy_pid "$agy_pid" --arg agy_start "$agy_start" \
   --arg agy_home "$agy_home" --arg agy_conv "$agy_conv" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
   --arg claude_name "$(if [ "$provider" = claude ]; then jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true; fi)" \
-  --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
+  --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson digest_every "${kept_digest:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
   --arg moves_after "$moves_after" \
   'def stamp: (. * 1000 | floor) as $ms | ($ms / 1000 | floor | todate | rtrimstr("Z")) + "." + ("00\($ms % 1000)" | .[-3:]) + "Z";
   {root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
@@ -325,6 +351,7 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
            + (if $claude_name == "" then {} else {name: $claude_name} end)
            + {movesAfter: (if $moves_after == "" then now | stamp else $moves_after end)} end)
    + (if $probe == null then {} else {probe: $probe} end)
+   + (if $digest_every == null then {} else {digestEvery: $digest_every} end)
    + (if $peer == null then {} else {peerMessage: $peer} end)' > "$state.tmp"
 # Once more, now that nothing is left but to write it: the old session may have been used while this ran.
 if [ -n "$followed" ] && ! continues_holder "$record" "$sid" "$pid"; then
@@ -449,5 +476,18 @@ elif [ -n "$probe_set" ]; then
   echo "Probe removed."
 elif [ -n "$old_probe" ] && [ -z "$rebind" ]; then
   echo "Probe kept: $old_probe, every $(jq -r '.probe.every' "$state") seconds. --no-probe removes it."
+fi
+if [ -n "$digest_set" ] && [ -z "$rebind" ]; then
+  if [ "$digest_every" -eq 0 ]; then
+    echo "Digest pacing disabled (--digest-every 0): routine items wake immediately."
+  else
+    echo "Digest cadence set: routine items batch every $digest_every seconds (or flush with the next urgent wake)."
+  fi
+elif [ -n "$old_digest" ] && [ -z "$rebind" ]; then
+  if [ "$old_digest" -eq 0 ]; then
+    echo "Digest pacing kept: disabled (0 seconds)."
+  else
+    echo "Digest cadence kept: every $old_digest seconds."
+  fi
 fi
 init_handoff_db

@@ -2402,3 +2402,76 @@ agy_session_env() {
   unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CODEX_THREAD_ID
 }
 agy_session_env
+
+# claude_turn_state <transcript_path>: prints "<last_human_turn_id>\x1f<last_wake_kind>" using a strict human-turn
+# allowlist. A user entry counts as human only when isMeta/isCompactSummary are false, origin.kind is absent/empty or
+# "user"/"human" (rejecting auto-continuation, peer, task-notification, cron, etc.), and text is non-empty without
+# non-human harness/peer prefixes. Returns empty fields on missing/unreadable/empty transcripts.
+claude_turn_state() {
+  local transcript=$1
+  [ -n "$transcript" ] && [ -r "$transcript" ] || return 1
+  python3 -B -c '
+import json, re, sys
+auto_re = re.compile(r"^(?:Another Claude session sent a message:\s*)?<(?:task-notification|teammate-message|agent-message|cross-session-message)(?:[\s>]|$)")
+skip_re = re.compile(r"^<(?:system|system-reminder|local-command-[a-z-]+|bash-std(?:out|err))(?:[\s>]|$)")
+last_human = ""
+last_kind = ""
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
+    for idx, line in enumerate(f, 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if e.get("type") != "user" or e.get("isMeta") is True or e.get("isCompactSummary") is True:
+            continue
+        origin = e.get("origin")
+        kind = ""
+        if isinstance(origin, dict):
+            raw_kind = origin.get("kind")
+            kind = raw_kind if isinstance(raw_kind, str) else ("" if raw_kind is None else str(raw_kind))
+        if kind not in ("", "user", "human"):
+            last_kind = "auto"
+            continue
+        msg = e.get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, list):
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            text = "\n".join(texts).strip()
+        elif isinstance(content, str):
+            text = content.strip()
+        else:
+            text = ""
+        if not text:
+            continue
+        if text.startswith("Another Claude session sent a message:") or auto_re.match(text):
+            last_kind = "auto"
+            continue
+        if skip_re.match(text) or text.startswith(("[Request interrupted by user", "Tool loaded.")):
+            continue
+        last_human = str(e.get("uuid") or idx)
+        last_kind = "human"
+print(f"{last_human}\x1f{last_kind}")
+' "$transcript" 2>/dev/null
+}
+
+# oneshot_timer_lock <claim_file> <turn_marker>: marks <turn_marker> as ended (called on Stop for probed roles)
+# so subsequent autonomous/timer/watch turns without a new human turn cannot arm one-shot timers.
+oneshot_timer_lock() {
+  local claim_file=$1 marker=$2 state_file
+  [ -n "$claim_file" ] && [ -n "$marker" ] || return 0
+  state_file="${claim_file%.json}.oneshot-timer"
+  printf 'locked:%s\n' "$marker" > "$state_file.tmp.$$" 2>/dev/null && mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true
+}
+
+# oneshot_timer_locked <claim_file> <turn_marker>: returns 0 (true) when Stop already ended <turn_marker>,
+# meaning the current turn is an autonomous/timer/watch turn rather than an active human turn.
+oneshot_timer_locked() {
+  local claim_file=$1 marker=$2 state_file prev=""
+  [ -n "$claim_file" ] && [ -n "$marker" ] || return 1
+  state_file="${claim_file%.json}.oneshot-timer"
+  { read -r prev < "$state_file"; } 2>/dev/null || prev=""
+  [ "$prev" = "locked:$marker" ]
+}

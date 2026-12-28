@@ -125,8 +125,23 @@ fi
 # command that starts one, only at the turn's first stop (executionNum 0): once per turn, whatever the agent does with
 # it. Where the role's state cannot be written, a listener could not register, so it does not ask. It always prints one
 # JSON object, as agy requires.
+agy_turn_state() {
+  local conv=$1 log
+  case $conv in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
+  log="$HOME/.gemini/antigravity-cli/brain/$conv/.system_generated/logs/transcript_full.jsonl"
+  [ -r "$log" ] || return 1
+  jq -rnR 'reduce (inputs | fromjson? | objects) as $e ({id: "", kind: ""};
+    if $e.type == "USER_INPUT" then
+      (($e.step_index // "" | tostring) + "@" + ($e.created_at // "" | tostring)) as $tid |
+      if $tid != "@" and ($e.content | type == "string") and ($e.content | test("\\S")) then
+        {id: $tid, kind: "human"}
+      else . end
+    elif $e.type == "SYSTEM_MESSAGE" then
+      .kind = "auto"
+    else . end) | "\(.id)\u001f\(.kind)"' "$log" 2>/dev/null
+}
 agy_stop() {
-  local payload=$1 conv r f
+  local payload=$1 conv r f turn_id
   conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
   [ -n "$conv" ] && [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
   [ "$(jq -r '.executionNum // 0' <<< "$payload" 2>/dev/null)" = 0 ] || return 0
@@ -146,6 +161,13 @@ agy_stop() {
       # A watch that ended, or never started after a rebind, starts again.
       agy_watch_running "$r" || start_agy_watch "$r"
     fi
+    if jq -e '(.probe.command // "") != ""' "$r" >/dev/null 2>&1; then
+      turn_id=""
+      IFS=$'\x1f' read -r turn_id _ <<EOF
+$(agy_turn_state "$conv" || true)
+EOF
+      [ -z "$turn_id" ] || oneshot_timer_lock "$r" "agy:${conv:-unknown}:$turn_id"
+    fi
     for f in "$(agy_listener_file "$r")".*; do
       if [ -f "$f" ] && agy_listener_live "$f" && [ "$(sed -n 3p "$f" 2>/dev/null)" = "$conv" ]; then return 0; fi
     done
@@ -158,6 +180,74 @@ if [ "${1:-}" = --agy-stop ]; then
   out=$(agy_stop "$(cat)" 2>/dev/null) || out=""
   [ -n "$out" ] || out='{}'
   printf '%s\n' "$out"
+  exit 0
+fi
+
+# --agy-timer-gate: agy's PreToolUse hook on schedule (registered under agent-anderton-agy-inbox). When this agy
+# session holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules
+# unconditionally, and requires an active, unlocked human USER_INPUT turn for one-shot DurationSeconds schedules
+# (refusing missing/unreadable logs, SYSTEM_MESSAGE wakes, and turns locked by Stop). Never prints "allow"; outputs
+# only {} or deny.
+agy_timer_gate() {
+  local payload=$1 tool conv cron_expr r turn_id="" last_kind=""
+  tool=$(jq -r '.toolCall.name // empty' <<< "$payload" 2>/dev/null)
+  [ "$tool" = schedule ] || return 0
+  conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
+  cron_expr=$(jq -r '.toolCall.args.CronExpression // empty' <<< "$payload" 2>/dev/null)
+  [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
+  for r in "$holders"/*.json; do
+    [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] || continue
+    jq -e --arg pid "$ANDERTON_AGY_PID" --arg pane "${HERDR_PANE_ID:-}" --arg conv "$conv" '
+      (.agyPid | tostring) == $pid or ($conv != "" and .pane == $pane and .agyConversation == $conv)' "$r" >/dev/null 2>&1 || continue
+    caller_matches_claim "$r" || continue
+    jq -e '(.probe.command // "") != ""' "$r" >/dev/null 2>&1 || return 0
+    if [ -n "$cron_expr" ]; then
+      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe, so watch.sh wakes you through your inbox listener. Recurring agy schedule timers (CronExpression) are forbidden on a probed role; add any missing source to the zero-token shell probe instead." \
+        '{decision: "deny", reason: $reason}'
+      return 0
+    fi
+    IFS=$'\x1f' read -r turn_id last_kind <<EOF
+$(agy_turn_state "$conv" || true)
+EOF
+    if [ -z "$turn_id" ] || [ "$last_kind" != human ] || oneshot_timer_locked "$r" "agy:${conv:-unknown}:$turn_id"; then
+      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe. One-shot agy schedule timers (DurationSeconds) are permitted only during an active human turn and are refused on autonomous, timer, or watch turns without a new human message; put periodic checks in the zero-token shell probe instead." \
+        '{decision: "deny", reason: $reason}'
+      return 0
+    fi
+    return 0
+  done
+}
+if [ "${1:-}" = --agy-timer-gate ]; then
+  out=$(agy_timer_gate "$(cat)" 2>/dev/null) || out=""
+  [ -n "$out" ] || out='{}'
+  printf '%s\n' "$out"
+  exit 0
+fi
+
+# --claude-compact: Claude Code SessionStart (matcher: compact) hook. When the compacted session holds an Anderton role,
+# prints a concise post-compaction instruction pointing at the authoritative SQLite handoff store and live worker list.
+claude_compact_hint() {
+  local payload=$1 sid cwd p r line
+  sid=$(jq -r '.session_id // empty' <<< "$payload" 2>/dev/null) || return 0
+  cwd=$(jq -r '.cwd // empty' <<< "$payload" 2>/dev/null) || return 0
+  [ -n "$sid" ] && [ -n "$cwd" ] || return 0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    p=$(jq -r '.pid // empty' "$r" 2>/dev/null)
+    [ -n "$p" ] || continue
+    if [ "$(jq -r '.sessionId // empty' "$sessions/$p.json" 2>/dev/null)" = "$sid" ] && is_holder "$sessions/$p.json" "$r"; then
+      line=$(handoff_line "$r" 2>/dev/null || true)
+      printf 'Anderton post-compaction: context was compacted. Run %q show (and %q --workers) before acting on compacted summaries; the SQLite handoff store is authoritative.\n' \
+        "$anderton_scripts/handoff.sh" "$anderton_scripts/waiting.sh"
+      [ -z "$line" ] || printf '%s\n' "$line"
+      return 0
+    fi
+  done <<EOF
+$(project_holders "$(project_root "$cwd")")
+EOF
+}
+if [ "${1:-}" = --claude-compact ]; then
+  claude_compact_hint "$(cat)" 2>/dev/null || true
   exit 0
 fi
 
@@ -412,6 +502,13 @@ EOF
     watch_claude_worker
     exit $?
   fi
+  if [ -z "$resumed" ] && jq -e '(.probe.command // "") != ""' "$record" >/dev/null 2>&1; then
+    cl_turn_id=""
+    IFS=$'\x1f' read -r cl_turn_id _ <<EOF
+$(claude_turn_state "$claude_transcript" || true)
+EOF
+    [ -z "$cl_turn_id" ] || oneshot_timer_lock "$record" "claude:${sid:-unknown}:$cl_turn_id"
+  fi
 fi
 still_holds_role() {
   case $runtime in
@@ -444,6 +541,7 @@ parent_pid=$PPID
 [ "$runtime" = claude ] || parent_pid=0
 pending="$holders/$key.$pid.pending"
 blocked_backlog="$holders/$key.$pid.blocked"
+digest_dir="$holders/$key.digest"
 # Per holder: an earlier holder's last pass must not record a block this holder has not heard about.
 reported="$holders/$key.$pid.reported"
 reported_keep=200
@@ -776,11 +874,12 @@ probe_flagged="" probe_flagged_set="" probe_routed="" probe_prev_last=""
 peers=() peer_files=() notice_body=""
 batch_probe_sources=() batch_probe_dirs=() batch_probe_runs=() batch_probe_news=() batch_probe_tolds=()
 batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
-batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=()
+batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=() batch_probe_from_digest=()
+digest_wake=0
 reset_batch_probes() {
   batch_probe_sources=() batch_probe_dirs=() batch_probe_runs=() batch_probe_news=() batch_probe_tolds=()
   batch_probe_flaggeds=() batch_probe_flagged_sets=() batch_probe_alerts=() batch_probe_whys=() batch_probe_commits=()
-  batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=()
+  batch_probe_commands=() batch_probe_routed=() batch_probe_prev_lasts=() batch_probe_from_digest=()
 }
 restore_probe_run() {
   local r=$1 d=$2 prev=$3
@@ -796,14 +895,18 @@ restore_probe_run() {
 cleanup_batch_probes() {
   local i=0
   while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
-    restore_probe_run "${batch_probe_runs[$i]}" "${batch_probe_dirs[$i]}" "${batch_probe_prev_lasts[$i]}"
+    if [ "${batch_probe_from_digest[$i]:-}" = 1 ]; then
+      [ -z "${batch_probe_runs[$i]}" ] || rm -rf "${batch_probe_runs[$i]}"
+    else
+      restore_probe_run "${batch_probe_runs[$i]}" "${batch_probe_dirs[$i]}" "${batch_probe_prev_lasts[$i]}"
+    fi
     i=$((i + 1))
   done
   reset_batch_probes
 }
 compact_batch_probes() {
   local idx
-  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=() kro=() kpl=()
+  local -a ks=() kd=() kr=() kn=() kt=() kf=() kfs=() ka=() kw=() kc=() kcmd=() kro=() kpl=() kfd=()
   for idx in "$@"; do
     ks+=("${batch_probe_sources[$idx]}")
     kd+=("${batch_probe_dirs[$idx]}")
@@ -818,6 +921,7 @@ compact_batch_probes() {
     kcmd+=("${batch_probe_commands[$idx]}")
     kro+=("${batch_probe_routed[$idx]}")
     kpl+=("${batch_probe_prev_lasts[$idx]}")
+    kfd+=("${batch_probe_from_digest[$idx]}")
   done
   batch_probe_sources=(${ks[@]+"${ks[@]}"})
   batch_probe_dirs=(${kd[@]+"${kd[@]}"})
@@ -832,6 +936,7 @@ compact_batch_probes() {
   batch_probe_commands=(${kcmd[@]+"${kcmd[@]}"})
   batch_probe_routed=(${kro[@]+"${kro[@]}"})
   batch_probe_prev_lasts=(${kpl[@]+"${kpl[@]}"})
+  batch_probe_from_digest=(${kfd[@]+"${kfd[@]}"})
 }
 append_batch_probe() {
   batch_probe_sources+=("$1")
@@ -847,6 +952,7 @@ append_batch_probe() {
   batch_probe_commands+=("${2:-}")
   batch_probe_routed+=("$probe_routed")
   batch_probe_prev_lasts+=("$probe_prev_last")
+  batch_probe_from_digest+=("${3:-}")
   probe_run=""
 }
 commit_batch_probes() {
@@ -905,12 +1011,382 @@ has_fast_human_block() {
     if [ -f "$out_file" ] && text_has_human_block < "$out_file"; then
       return 0
     fi
+    if [ "${batch_probe_sources[$i]}" = codex ] && agy_stage_has_kind "${batch_probe_runs[$i]}" "$out_file" "BLOCKED"; then
+      return 0
+    fi
     if printf '%s\n' "${batch_probe_news[$i]}" | text_has_human_block; then
       return 0
     fi
     i=$((i + 1))
   done
   return 1
+}
+text_has_urgent_tag() {
+  awk '
+    /^[ \t]*(\[key [^]]*\][ \t]+)?\[[Uu][Rr][Gg][Ee][Nn][Tt]\]([ \t]|$)/ { found=1; exit 0 }
+    END { exit (found ? 0 : 1) }
+  '
+}
+text_has_urgent_worker_event() {
+  # shellcheck disable=SC2016 # literal backtick characters in regex classes
+  awk '
+    /waiting on (approval|user input)|blocked on a person/ { found=1; exit 0 }
+    /^agy worker [a-z0-9-]+ exited:/ { found=1; exit 0 }
+    / turn [^ ]+ (failed|interrupted)\.|usage limit/ { found=1; exit 0 }
+    /^[ \t]*(\[key [^]]*\][ \t]+)?\[[Uu][Rr][Gg][Ee][Nn][Tt]\]([ \t]|$)/ { found=1; exit 0 }
+    saw_kind && /[^ \t\r*_#>`~-]/ { found=1; exit 0 }
+    /^[ \t*_#`-]*((RESULT|QUESTION|BLOCKED|ANSWER))[*_`]*:[ \t*_#>`~-]*[^ \t\r*_#>`~-]/ { found=1; exit 0 }
+    /^[ \t*_#`-]*((RESULT|QUESTION|BLOCKED|ANSWER))[*_`]*:[ \t*_#>`~-]*$/ { saw_kind=1 }
+    END { exit (found ? 0 : 1) }
+  '
+}
+text_has_urgent_peer_line() {
+  # shellcheck disable=SC2016 # literal backtick characters in regex classes
+  awk '
+    /waiting on (approval|user input)|blocked on a person/ { found=1; exit 0 }
+    /^[ \t]*(\[key [^]]*\][ \t]+)?\[[Uu][Rr][Gg][Ee][Nn][Tt]\]([ \t]|$)/ { found=1; exit 0 }
+    saw_kind && /[^ \t\r*_#>`~-]/ { found=1; exit 0 }
+    /^[ \t*_#`-]*((BLOCKED|QUESTION|ANSWER|DEPLOY))[*_`]*:[ \t*_#>`~-]*[^ \t\r*_#>`~-]/ { found=1; exit 0 }
+    /^[ \t*_#`-]*((BLOCKED|QUESTION|ANSWER|DEPLOY))[*_`]*:[ \t*_#>`~-]*$/ { saw_kind=1 }
+    END { exit (found ? 0 : 1) }
+  '
+}
+agy_stage_has_kind() { # agy_stage_has_kind <run_dir> <out_file> <kinds_regex>
+  local run_dir=$1 out_file=$2 kinds=$3 name sf kind
+  [ -f "$out_file" ] || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    sf="$run_dir/stage/agy-$name.json"
+    [ -f "$sf" ] || continue
+    kind=$(jq -r '.kind // empty' "$sf" 2>/dev/null || true)
+    case $kind in
+      RESULT | QUESTION | BLOCKED | ANSWER)
+        printf '%s\n' "$kind" | grep -Eq "^($kinds)$" && return 0
+        ;;
+    esac
+  done <<EOF
+$(sed -n 's/^agy worker \([a-z0-9-]*\) ended a turn;.*$/\1/p' "$out_file" 2>/dev/null)
+EOF
+  return 1
+}
+batch_probe_is_urgent() {
+  local i=$1 src run_dir out_file
+  src=${batch_probe_sources[$i]}
+  run_dir=${batch_probe_runs[$i]}
+  [ -z "${batch_probe_alerts[$i]}" ] || return 0
+  [ -z "${batch_probe_flaggeds[$i]}" ] || return 0
+  [ "$src" != subagents ] || return 0
+  if [ "${batch_probe_routed[$i]:-}" = 1 ] && [ -f "$run_dir/routed-out" ]; then
+    out_file="$run_dir/routed-out"
+  else
+    out_file="$run_dir/out"
+  fi
+  case $src in
+    custom)
+      if [ -f "$out_file" ] && text_has_urgent_tag < "$out_file"; then return 0; fi
+      printf '%s\n' "${batch_probe_news[$i]}" | text_has_urgent_tag && return 0
+      return 1
+      ;;
+    finished)
+      if [ -f "$out_file" ] && { text_has_human_block < "$out_file" || text_has_urgent_tag < "$out_file"; }; then return 0; fi
+      printf '%s\n' "${batch_probe_news[$i]}" | { text_has_human_block || text_has_urgent_tag; } && return 0
+      return 1
+      ;;
+    codex)
+      if [ -f "$out_file" ] && text_has_urgent_worker_event < "$out_file"; then return 0; fi
+      if printf '%s\n' "${batch_probe_news[$i]}" | text_has_urgent_worker_event; then return 0; fi
+      agy_stage_has_kind "$run_dir" "$out_file" "RESULT|QUESTION|BLOCKED|ANSWER" && return 0
+      return 1
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+peer_is_urgent() {
+  local pfile=$1
+  [ -r "$pfile" ] || return 0
+  # Direct role-message.sh messages (no .probe field) are always urgent; routed probe forwards inspect body for [urgent].
+  if jq -e '(.probe // null) == null' "$pfile" >/dev/null 2>&1; then return 0; fi
+  jq -r '.text // empty' "$pfile" 2>/dev/null | text_has_urgent_peer_line
+}
+digest_every_sec() {
+  local d=""
+  d=$(jq -r 'if has("digestEvery") and (.digestEvery | type) == "number" then (.digestEvery | floor | tostring) else "" end' "$record" 2>/dev/null || true)
+  if [ -z "$d" ]; then d=${ANDERTON_DIGEST_EVERY:-300}; fi
+  case $d in '' | *[!0-9]*) d=300 ;; esac
+  printf '%s\n' "$d"
+}
+run_has_stage_files() {
+  local f
+  for f in "$1/stage"/* "$1/stage"/.[!.]*; do
+    [ -e "$f" ] && return 0
+  done
+  return 1
+}
+digest_has_items() {
+  local dp src
+  [ -e "$digest_dir/peers-waiting" ] && return 0
+  for dp in "$digest_dir/probes"/*; do
+    [ -d "$dp/run" ] || continue
+    src=$(basename "$dp")
+    case $src in codex | finished | subagents | custom) return 0 ;; esac
+  done
+  return 1
+}
+digest_is_due() {
+  local now_ts=$1 d_every=$2 since=""
+  [ "$d_every" -gt 0 ] || return 0
+  { read -r since < "$digest_dir/since"; } 2>/dev/null || since=""
+  case $since in '' | *[!0-9]*) return 1 ;; esac
+  [ "$(( now_ts - since ))" -ge "$d_every" ]
+}
+revalidate_digest() {
+  local cur_cmd="" expected_cmd="" held_pid="" stray src old_dir
+  [ -d "$digest_dir" ] || return 0
+  mkdir -p "$digest_dir/probes" 2>/dev/null || true
+  # Recover any complete .old.* generation before cleanup if a crash occurred between the replacement renames.
+  for src in codex finished subagents custom; do
+    if [ ! -d "$digest_dir/probes/$src/run" ]; then
+      for old_dir in "$digest_dir"/.old.*."$src" "$digest_dir/.old.$src"; do
+        if [ -d "$old_dir/run" ] && [ -f "$old_dir/probe-dir" ] && [ -f "$old_dir/news" ]; then
+          mv "$old_dir" "$digest_dir/probes/$src" 2>/dev/null && break
+        fi
+      done
+    fi
+  done
+  rm -rf "$digest_dir"/.old.* "$digest_dir"/.save.* 2>/dev/null || true
+  for stray in "$digest_dir/probes"/*; do
+    [ -e "$stray" ] || continue
+    src=$(basename "$stray")
+    case $src in codex | finished | subagents | custom) ;; *) rm -rf "$stray" 2>/dev/null || true ;; esac
+  done
+  if [ -d "$digest_dir/probes/custom" ]; then
+    expected_cmd=$(cat "$digest_dir/probes/custom/probe-cmd" 2>/dev/null || true)
+    if cur_cmd=$(jq -r '.probe.command // empty' "$record" 2>/dev/null) && [ "$cur_cmd" != "$expected_cmd" ]; then
+      rm -rf "$digest_dir/probes/custom"
+    fi
+  fi
+  if [ -d "$digest_dir/probes/subagents" ]; then
+    held_pid=$(cat "$digest_dir/probes/subagents/holder-pid" 2>/dev/null || true)
+    if [ "$runtime" != claude ] || [ "$held_pid" != "$pid" ]; then
+      rm -rf "$digest_dir/probes/subagents"
+    fi
+  fi
+  if ! digest_has_items; then
+    rm -rf "$digest_dir"
+  elif [ ! -s "$digest_dir/since" ]; then
+    # Recover from a crash after saving a digest probe but before writing since.
+    write_file_atomic "$digest_dir/since" "$(date +%s)" || true
+  fi
+}
+merge_deferred_codex_probe() {
+  local dp="$digest_dir/probes/codex" prev_out cur_out prepend_file merged_file line name prev_sf cur_sf merged_sf f bn
+  [ -d "$dp/run" ] || return 0
+  prev_out="$dp/run/out"
+  cur_out="$probe_run/out"
+  [ -s "$prev_out" ] && [ -f "$cur_out" ] || return 0
+  prepend_file="$probe_run/codex-prepend"
+  : > "$prepend_file"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name=$(printf '%s\n' "$line" | sed -n 's/^agy worker \([a-z0-9-]*\) ended a turn;.*$/\1/p')
+    if [ -n "$name" ]; then
+      # If the fresh sweep already emitted a newer turn-end or exit for this worker, the fresh event supersedes it.
+      if grep -Eq "^agy worker ${name} (ended a turn;|exited:)" "$cur_out" 2>/dev/null; then
+        continue
+      fi
+      printf '%s\n' "$line" >> "$prepend_file"
+      prev_sf="$dp/run/stage/agy-$name.json"
+      cur_sf="$probe_run/stage/agy-$name.json"
+      if [ -f "$prev_sf" ]; then
+        if [ -f "$cur_sf" ]; then
+          # Preserve the deferred turn's told/seq/kind while retaining any newer worked/up state from the fresh sweep.
+          merged_sf="$probe_run/stage/.agy-$name.merged.$$"
+          if jq -nc --slurpfile p "$prev_sf" --slurpfile c "$cur_sf" '
+            ($p[0] // {}) as $prev | ($c[0] // {}) as $cur |
+            $prev + {worked: (if ($cur.worked // "") != "" then $cur.worked else ($prev.worked // "") end),
+                     up: (if ($cur.up // "") != "" then $cur.up else ($prev.up // "") end),
+                     seen: (if ($cur.seen // "") != "" then $cur.seen else ($prev.seen // "") end)}' \
+            > "$merged_sf" 2>/dev/null; then
+            mv -f "$merged_sf" "$cur_sf"
+          else
+            rm -f "$merged_sf"
+            cp "$prev_sf" "$cur_sf" 2>/dev/null || true
+          fi
+        else
+          cp "$prev_sf" "$cur_sf" 2>/dev/null || true
+        fi
+      fi
+    else
+      if ! grep -qxF "$line" "$cur_out" 2>/dev/null; then
+        printf '%s\n' "$line" >> "$prepend_file"
+      fi
+    fi
+  done < "$prev_out"
+  if [ -s "$prepend_file" ]; then
+    # Carry over any deferred non-agy worker stage bookmarks absent from the fresh run.
+    for f in "$dp/run/stage"/* "$dp/run/stage"/.[!.]*; do
+      [ -f "$f" ] || continue
+      bn=$(basename "$f")
+      case $bn in agy-*.json) continue ;; esac
+      [ -e "$probe_run/stage/$bn" ] || cp "$f" "$probe_run/stage/$bn" 2>/dev/null || true
+    done
+    merged_file="$probe_run/codex-merged"
+    cat "$prepend_file" "$cur_out" > "$merged_file" 2>/dev/null || { rm -f "$prepend_file"; return 0; }
+    mv -f "$merged_file" "$cur_out" || { rm -f "$prepend_file"; return 0; }
+    if probe_news=$(cut_utf8_bytes "$probe_out_max" < "$cur_out"); then
+      if [ "$(wc -c < "$cur_out")" -gt "$probe_out_max" ]; then
+        probe_news="$probe_news
+(cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
+      fi
+    fi
+  fi
+  rm -f "$prepend_file"
+}
+merge_bookmarkless_deferred() {
+  local src=$1 run_cmd=$2 dp="$digest_dir/probes/$1" prev_file cur_file merged_file prev_cmd=""
+  [ -d "$dp/run" ] || return 0
+  [ "$(cat "$dp/has-stage" 2>/dev/null || true)" = 0 ] || return 0
+  if run_has_stage_files "$probe_run"; then return 0; fi
+  if [ "$src" = custom ]; then
+    prev_cmd=$(cat "$dp/probe-cmd" 2>/dev/null || true)
+    [ "$prev_cmd" = "$run_cmd" ] || return 0
+  fi
+  if [ "$(cat "$dp/routed" 2>/dev/null || true)" = 1 ] && [ -f "$dp/run/routed-out" ]; then
+    prev_file="$dp/run/routed-out"
+  else
+    prev_file="$dp/run/out"
+  fi
+  [ -s "$prev_file" ] || return 0
+  if [ "$probe_routed" = 1 ] && [ -f "$probe_run/routed-out" ]; then
+    cur_file="$probe_run/routed-out"
+  else
+    cur_file="$probe_run/out"
+  fi
+  [ -s "$cur_file" ] || return 0
+  merged_file="$probe_run/merged-out"
+  awk '!seen[$0]++' "$prev_file" "$cur_file" > "$merged_file" 2>/dev/null || return 0
+  mv -f "$merged_file" "$cur_file" || return 0
+  if ! probe_news=$(cut_utf8_bytes "$probe_out_max" < "$cur_file"); then return 0; fi
+  if [ "$(wc -c < "$cur_file")" -gt "$probe_out_max" ]; then
+    probe_news="$probe_news
+(cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
+  fi
+  # Keep probe_told from the raw current run so an identical rerun suppresses repeats cleanly.
+}
+save_probe_entry_to_digest() {
+  local idx=$1 now_ts=$2 write_since=${3:-1} src tmp dest old_dest has_stage
+  mkdir -p "$digest_dir/probes" 2>/dev/null || return 1
+  src=${batch_probe_sources[$idx]}
+  tmp=$(mktemp -d "$digest_dir/.save.XXXXXX" 2>/dev/null) || return 1
+  has_stage=0
+  if run_has_stage_files "${batch_probe_runs[$idx]}"; then has_stage=1; fi
+  if ! printf '%s' "${batch_probe_dirs[$idx]}" > "$tmp/probe-dir" ||
+    ! printf '%s' "${batch_probe_news[$idx]}" > "$tmp/news" ||
+    ! printf '%s' "${batch_probe_tolds[$idx]}" > "$tmp/told" ||
+    ! printf '%s' "${batch_probe_flaggeds[$idx]}" > "$tmp/flagged" ||
+    ! printf '%s' "${batch_probe_flagged_sets[$idx]}" > "$tmp/flagged-set" ||
+    ! printf '%s' "${batch_probe_alerts[$idx]}" > "$tmp/alert" ||
+    ! printf '%s' "${batch_probe_whys[$idx]}" > "$tmp/why" ||
+    ! printf '%s' "${batch_probe_commits[$idx]}" > "$tmp/commit" ||
+    ! printf '%s' "${batch_probe_commands[$idx]}" > "$tmp/probe-cmd" ||
+    ! printf '%s' "${batch_probe_routed[$idx]}" > "$tmp/routed" ||
+    ! printf '%s' "${batch_probe_prev_lasts[$idx]}" > "$tmp/prev-last" ||
+    ! printf '%s' "$pid" > "$tmp/holder-pid" ||
+    ! printf '%s' "$has_stage" > "$tmp/has-stage" ||
+    ! mv "${batch_probe_runs[$idx]}" "$tmp/run"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  batch_probe_runs[idx]=""
+  dest="$digest_dir/probes/$src"
+  old_dest="$digest_dir/.old.$$.$src"
+  rm -rf "$old_dest" 2>/dev/null || true
+  if [ -e "$dest" ]; then mv "$dest" "$old_dest" || { rm -rf "$tmp"; return 1; }; fi
+  if ! mv "$tmp" "$dest"; then
+    if [ -e "$old_dest" ]; then mv "$old_dest" "$dest" 2>/dev/null || true; fi
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$old_dest" 2>/dev/null || true
+  if [ "$write_since" -eq 1 ] && [ ! -s "$digest_dir/since" ]; then
+    write_file_atomic "$digest_dir/since" "$now_ts" || return 1
+  fi
+}
+save_batch_to_digest() {
+  local now_ts=$1 routine_peers=$2 i=0
+  mkdir -p "$digest_dir/probes" 2>/dev/null || return 1
+  if [ "$routine_peers" -eq 1 ]; then
+    : > "$digest_dir/peers-waiting" || return 1
+  fi
+  while [ "$i" -lt "${#batch_probe_sources[@]}" ]; do
+    if [ "${batch_probe_from_digest[$i]:-}" = 1 ]; then
+      [ -z "${batch_probe_runs[$i]}" ] || rm -rf "${batch_probe_runs[$i]}"
+      batch_probe_runs[i]=""
+      i=$((i + 1))
+      continue
+    fi
+    save_probe_entry_to_digest "$i" "$now_ts" 0 || return 1
+    i=$((i + 1))
+  done
+  if [ ! -s "$digest_dir/since" ]; then
+    write_file_atomic "$digest_dir/since" "$now_ts" || return 1
+  fi
+  reset_batch_probes
+}
+batch_has_source() {
+  local want=$1 s
+  for s in ${batch_probe_sources[@]+"${batch_probe_sources[@]}"}; do
+    [ "$s" = "$want" ] && return 0
+  done
+  return 1
+}
+load_deferred_probes() {
+  local dp src work_run p_dir p_cmd
+  revalidate_digest
+  [ -d "$digest_dir/probes" ] || return 0
+  for dp in "$digest_dir/probes"/*; do
+    [ -d "$dp/run" ] || continue
+    src=$(basename "$dp")
+    case $src in codex | finished | subagents | custom) ;; *) continue ;; esac
+    batch_has_source "$src" && continue
+    p_dir=$(cat "$dp/probe-dir" 2>/dev/null) || continue
+    [ -n "$p_dir" ] || continue
+    probe_news=$(cat "$dp/news" 2>/dev/null) || continue
+    probe_told=$(cat "$dp/told" 2>/dev/null) || continue
+    probe_flagged=$(cat "$dp/flagged" 2>/dev/null) || continue
+    probe_flagged_set=$(cat "$dp/flagged-set" 2>/dev/null) || continue
+    probe_alert=$(cat "$dp/alert" 2>/dev/null) || continue
+    probe_why=$(cat "$dp/why" 2>/dev/null) || continue
+    probe_commit=$(cat "$dp/commit" 2>/dev/null) || continue
+    probe_routed=$(cat "$dp/routed" 2>/dev/null) || continue
+    probe_prev_last=$(cat "$dp/prev-last" 2>/dev/null) || continue
+    p_cmd=$(cat "$dp/probe-cmd" 2>/dev/null) || continue
+    # Fail closed: never load an empty digest entry that could commit a bookmark without delivering news.
+    if [ -z "$probe_news" ] && [ -z "$probe_alert" ]; then continue; fi
+    mkdir -p "$p_dir" 2>/dev/null || continue
+    work_run="$p_dir/run.digest.$$.$src"
+    rm -rf "$work_run"
+    cp -R "$dp/run" "$work_run" 2>/dev/null || { rm -rf "$work_run"; continue; }
+    probe_dir=$p_dir
+    probe_run=$work_run
+    append_batch_probe "$src" "$p_cmd" 1
+  done
+}
+prune_digest() {
+  local had_peers=$1 src
+  shift
+  [ -d "$digest_dir" ] || return 0
+  for src in "$@"; do
+    rm -rf "$digest_dir/probes/$src"
+  done
+  if [ "$had_peers" -eq 1 ]; then
+    rm -f "$digest_dir/peers-waiting"
+  fi
+  if ! digest_has_items; then
+    rm -rf "$digest_dir"
+  fi
 }
 # Returns 0 if file has [key ...] lines, 1 if not, 2 on grep error (fail closed).
 probe_has_keys() {
@@ -1258,6 +1734,7 @@ commit_probe() {
   fi
   if [ -n "$probe_alert" ]; then printf '%s\n' "$probe_why" > "$probe_dir/alerted" || return 1; fi
   if [ -n "$probe_commit" ]; then
+    mkdir -p "$probe_dir/bookmarks" || return 1
     for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
       if [ -e "$f" ]; then mv -f "$f" "$probe_dir/bookmarks/" || return 1; fi
     done
@@ -1314,11 +1791,11 @@ byte_len() { printf '%s' "$1" | wc -c | tr -d ' '; }
 # mandatory minimum fits; normal probe output is cut on valid UTF-8 boundaries and spilled to $probe_dir/last-output.
 prepare_notice() {
   local blocked_section="" alert_section="" probe_header="" flagged_section=""
-  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=() keep_idxs=()
+  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=() p_urgent=() keep_idxs=()
   local i=0 j=0 n_probes=${#batch_probe_sources[@]} p_dir p_run p_news p_alert
   local fixed_bytes=0 rem=0 avail=0 block="" kept_normal="" nl_norm=""
-  local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 header_overhead=0
-  local total_normal=0 min_normal=0 future_min=0 mandatory_future_min=0 avail_rem=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0
+  local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 has_urgent_normal=0 header_overhead=0
+  local total_normal=0 min_normal=0 urgent_total_normal=0 urgent_min_normal=0 future_min=0 mandatory_future_min=0 avail_rem=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0 routine_hdr_extra=0
 
   spill_probe_output() {
     if [ "${batch_probe_routed[$i]:-}" = 1 ]; then
@@ -1363,8 +1840,13 @@ $(printf '%s\n' "$new" | cut -f1)
     p_alert=${batch_probe_alerts[$i]}
     p_dir=${batch_probe_dirs[$i]}
     if [ -n "$p_news" ]; then
-      probe_header="Anderton watch: your probe found something new. Nothing has been answered or approved.
+      if [ "${digest_wake:-0}" -eq 1 ]; then
+        probe_header="Anderton watch: routine digest (batched updates). Nothing has been answered or approved.
 "
+      else
+        probe_header="Anderton watch: your probe found something new. Nothing has been answered or approved.
+"
+      fi
       p_flagged[i]=$(printf '%s\n' "$p_news" | grep -E '^NOT (ROUTED|FORWARDED) \(' || true)
       p_normal[i]=$(printf '%s\n' "$p_news" | grep -vE '^NOT (ROUTED|FORWARDED) \(' || true)
       if [ -n "${p_flagged[$i]}" ]; then
@@ -1382,13 +1864,28 @@ $(printf '%s\n' "$new" | cut -f1)
         p_short_ptr[i]="(cut: $p_dir/last-output)"
         p_short_len[i]=$(byte_len "${p_short_ptr[$i]}
 ")
+        p_urgent[i]=0
+        if [ "${batch_probe_from_digest[$i]:-}" != 1 ] && batch_probe_is_urgent "$i"; then
+          p_urgent[i]=1
+        fi
         total_normal=$((total_normal + p_block_len[i]))
         if [ "${p_block_len[$i]}" -lt "${p_ptr_len[$i]}" ]; then
           min_normal=$((min_normal + p_block_len[i]))
+          if [ "${p_urgent[$i]}" -eq 1 ]; then
+            has_urgent_normal=1
+            urgent_total_normal=$((urgent_total_normal + p_block_len[i]))
+            urgent_min_normal=$((urgent_min_normal + p_block_len[i]))
+          fi
         else
           min_normal=$((min_normal + p_ptr_len[i]))
+          if [ "${p_urgent[$i]}" -eq 1 ]; then
+            has_urgent_normal=1
+            urgent_total_normal=$((urgent_total_normal + p_block_len[i]))
+            urgent_min_normal=$((urgent_min_normal + p_ptr_len[i]))
+          fi
         fi
       else
+        p_urgent[i]=0
         p_block_len[i]=0
         p_pointer[i]=""
         p_ptr_len[i]=0
@@ -1396,6 +1893,7 @@ $(printf '%s\n' "$new" | cut -f1)
         p_short_len[i]=0
       fi
     else
+      p_urgent[i]=0
       p_flagged[i]=""
       p_normal[i]=""
       p_block_len[i]=0
@@ -1413,40 +1911,71 @@ $(printf '%s\n' "$new" | cut -f1)
   done
 
   measure_fixed() {
-    local total=$header_overhead k=0
+    local inc_probe_hdr=${1:-1} total=$header_overhead k=0 eff_probe_hdr=""
+    if [ "$inc_probe_hdr" -eq 1 ]; then eff_probe_hdr=$probe_header; fi
     while [ "$k" -lt "${#peer_blocks[@]}" ]; do
       if [ "$k" -gt 0 ]; then total=$((total + 1)); fi
       total=$((total + $(byte_len "${peer_blocks[$k]}") + 1))
       k=$((k + 1))
     done
-    if [ "${#peer_blocks[@]}" -gt 0 ] && [ -n "${blocked_section}${probe_header}${alert_section}" ]; then
+    if [ "${#peer_blocks[@]}" -gt 0 ] && [ -n "${blocked_section}${eff_probe_hdr}${alert_section}" ]; then
       total=$((total + 1))
     fi
-    total=$((total + $(byte_len "$blocked_section") + $(byte_len "$probe_header") + $(byte_len "$flagged_section") + $(byte_len "$alert_section")))
+    total=$((total + $(byte_len "$blocked_section") + $(byte_len "$eff_probe_hdr") + $(byte_len "$flagged_section") + $(byte_len "$alert_section")))
     printf '%s\n' "$total"
   }
 
-  fixed_bytes=$(measure_fixed)
+  # Reserve cap budget by urgency tier first: routine probes (fresh or deferred) never evict urgent peers.
+  if [ "$has_flagged" -eq 1 ] || [ "$has_urgent_normal" -eq 1 ]; then
+    fixed_bytes=$(measure_fixed 1)
+  else
+    fixed_bytes=$(measure_fixed 0)
+  fi
 
   while [ "${#peers[@]}" -gt 0 ]; do
-    local needed=$fixed_bytes
-    if [ "$has_normal" -eq 1 ]; then
-      if [ "$((fixed_bytes + total_normal))" -le "$notice_max_bytes" ]; then
-        needed=$((fixed_bytes + total_normal))
+    local needed=$fixed_bytes drop_idx=-1 pk=0
+    local -a np=() npf=() npb=()
+    if [ "$has_urgent_normal" -eq 1 ]; then
+      if [ "$((fixed_bytes + urgent_total_normal))" -le "$notice_max_bytes" ]; then
+        needed=$((fixed_bytes + urgent_total_normal))
       else
-        needed=$((fixed_bytes + min_normal))
+        needed=$((fixed_bytes + urgent_min_normal))
       fi
     fi
     if [ "$needed" -le "$notice_max_bytes" ]; then break; fi
-    if [ "${#peers[@]}" -eq 1 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$has_normal" -eq 0 ]; then
+    if [ "${#peers[@]}" -eq 1 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$has_urgent_normal" -eq 0 ]; then
       break
     fi
-    local last_idx=$((${#peers[@]} - 1))
-    unset "peers[$last_idx]" "peer_files[$last_idx]" "peer_blocks[$last_idx]"
-    fixed_bytes=$(measure_fixed)
+    # Prefer evicting a trailing routine forwarded peer over an urgent peer.
+    pk=$((${#peers[@]} - 1))
+    while [ "$pk" -ge 0 ]; do
+      if ! peer_is_urgent "${peer_files[$pk]}"; then drop_idx=$pk; break; fi
+      pk=$((pk - 1))
+    done
+    if [ "$drop_idx" -lt 0 ]; then drop_idx=$((${#peers[@]} - 1)); fi
+    pk=0
+    while [ "$pk" -lt "${#peers[@]}" ]; do
+      if [ "$pk" -ne "$drop_idx" ]; then
+        np+=("${peers[$pk]}")
+        npf+=("${peer_files[$pk]}")
+        npb+=("${peer_blocks[$pk]}")
+      fi
+      pk=$((pk + 1))
+    done
+    peers=(${np[@]+"${np[@]}"})
+    peer_files=(${npf[@]+"${npf[@]}"})
+    peer_blocks=(${npb[@]+"${npb[@]}"})
+    if [ "$has_flagged" -eq 1 ] || [ "$has_urgent_normal" -eq 1 ]; then
+      fixed_bytes=$(measure_fixed 1)
+    else
+      fixed_bytes=$(measure_fixed 0)
+    fi
   done
 
-  rem=$((notice_max_bytes - fixed_bytes))
+  if [ "$has_flagged" -eq 0 ] && [ "$has_urgent_normal" -eq 0 ] && [ -n "$probe_header" ]; then
+    routine_hdr_extra=$(($(measure_fixed 1) - fixed_bytes))
+  fi
+  rem=$((notice_max_bytes - fixed_bytes - routine_hdr_extra))
   if [ "$rem" -lt 0 ]; then rem=0; fi
   if [ "$has_normal" -eq 1 ] && [ "$total_normal" -gt "$rem" ] && [ "$min_normal" -gt "$rem" ]; then
     i=0
@@ -1480,7 +2009,9 @@ $(printf '%s\n' "$new" | cut -f1)
         else
           this_min=${p_ptr_len[$j]}
         fi
-        future_min=$((future_min + this_min))
+        if [ "${p_urgent[$i]}" -eq 0 ] || [ "${p_urgent[$j]}" -eq 1 ]; then
+          future_min=$((future_min + this_min))
+        fi
         if [ -n "${p_flagged[$j]}" ] || [ -n "${batch_probe_alerts[$j]}" ]; then
           mandatory_future_min=$((mandatory_future_min + this_min))
         fi
@@ -1541,7 +2072,13 @@ ${ptr}"
         kept_probes=$((kept_probes + 1))
         keep_idxs+=("$i")
       else
-        restore_probe_run "$p_run" "$p_dir" "${batch_probe_prev_lasts[$i]}"
+        if [ "${batch_probe_from_digest[$i]:-}" = 1 ]; then
+          [ -z "$p_run" ] || rm -rf "$p_run"
+        elif [ "${p_urgent[$i]}" -eq 0 ] && save_probe_entry_to_digest "$i" "$(date +%s)"; then
+          :
+        else
+          restore_probe_run "$p_run" "$p_dir" "${batch_probe_prev_lasts[$i]}"
+        fi
         batch_probe_runs[i]=""
         any_deferred=1
       fi
@@ -1578,7 +2115,7 @@ ${ptr}"
 # earlier version's sender left in the claim's peerMessage moves into the mailbox first, ahead of the rest, from one read
 # of the slot so its id and text are one message's, and only once: not while a file or a finished delivery already has its id.
 next_peers() {
-  local slot slot_id f id found="" total_bytes=0 block blen LC_ALL=C
+  local mode=${1:-} slot slot_id f id found="" total_bytes=0 block blen LC_ALL=C
   peers=() peer_files=()
   slot=$(jq -c '.peerMessage // empty' "$record" 2>/dev/null)
   slot_id=$(printf '%s' "$slot" | jq -r '.id // empty' 2>/dev/null)
@@ -1609,6 +2146,7 @@ next_peers() {
         continue
         ;;
     esac
+    if [ "$mode" = urgent-only ] && ! peer_is_urgent "$f"; then continue; fi
     if [ "$runtime" = claude ] && ! claude_peer_ready "$id"; then continue; fi
     if [ "${#peers[@]}" -ge "$max_batch_peers" ]; then break; fi
     if ! block=$(format_peer_block "$id" "$f"); then break; fi
@@ -1618,6 +2156,18 @@ next_peers() {
     peer_files+=("$f")
     total_bytes=$((total_bytes + blen))
   done
+}
+mailbox_has_urgent_peer() {
+  local f id LC_ALL=C
+  for f in "$mailbox"/[0-9]*.json; do
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    id=$(jq -r '.id // empty' "$f" 2>/dev/null)
+    case $id in '' | *[!A-Za-z0-9-]*) continue ;; esac
+    peer_is_urgent "$f" || continue
+    if [ "$runtime" = claude ] && ! claude_peer_ready "$id"; then continue; fi
+    return 0
+  done
+  return 1
 }
 
 # finish_peer <id> [locked]: its delivery is done. The file goes only now; the claim's copy is cleared under the
@@ -1769,11 +2319,18 @@ deliver_pending() {
     for pdir in "$pending/probes"/*; do
       [ -d "$pdir/run" ] || continue
       commit_staged_probe "$pdir" "$pdir/run" || return 1
+      rm -rf "$digest_dir/probes/$(basename "$pdir")" 2>/dev/null || true
     done
   fi
   # Backward-compat fallback for single-probe pending notices staged before upgrade.
   if [ -d "$pending/probe" ]; then
     commit_staged_probe "$pending" "$pending/probe" || return 1
+  fi
+  if [ -s "$pending/peers" ] || [ -s "$pending/peer" ]; then
+    rm -f "$digest_dir/peers-waiting" 2>/dev/null || true
+  fi
+  if [ -d "$digest_dir" ] && ! digest_has_items; then
+    rm -rf "$digest_dir" 2>/dev/null || true
   fi
   rm -rf "$pending"
 }
@@ -1874,6 +2431,8 @@ while still_holds_role; do
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peers
   reset_batch_probes
+  # Recover any interrupted digest replacement before running probes so a due quiet sweep cannot commit ahead of it.
+  revalidate_digest
   custom_elapsed=0
   # Run all due fast local probes first (even when peers or blocked sessions are present) with fast_probe_timeout,
   # then run a due slow custom probe only when neither waiting.sh nor a fast probe reported a human blocker.
@@ -1939,9 +2498,17 @@ EOF
           probe_news="" probe_alert="" probe_told=""
         fi
       fi
-      # Reporting probes join the same wake; quiet ones commit immediately.
+      # Reporting probes join the same wake; quiet ones commit immediately unless a deferred digest entry
+      # for this source still holds undelivered items whose bookmarks must not advance ahead of delivery.
       if [ -n "$probe_news" ] || [ -n "$probe_alert" ]; then
+        if [ "$source" = codex ]; then
+          merge_deferred_codex_probe
+        fi
+        merge_bookmarkless_deferred "$source" "$run_cmd"
         append_batch_probe "$source" "$run_cmd"
+      elif [ -d "$digest_dir/probes/$source/run" ]; then
+        rm -rf "$probe_run"
+        probe_run=""
       else
         commit_probe || true
         probe_run=""
@@ -1954,8 +2521,47 @@ EOF
   if [ -z "$now" ] && [ -z "$new" ] && ! has_fast_human_block; then
     run_source custom
   fi
-  if [ -n "$new" ] || [ "${#peers[@]}" -gt 0 ] || [ "${#batch_probe_sources[@]}" -gt 0 ]; then
-    # Optional short burst debounce when a fast trigger fired without a slow custom probe already running longer.
+  revalidate_digest
+  has_urgent_peers=0 has_routine_peers=0 has_urgent_probe=0 is_urgent=0 digest_wake=0
+  for pf in ${peer_files[@]+"${peer_files[@]}"}; do
+    if peer_is_urgent "$pf"; then has_urgent_peers=1; break; fi
+  done
+  # Never starve an urgent peer sitting behind routine forwarded probe messages (count or byte cap).
+  if [ "$has_urgent_peers" -eq 0 ] && [ "${#peers[@]}" -gt 0 ] && mailbox_has_urgent_peer; then
+    next_peers urgent-only
+    if [ "${#peers[@]}" -gt 0 ]; then has_urgent_peers=1; fi
+  fi
+  if [ "${#peers[@]}" -gt 0 ] && [ "$has_urgent_peers" -eq 0 ]; then has_routine_peers=1; fi
+  i_u=0
+  while [ "$i_u" -lt "${#batch_probe_sources[@]}" ]; do
+    if batch_probe_is_urgent "$i_u"; then has_urgent_probe=1; break; fi
+    i_u=$((i_u + 1))
+  done
+  if [ -n "$new" ] || [ "$has_urgent_peers" -eq 1 ] || [ "$has_urgent_probe" -eq 1 ]; then
+    is_urgent=1
+  fi
+  d_every=$(digest_every_sec)
+  now_ts=$(date +%s)
+  if [ "$is_urgent" -eq 0 ] && { [ "${#batch_probe_sources[@]}" -gt 0 ] || [ "$has_routine_peers" -eq 1 ] || digest_has_items; }; then
+    if [ "$d_every" -gt 0 ] && ! digest_is_due "$now_ts" "$d_every"; then
+      if [ "${#batch_probe_sources[@]}" -gt 0 ] || [ "$has_routine_peers" -eq 1 ]; then
+        if ! save_batch_to_digest "$now_ts" "$has_routine_peers"; then
+          cleanup_batch_probes
+        fi
+        peers=() peer_files=()
+      fi
+    else
+      digest_wake=1
+      if [ "$d_every" -eq 0 ]; then digest_wake=0; fi
+      load_deferred_probes
+      # Drop stale peers-waiting marker if no mailbox peers remain when digest flushes.
+      if [ "${#peers[@]}" -eq 0 ] && [ -e "$digest_dir/peers-waiting" ]; then
+        rm -f "$digest_dir/peers-waiting"
+        digest_has_items || rm -rf "$digest_dir"
+      fi
+    fi
+  elif [ "$is_urgent" -eq 1 ]; then
+    # Optional short burst debounce when a fast urgent trigger fired without a slow custom probe already running longer.
     if coalesce_enabled && awk -v e="$custom_elapsed" -v c="$coalesce_sec" 'BEGIN { exit !(e + 0 <= c + 0) }'; then
       sleep "$coalesce_sec"
       if ! still_holds_role || ! holds_lock || orphaned "$$" "$parent_pid"; then
@@ -1979,10 +2585,34 @@ EOF
       fi
       new=$( { printf '%s\n' "$new"; printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
       next_peers
+      if [ "$has_urgent_peers" -eq 1 ]; then
+        co_has_urg=0
+        for pf in ${peer_files[@]+"${peer_files[@]}"}; do
+          if peer_is_urgent "$pf"; then co_has_urg=1; break; fi
+        done
+        if [ "$co_has_urg" -eq 0 ] && mailbox_has_urgent_peer; then
+          next_peers urgent-only
+        fi
+      fi
       filter_replaced_custom_probes
-      if [ -z "$new" ] && [ "${#peers[@]}" -eq 0 ] && [ "${#batch_probe_sources[@]}" -eq 0 ]; then
-        sleep "$tick"
-        continue
+    fi
+    load_deferred_probes
+  fi
+  if [ -n "$new" ] || [ "${#peers[@]}" -gt 0 ] || [ "${#batch_probe_sources[@]}" -gt 0 ]; then
+    # Pack urgent probes ahead of routine probes so urgent output always gets byte-cap priority.
+    if [ "${#batch_probe_sources[@]}" -gt 1 ]; then
+      urg_idxs=() rtn_idxs=()
+      i_p=0
+      while [ "$i_p" -lt "${#batch_probe_sources[@]}" ]; do
+        if [ "${batch_probe_from_digest[$i_p]:-}" != 1 ] && batch_probe_is_urgent "$i_p"; then
+          urg_idxs+=("$i_p")
+        else
+          rtn_idxs+=("$i_p")
+        fi
+        i_p=$((i_p + 1))
+      done
+      if [ "${#urg_idxs[@]}" -gt 0 ] && [ "${#rtn_idxs[@]}" -gt 0 ]; then
+        compact_batch_probes ${urg_idxs[@]+"${urg_idxs[@]}"} ${rtn_idxs[@]+"${rtn_idxs[@]}"}
       fi
     fi
     if ! prepare_notice; then
@@ -1993,7 +2623,11 @@ EOF
     if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
       # Staged once, then committed under the repository lock for the claim this watch serves once it has the notice;
       # the block and probe bookmarks advance only then, and until then it stays staged for the next pass.
+      staged_sources=(${batch_probe_sources[@]+"${batch_probe_sources[@]}"})
+      staged_had_peers=0
+      [ "${#peers[@]}" -eq 0 ] || staged_had_peers=1
       if stage_delivery; then
+        prune_digest "$staged_had_peers" ${staged_sources[@]+"${staged_sources[@]}"}
         rm -f "$blocked_backlog"
         deliver_pending || true
       fi
@@ -2010,7 +2644,12 @@ EOF
         mark_peer_attempt "$p_id"
       done
       commit_blocked
-      commit_batch_probes || true
+      committed_sources=(${batch_probe_sources[@]+"${batch_probe_sources[@]}"})
+      committed_had_peers=0
+      [ "${#peers[@]}" -eq 0 ] || committed_had_peers=1
+      if commit_batch_probes; then
+        prune_digest "$committed_had_peers" ${committed_sources[@]+"${committed_sources[@]}"}
+      fi
       exit 2
     fi
   fi

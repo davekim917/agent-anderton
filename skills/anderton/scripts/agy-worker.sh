@@ -67,14 +67,15 @@ id=$(jq -r '"\(.pane) \(.startedAt)"' "$record")
 bookmark="agy-$name.json"
 saved=$(jq -c --arg id "$id" 'select(.id == $id)' "$ANDERTON_PROBE_STATE/$bookmark" 2>/dev/null) || saved=""
 # The turn last told, by its log entry and by herdr's number for it; whether it was seen working since, or running at
-# all; since when it has been idle with no end of turn to show for it; and how it left.
-IFS=$'\x1f' read -r told seq worked up seen left <<EOF
-$(jq -rn --argjson s "${saved:-null}" '$s // {} | [.told, .seq, .worked, .up, .seen, .left] | map(. // "") | join("\u001f")')
+# all; since when it has been idle with no end of turn to show for it; how it left; and the report kind (RESULT,
+# QUESTION, BLOCKED, ANSWER, or empty) of the ended turn so watch.sh can classify milestone vs routine turn-ends.
+IFS=$'\x1f' read -r told seq worked up seen left kind <<EOF
+$(jq -rn --argjson s "${saved:-null}" '$s // {} | [.told, .seq, .worked, .up, .seen, .left, .kind] | map(. // "") | join("\u001f")')
 EOF
 save() {
   local now
-  now=$(jq -nc --arg id "$id" --arg told "$told" --arg seq "$seq" --arg worked "$worked" --arg up "$up" --arg seen "$seen" --arg left "$left" \
-    '{id: $id, told: $told, seq: $seq, worked: $worked, up: $up, seen: $seen, left: $left}')
+  now=$(jq -nc --arg id "$id" --arg told "$told" --arg seq "$seq" --arg worked "$worked" --arg up "$up" --arg seen "$seen" --arg left "$left" --arg kind "$kind" \
+    '{id: $id, told: $told, seq: $seq, worked: $worked, up: $up, seen: $seen, left: $left, kind: $kind}')
   [ "$now" = "$saved" ] || printf '%s\n' "$now" > "$ANDERTON_PROBE_STAGE/$bookmark"
 }
 launching=$(jq -r --argjson s "$launch_seconds" '(.startedAt // "" | fromdateiso8601? // 0) as $at | if .agyLaunchPid == null and now - $at < $s then 1 else empty end' "$record")
@@ -94,10 +95,10 @@ left="" up=1 was=$seen
 [ -n "$saved" ] || worked=1
 case $agy_status in
   idle | done) ;;
-  working | blocked) worked=1 seen=""; save; exit 0 ;;
+  working | blocked) worked=1 seen="" kind=""; save; exit 0 ;;
   *) exit 0 ;;
 esac
-newest=none busy=""
+newest=none busy="" log=""
 if log=$(newest_turn); then
   IFS=$'\x1f' read -r newest busy <<EOF
 $(printf '%s' "$log" | jq -r '[.id, if .busy then "1" else "" end] | join("\u001f")')
@@ -115,6 +116,10 @@ elif [ -n "$worked" ] || [ "$agy_seq" != "$seq" ]; then
   if [ "$(( $(date +%s) - ${seen##* } ))" -ge "$idle_wait" ] && [ "$was" = "$seen" ]; then ended=1; fi
 fi
 if [ -n "$ended" ]; then
+  kind=""
+  if [ "$newest" != none ] && [ -n "$log" ]; then
+    kind=$(printf '%s' "$log" | jq -r '.text // empty' | "$anderton_scripts/claude-worker.py" report-kind 2>/dev/null) || kind=""
+  fi
   told=$newest seq=$agy_seq worked="" seen=""
   echo "agy worker $name ended a turn; read it with worker.sh output $name."
 fi
