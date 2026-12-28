@@ -251,6 +251,14 @@ if [ -n "$probe_set" ]; then
 else
   kept=$(jq -c '.probe // null' "${record:-/dev/null}" 2>/dev/null || true)
 fi
+# A probed agy role requires the schedule PreToolUse timer-gate hook in hooks.json; unprobed roles keep legacy compatibility.
+if [ "$provider" = agy ] && [ "$kept" != null ] && [ -n "$kept" ]; then
+  if ! out=$(HOME=$agy_home "$anderton_scripts/agy-hooks.sh" check --require-timer-gate "${workspaces[@]}" 2>&1); then
+    echo "$out
+A probed agy role requires the schedule timer-gate hook; upgrade hooks.json and restart agy, or claim with --no-probe." >&2
+    exit 1
+  fi
+fi
 # Digest pacing belongs to the role too: a rebind, take-over or plain re-claim keeps any explicit setting.
 old_digest=$(jq -r 'if has("digestEvery") and (.digestEvery | type) == "number" then (.digestEvery | floor | tostring) else "" end' "${record:-/dev/null}" 2>/dev/null || true)
 if [ -n "$digest_set" ]; then

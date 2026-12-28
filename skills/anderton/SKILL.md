@@ -249,14 +249,15 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
      failing: routing`. A flagged item is never your news: hand it to its owner with `role-message.sh` (the
      repository's Anderton when its owner is unknown or in another workgroup), and never report it to the user. The maps, and
      what a key matches, are listed by `scripts/owner.sh -h`.
-   **Never arm a self-polling timer on a probed role — across every runtime.** Both Claude Code
-   session crons (`CronCreate`; delete any existing one with `CronDelete` once the probe is set) and
-   **`agy`'s `schedule` tool** (both one-shot `DurationSeconds` self-poll loops and recurring
-   `CronExpression` sweep timers) are forbidden whenever a claim has a `--probe`. An Anderton with a
-   probe stays asleep until `watch.sh` wakes it — never arm a self-timer that prints "Quiet." and
-   re-arms itself; any missing source belongs in the zero-token shell probe, not an LLM timer.
-   `PreToolUse` hooks enforce this structurally (`timer-gate.sh` on `CronCreate` in Claude Code;
-   `watch.sh --agy-timer-gate` on `schedule` in agy).
+   **Never arm a self-polling timer on a probed role — across every runtime.** Whenever a claim has a
+   `--probe`, recurring timers (`CronCreate` without `recurring: false`; delete any existing one with
+   `CronDelete`, and **`agy`'s `schedule` tool** with `CronExpression`) are always forbidden, and
+   one-shot timers (`CronCreate` with `recurring: false` or `agy`'s `schedule` with `DurationSeconds`)
+   must never be used to self-poll, sweep, check status, print "Quiet.", or chain-rearm themselves
+   without a new human turn. Genuine one-shot deadline reminders requested by the user (e.g., reminding
+   the user at noon about a decision or sign-off) remain allowed; any missing source belongs in the
+   zero-token shell probe, not an LLM timer. `PreToolUse` hooks enforce this structurally
+   (`timer-gate.sh` on `CronCreate` in Claude Code; `watch.sh --agy-timer-gate` on `schedule` in agy).
 
    **Answer a Claude worker's permission prompt from your tab**, so the user never has to
    switch to it. This needs a Claude Code Anderton: under Codex or agy, `prompt.sh` refuses,

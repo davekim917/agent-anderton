@@ -88,7 +88,12 @@ chmod +x "$fake_bin/waiting.sh"
 cat > "$fake_bin/worker.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = sweep ]; then
-  if [ -n "${FAKE_REAL_AGY_RECORD:-}" ]; then
+  if [ -n "${FAKE_REAL_AGY_RECORDS_FILE:-}" ] && [ -f "$FAKE_REAL_AGY_RECORDS_FILE" ]; then
+    while IFS= read -r _r; do
+      [ -n "$_r" ] || continue
+      "$(dirname "$0")/agy-worker.sh" sweep "$_r"
+    done < "$FAKE_REAL_AGY_RECORDS_FILE"
+  elif [ -n "${FAKE_REAL_AGY_RECORD:-}" ]; then
     "$(dirname "$0")/agy-worker.sh" sweep "$FAKE_REAL_AGY_RECORD"
   fi
   if [ -f "${FAKE_CODEX_OUT:-}" ]; then
@@ -356,6 +361,23 @@ run_codex_watch_until 40 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_M
 assert_ok "(2) tight byte cap keeps urgent peer and leaves deferred digest probe intact" \
   eval '[ -f "$pending/message" ] && grep -qF "DEPLOY: must not be evicted by digest" "$pending/message" && [ -d "$digest_dir/probes/custom/run" ]'
 
+# Tight notice cap when a fresh 900-byte routine probe is due on the same pass as a direct DEPLOY: peer
+# must still ship DEPLOY: within the cap without advancing the routine probe's bookmark.
+reset_state
+same_pass_cap=$(( $(printf '%s' "$fake_bin" | wc -c | tr -d ' ') + 240 ))
+write_codex_claim "$(jq -nc --arg c "$work/big-routine.sh" '{command:$c, every:60}')" 300
+put_peer "tight-same-pass" "DEPLOY: same-pass urgent peer" null
+run_codex_watch_until 40 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$same_pass_cap" FAKE_NOTICE_ACK=0 || true
+check_2_same_pass_cap() {
+  local bytes
+  [ -f "$pending/message" ] || return 1
+  bytes=$(wc -c < "$pending/message" | tr -d ' ')
+  grep -qF "DEPLOY: same-pass urgent peer" "$pending/message" &&
+    [ "$bytes" -le "$same_pass_cap" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/big-bm" ]
+}
+assert_ok "(2) tight byte cap with same-pass fresh routine probe keeps DEPLOY: peer within cap and holds routine bookmark" check_2_same_pass_cap
+
 # Real owner.sh claim-request output preserves [key <project>] [urgent] intact -> still wakes immediately!
 reset_state
 mkdir -p "$work/proj-maps/rocket"
@@ -437,17 +459,24 @@ mkdir -p "$agy_bin"
 cat > "$agy_bin/herdr" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1 $2 $3" = "agent get w5:p1" ]; then
-  if [ -e "$FAKE_AGY_EXITED" ]; then
+  if [ -e "${FAKE_AGY_EXITED:-/nonexistent}" ]; then
     jq -nc '{error:{code:"agent_not_found"}}'
     exit 1
   else
     jq -nc --arg dir "$FAKE_AGY_DIR" --arg seq "${FAKE_AGY_SEQ:-1}" \
-      '{result:{agent:{agent:"agy",agent_status:"idle",pane_id:"w5:p1",cwd:$dir,agent_session:{value:"conv-agy-pace"},completion_seq:($seq|tonumber),state_change_seq:($seq|tonumber)}}}'
+      --arg status "${FAKE_AGY_STATUS_1:-idle}" --arg conv "${FAKE_AGY_CONV_1:-conv-agy-pace}" \
+      '{result:{agent:{agent:"agy",agent_status:$status,pane_id:"w5:p1",cwd:$dir,agent_session:{value:$conv},completion_seq:($seq|tonumber),state_change_seq:($seq|tonumber)}}}'
   fi
   exit 0
 fi
-if [ "$1 $2 $3" = "pane get w5:p1" ]; then
-  jq -nc '{result:{pane:{pane_id:"w5:p1"}}}'
+if [ "$1 $2 $3" = "agent get w5:p2" ]; then
+  jq -nc --arg dir "$FAKE_AGY_DIR" --arg seq "${FAKE_AGY_SEQ_2:-0}" \
+    --arg status "${FAKE_AGY_STATUS_2:-working}" --arg conv "${FAKE_AGY_CONV_2:-conv-agy-b}" \
+    '{result:{agent:{agent:"agy",agent_status:$status,pane_id:"w5:p2",cwd:$dir,agent_session:{value:$conv},completion_seq:($seq|tonumber),state_change_seq:($seq|tonumber)}}}'
+  exit 0
+fi
+if [ "$1 $2 $3" = "pane get w5:p1" ] || [ "$1 $2 $3" = "pane get w5:p2" ]; then
+  jq -nc --arg p "$3" '{result:{pane:{pane_id:$p}}}'
   exit 0
 fi
 exit 1
@@ -498,6 +527,61 @@ assert_ok "(3) agy worker exit wakes immediately under digestEvery=300" \
   eval '[ -f "$pending/message" ] && grep -qF "agy worker agy-pace exited:" "$pending/message"'
 rm -f "$agy_worker_rec" "$work/agy-exited-flag"
 
+# Two agy workers sharing the codex probe source: agy-a ends a routine turn (deferred), then resumes working
+# while agy-b finishes with QUESTION:. The urgent wake must merge agy-a's deferred turn with agy-b's QUESTION:.
+reset_state
+agy_a_rec="$CLAUDE_CONFIG_DIR/anderton/workers/agy-a.json"
+agy_b_rec="$CLAUDE_CONFIG_DIR/anderton/workers/agy-b.json"
+agy_a_log="$HOME/.gemini/antigravity-cli/brain/conv-agy-a/.system_generated/logs/transcript_full.jsonl"
+agy_b_log="$HOME/.gemini/antigravity-cli/brain/conv-agy-b/.system_generated/logs/transcript_full.jsonl"
+mkdir -p "$(dirname "$agy_a_log")" "$(dirname "$agy_b_log")"
+jq -nc --arg root "$repo_root" --arg dir "$repo_root" --arg sock "$work/herdr.sock" \
+  '{name:"agy-a", root:$root, dir:$dir, provider:"agy", launcher:"herdr", pane:"w5:p1", socket:$sock, agyInstance:"conv-agy-a", spawnerScope:null, startedAt:"2026-01-01T00:00:00Z"}' \
+  > "$agy_a_rec"
+jq -nc --arg root "$repo_root" --arg dir "$repo_root" --arg sock "$work/herdr.sock" \
+  '{name:"agy-b", root:$root, dir:$dir, provider:"agy", launcher:"herdr", pane:"w5:p2", socket:$sock, agyInstance:"conv-agy-b", spawnerScope:null, startedAt:"2026-01-01T00:00:00Z"}' \
+  > "$agy_b_rec"
+printf '%s\n%s\n' "$agy_a_rec" "$agy_b_rec" > "$FAKE_WORKERS_LIST"
+write_codex_claim null 300
+
+printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:01Z","content":"Routine progress on worker A."}' > "$agy_a_log"
+: > "$agy_b_log"
+PATH="$agy_bin:$PATH" FAKE_AGY_DIR="$repo_root" FAKE_AGY_CONV_1="conv-agy-a" FAKE_AGY_STATUS_1="idle" FAKE_AGY_SEQ=1 \
+  FAKE_AGY_CONV_2="conv-agy-b" FAKE_AGY_STATUS_2="working" FAKE_AGY_SEQ_2=0 \
+  FAKE_REAL_AGY_RECORDS_FILE="$FAKE_WORKERS_LIST" \
+  run_codex_watch_until 25 digest_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(3) agy-a routine turn defers into codex digest without committing bookmarks" \
+  eval '[ ! -d "$pending" ] && grep -qF "agy worker agy-a ended a turn" "$digest_dir/probes/codex/news" && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-a.json" ]'
+
+printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:02Z","content":"QUESTION: which branch for worker B?"}' > "$agy_b_log"
+rm -f "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/last"
+PATH="$agy_bin:$PATH" FAKE_AGY_DIR="$repo_root" FAKE_AGY_CONV_1="conv-agy-a" FAKE_AGY_STATUS_1="working" FAKE_AGY_SEQ=1 \
+  FAKE_AGY_CONV_2="conv-agy-b" FAKE_AGY_STATUS_2="idle" FAKE_AGY_SEQ_2=1 \
+  FAKE_REAL_AGY_RECORDS_FILE="$FAKE_WORKERS_LIST" \
+  run_codex_watch_until 40 pending_and_digest_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+check_3_two_workers_merge() {
+  [ -f "$pending/message" ] &&
+    [ "$(grep -cF "agy worker agy-a ended a turn" "$pending/message")" -eq 1 ] &&
+    [ "$(grep -cF "agy worker agy-b ended a turn" "$pending/message")" -eq 1 ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-a.json" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-b.json" ]
+}
+assert_ok "(3) urgent agy-b QUESTION: wake preserves deferred agy-a routine turn even after agy-a resumes working" check_3_two_workers_merge
+
+PATH="$agy_bin:$PATH" FAKE_AGY_DIR="$repo_root" FAKE_AGY_CONV_1="conv-agy-a" FAKE_AGY_STATUS_1="working" FAKE_AGY_SEQ=1 \
+  FAKE_AGY_CONV_2="conv-agy-b" FAKE_AGY_STATUS_2="idle" FAKE_AGY_SEQ_2=1 \
+  FAKE_REAL_AGY_RECORDS_FILE="$FAKE_WORKERS_LIST" \
+  run_codex_watch_until 40 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
+check_3_two_workers_ack() {
+  [ ! -d "$pending" ] &&
+    [ "$(jq -r '.told' "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-a.json")" = "1@2026-01-01T00:00:01Z" ] &&
+    [ "$(jq -r '.seq' "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-a.json")" = "1" ] &&
+    [ "$(jq -r '.worked' "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-a.json")" = "1" ] &&
+    [ "$(jq -r '.kind' "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/agy-agy-b.json")" = "QUESTION" ]
+}
+assert_ok "(3) ack commits merged agy-a bookmark (told + worked) and agy-b QUESTION bookmark" check_3_two_workers_ack
+rm -f "$agy_a_rec" "$agy_b_rec"
+
 # ---------------------------------------------------------------------------
 # 4. Digest flushes all accumulated routine items in 1 wake after --digest-every,
 #    with crash-during-wait and crash-before-ack replay safety
@@ -512,12 +596,10 @@ chmod +x "$work/digest-custom.sh"
 write_codex_claim "$(jq -nc --arg c "$work/digest-custom.sh" '{command:$c, every:60}')" 2
 printf 'Worker w1 has been idle 25m since its last report and is not closed.\n' > "$FAKE_FINISHED_OUT"
 
-# First watch saves items to $digest_dir, then exits (simulating crash mid-digest-window).
 run_codex_watch_until 25 digest_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
 assert_ok "(4) routine items saved to digest queue before interval elapses (pre-crash)" \
   eval '[ ! -d "$pending" ] && [ -f "$digest_dir/since" ] && [ -d "$digest_dir/probes/custom/run" ] && [ -d "$digest_dir/probes/finished/run" ]'
 
-# Sleep past 2s digest interval, start a fresh watch -> flushes BOTH into 1 digest wake, still pre-ack!
 sleep 2.2
 run_codex_watch_until 40 pending_and_digest_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
 check_4_flush() {
@@ -599,6 +681,35 @@ run_codex_watch_until 15 digest_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 
 assert_ok "(4) crash recovery removes stray .old dir, repairs missing since, and never commits corrupt empty digest entry" \
   eval '[ -s "$digest_dir/since" ] && [ ! -e "$digest_dir/probes/custom.old" ] && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe/bookmarks/corrupt-bm" ]'
 
+# Mid-replacement crash (live probes/custom moved to .old.<pid>.custom before .save.* took its place) recovers .old.*
+# instead of deleting it, delivers the deferred item, and commits its bookmark only on ack.
+reset_state
+write_codex_claim "$(jq -nc --arg c "$work/digest-custom.sh" '{command:$c, every:3600}')" 2
+mkdir -p "$CLAUDE_CONFIG_DIR/anderton/$key.probe" "$digest_dir/probes" \
+  "$digest_dir/.old.99999.custom/run/stage" "$digest_dir/.save.aborted/run"
+printf '%s\n' "$(date +%s)" > "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last"
+printf '1\n' > "$digest_dir/since"
+printf 'bm-old-recover\n' > "$digest_dir/.old.99999.custom/run/stage/crash-old-bm"
+printf 'Recovered routine line from .old\n' > "$digest_dir/.old.99999.custom/run/out"
+printf '%s' "$CLAUDE_CONFIG_DIR/anderton/$key.probe" > "$digest_dir/.old.99999.custom/probe-dir"
+printf 'Recovered routine line from .old' > "$digest_dir/.old.99999.custom/news"
+printf 'Recovered routine line from .old' > "$digest_dir/.old.99999.custom/told"
+: > "$digest_dir/.old.99999.custom/flagged"
+: > "$digest_dir/.old.99999.custom/flagged-set"
+: > "$digest_dir/.old.99999.custom/alert"
+: > "$digest_dir/.old.99999.custom/why"
+printf '1' > "$digest_dir/.old.99999.custom/commit"
+printf '%s' "$work/digest-custom.sh" > "$digest_dir/.old.99999.custom/probe-cmd"
+printf '0' > "$digest_dir/.old.99999.custom/routed"
+printf '' > "$digest_dir/.old.99999.custom/prev-last"
+printf '1' > "$digest_dir/.old.99999.custom/has-stage"
+run_codex_watch_until 40 pending_and_digest_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(4) crash between replacement renames recovers .old.* entry and holds bookmark pre-ack" \
+  eval '[ -f "$pending/message" ] && grep -qF "Recovered routine line from .old" "$pending/message" && [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/crash-old-bm" ]'
+run_codex_watch_until 40 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
+assert_ok "(4) ack of recovered .old.* digest wake commits its bookmark" \
+  eval '[ ! -d "$pending" ] && [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/crash-old-bm" ]'
+
 # ---------------------------------------------------------------------------
 # 5. --digest-every 0 (and ANDERTON_DIGEST_EVERY=0) disables deferral
 # ---------------------------------------------------------------------------
@@ -662,11 +773,9 @@ jq -nc --arg root "$repo_root" --arg sid "$agy_sid" --argjson apid "$p_agy" --ar
 (trap - EXIT; exec env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 "$fake_bin/watch.sh" --agy "$claim") > "$work/agy-pace.out" 2>&1 &
 awp=$!
 sleepers="$sleepers $awp"
-# Should save to digest within ~1s without staging $agy_pending yet.
 for _ in $(seq 1 10); do [ -f "$digest_dir/since" ] && break; sleep 0.1; done
 agy_deferred_ok=0
 if [ -f "$digest_dir/since" ] && [ ! -d "$agy_pending" ]; then agy_deferred_ok=1; fi
-# Wait for digest interval (2s) to elapse and stage $agy_pending.
 for _ in $(seq 1 40); do [ -f "$agy_pending/message" ] && break; sleep 0.1; done
 check_6_agy_stage() {
   [ "$agy_deferred_ok" -eq 1 ] &&
@@ -703,14 +812,44 @@ compact_non=$(jq -nc --arg sid "unrelated-session" --arg cwd "$repo_root" '{sess
   "$scripts/watch.sh" --claude-compact 2>&1)
 assert_ok "(7) watch.sh --claude-compact prints nothing for non-Anderton sessions" test -z "$compact_non"
 
-# 7b. Claude timer-gate.sh refuses CronCreate on probed Anderton, allows unprobed Anderton and non-Anderton.
+# 7b. Claude timer-gate.sh refuses recurring CronCreate, polling one-shots, and chained re-arming one-shots
+# without a new human turn, while allowing genuine one-shot deadline reminders and unprobed roles.
+printf '%s\n' '{"type":"user","uuid":"u1","message":{"role":"user","content":"Remind me at 4pm about sign-off"}}' > "$cl_transcript"
 set +e
-tg_probed=$(jq -nc --arg cwd "$repo_root" '{cwd:$cwd, tool_name:"CronCreate", tool_input:{cron:"*/5 * * * *"}}' |
+tg_probed=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
+  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"*/5 * * * *", prompt:"Remind me at 4pm"}}' |
   env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
 tg_probed_rc=$?
+tg_poll=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
+  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 16 * * *", recurring:false, prompt:"Check worker status and print Quiet if nothing new"}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_poll_rc=$?
+tg_oneshot=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
+  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 16 * * *", recurring:false, prompt:"Remind Dave at 4pm about release sign-off"}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_oneshot_rc=$?
+# A task-notification entry is not a human user turn, so a second one-shot on u1 is blocked as chained self-rearming.
+printf '%s\n' '{"type":"user","uuid":"n1","message":{"role":"user","content":"<task-notification>timer fired</task-notification>"}}' >> "$cl_transcript"
+tg_chain=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
+  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"5 16 * * *", recurring:false, prompt:"Remind Dave at 4:05pm about release sign-off"}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_chain_rc=$?
+printf '%s\n' '{"type":"user","uuid":"u2","message":{"role":"user","content":"Also remind me at 5pm"}}' >> "$cl_transcript"
+tg_next_turn=$(jq -nc --arg cwd "$repo_root" --arg t "$cl_transcript" \
+  '{cwd:$cwd, transcript_path:$t, tool_name:"CronCreate", tool_input:{cron:"0 17 * * *", recurring:false, prompt:"Remind Dave at 5pm"}}' |
+  env CLAUDE_PID="$p_cl" CLAUDE_CODE_SESSION_ID="$cl_sid" "$scripts/timer-gate.sh" 2>&1)
+tg_next_turn_rc=$?
 set -e
-assert_ok "(7) timer-gate.sh blocks CronCreate (exit 2) on probed Claude Anderton" \
+assert_ok "(7) timer-gate.sh blocks recurring CronCreate (exit 2) on probed Claude Anderton" \
   eval '[ "$tg_probed_rc" -eq 2 ] && printf "%s\n" "$tg_probed" | grep -qF "already has a --probe"'
+assert_ok "(7) timer-gate.sh blocks one-shot polling CronCreate (exit 2) on probed Claude Anderton" \
+  eval '[ "$tg_poll_rc" -eq 2 ] && printf "%s\n" "$tg_poll" | grep -qF "Genuine one-shot deadline reminders"'
+assert_ok "(7) timer-gate.sh allows genuine one-shot deadline reminder on probed Claude Anderton" \
+  eval '[ "$tg_oneshot_rc" -eq 0 ] && [ -z "$tg_oneshot" ]'
+assert_ok "(7) timer-gate.sh blocks chained self-rearming one-shot without a new human turn" \
+  eval '[ "$tg_chain_rc" -eq 2 ] && printf "%s\n" "$tg_chain" | grep -qF "without a new human turn"'
+assert_ok "(7) timer-gate.sh allows a new one-shot deadline reminder after a new human turn" \
+  eval '[ "$tg_next_turn_rc" -eq 0 ] && [ -z "$tg_next_turn" ]'
 
 jq 'del(.probe)' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
 set +e
@@ -721,11 +860,15 @@ set -e
 assert_ok "(7) timer-gate.sh allows CronCreate on unprobed Claude Anderton" \
   eval '[ "$tg_unprobed_rc" -eq 0 ] && [ -z "$tg_unprobed" ]'
 
-# 7c. agy --agy-timer-gate denies schedule on probed agy Anderton, returns {} for unprobed / other tools / non-holder.
+# 7c. agy --agy-timer-gate denies recurring CronExpression, polling one-shots, and chained re-arming one-shots,
+# while allowing genuine one-shot deadline reminders and unprobed / other tools / non-holder.
 mkdir -p "$work/agy-proc"
 cp "$(command -v bash)" "$work/agy-proc/agy"
 gate_sock="$work/gate-herdr.sock"
 : > "$gate_sock"
+gate_log="$HOME/.gemini/antigravity-cli/brain/conv-gate-1/.system_generated/logs/transcript_full.jsonl"
+mkdir -p "$(dirname "$gate_log")"
+printf '%s\n' '{"step_index":1,"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","content":"Remind me at 4pm about sign-off"}' > "$gate_log"
 run_under_agy() {
   local payload=$1
   (
@@ -740,9 +883,27 @@ run_under_agy() {
 jq -nc --arg root "$repo_root" --arg sid "agy-gate-1" --arg sock "$gate_sock" --arg cmd "$work/digest-custom.sh" \
   '{root:$root, scope:null, provider:"agy", sessionId:$sid, agyPid:1, agyStart:"0", pane:"w2:p1", socket:$sock, dir:$root, name:"lead-agy-gate", claimId:"claim-agy-gate", agyConversation:"conv-gate-1", probe:{command:$cmd, every:60}}' \
   > "$claim"
-agy_deny=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"check"}}}')
-assert_ok "(7) watch.sh --agy-timer-gate denies agy schedule on probed agy Anderton" \
-  eval '[ "$(printf "%s" "$agy_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_deny" | jq -r .reason | grep -qF "already has a --probe"'
+agy_cron_deny=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"CronExpression":"*/5 * * * *","Prompt":"Remind Dave at 4pm"}}}')
+assert_ok "(7) watch.sh --agy-timer-gate denies recurring CronExpression on probed agy Anderton" \
+  eval '[ "$(printf "%s" "$agy_cron_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_cron_deny" | jq -r .reason | grep -qF "already has a --probe"'
+
+agy_deny=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"check worker status"}}}')
+assert_ok "(7) watch.sh --agy-timer-gate denies polling one-shot schedule on probed agy Anderton" \
+  eval '[ "$(printf "%s" "$agy_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_deny" | jq -r .reason | grep -qF "Genuine one-shot deadline reminders"'
+
+agy_oneshot_ok=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":300,"Prompt":"Remind Dave at 4pm about release sign-off"}}}')
+assert_ok "(7) watch.sh --agy-timer-gate allows genuine one-shot deadline reminder on probed agy Anderton" \
+  test "$agy_oneshot_ok" = "{}"
+
+printf '%s\n' '{"step_index":2,"type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:05:00Z","content":"timer fired"}' >> "$gate_log"
+agy_chain_deny=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":300,"Prompt":"Remind Dave at 4:05pm about release sign-off"}}}')
+assert_ok "(7) watch.sh --agy-timer-gate denies chained self-rearming one-shot without a new USER_INPUT turn" \
+  eval '[ "$(printf "%s" "$agy_chain_deny" | jq -r .decision)" = deny ] && printf "%s" "$agy_chain_deny" | jq -r .reason | grep -qF "without a new human turn"'
+
+printf '%s\n' '{"step_index":3,"type":"USER_INPUT","created_at":"2026-01-01T00:06:00Z","content":"Also remind me at 5pm"}' >> "$gate_log"
+agy_next_ok=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"schedule","args":{"DurationSeconds":600,"Prompt":"Remind Dave at 5pm"}}}')
+assert_ok "(7) watch.sh --agy-timer-gate allows a new one-shot deadline reminder after a new USER_INPUT turn" \
+  test "$agy_next_ok" = "{}"
 
 agy_other_tool=$(run_under_agy '{"hookEventName":"PreToolUse","conversationId":"conv-gate-1","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}')
 assert_ok "(7) watch.sh --agy-timer-gate returns {} for non-schedule tools" test "$agy_other_tool" = "{}"
@@ -753,6 +914,81 @@ assert_ok "(7) watch.sh --agy-timer-gate returns {} on unprobed agy Anderton" te
 
 agy_empty=$("$scripts/watch.sh" --agy-timer-gate < /dev/null)
 assert_ok "(7) watch.sh --agy-timer-gate returns {} on empty input" test "$agy_empty" = "{}"
+
+# 7d. claim.sh --probe on an agy session requires the PreToolUse schedule timer-gate hook in hooks.json,
+# refusing legacy Stop-only registrations with an upgrade instruction while still allowing unprobed claims.
+reset_state
+rm -f "$claim"
+claim_guard="$work/claim-guard"
+mkdir -p "$claim_guard/plugins/workflow-agents/hooks" "$work/claim-bin" "$HOME/.gemini/config"
+cat > "$claim_guard/plugins/workflow-agents/hooks/agy-guard.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+printf 'export const WATCHDOG_SECONDS = 3630;\n' > "$claim_guard/plugins/workflow-agents/hooks/agy-supervisor.ts"
+printf '#!/bin/sh\nexit 0\n' > "$work/claim-bin/bun"
+cat > "$work/claim-bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pane get")
+    jq -nc --arg p "$3" '{result:{pane:{pane_id:$p}}}'
+    exit 0
+    ;;
+  "agent get")
+    jq -nc --arg dir "$CLAIM_AGY_DIR" --arg p "$3" \
+      '{result:{agent:{agent:"agy",agent_status:"working",pane_id:$p,cwd:$dir}}}'
+    exit 0
+    ;;
+  "pane process-info")
+    printf '{"result":{"process_info":{"foreground_process_group_id":%s,"foreground_processes":[{"name":"agy","pid":%s}]}}}\n' \
+      "$CLAIM_AGY_PID" "$CLAIM_AGY_PID"
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$claim_guard/plugins/workflow-agents/hooks/agy-guard.sh" "$work/claim-bin/bun" "$work/claim-bin/herdr"
+: > "$HOME/.gemini/config/.migrated"
+printf '{}' > "$HOME/.gemini/config/hooks.json"
+PATH="$work/claim-bin:$PATH" "$scripts/agy-hooks.sh" register --guard "$claim_guard" >/dev/null
+PATH="$work/claim-bin:$PATH" "$scripts/agy-hooks.sh" skill >/dev/null
+chmod u+w "$HOME/.gemini/config/hooks.json"
+jq -c --arg k agent-anderton-agy-inbox --arg cmd "/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop" \
+  '.[$k] = {Stop: [{type: "command", command: $cmd, timeout: 10}]}' \
+  "$HOME/.gemini/config/hooks.json" > "$HOME/.gemini/config/hooks.json.tmp"
+mv -f "$HOME/.gemini/config/hooks.json.tmp" "$HOME/.gemini/config/hooks.json"
+chmod 0444 "$HOME/.gemini/config/hooks.json"
+
+set +e
+claim_probed_legacy=$(
+  cd "$repo_root"
+  "$work/agy-proc/agy" -c '
+    env PATH="$1:$PATH" CLAIM_AGY_DIR="$5" CLAIM_AGY_PID="$$" ANDERTON_AGY_DIR="$5" \
+      HERDR_PANE_ID="w2:p1" HERDR_SOCKET_PATH="$2" ANTIGRAVITY_CONVERSATION_ID="conv-claim-1" \
+      "$3/claim.sh" --probe "$4" 2>&1
+  ' agy "$work/claim-bin" "$gate_sock" "$scripts" "$work/digest-custom.sh" "$repo_root"
+)
+claim_probed_legacy_rc=$?
+set -e
+assert_ok "(7) claim.sh --probe refuses legacy Stop-only agy hooks.json with upgrade instruction" \
+  eval '[ "$claim_probed_legacy_rc" -eq 1 ] && printf "%s\n" "$claim_probed_legacy" | grep -qF "schedule timer-gate PreToolUse hook" && printf "%s\n" "$claim_probed_legacy" | grep -qF "agy-hooks.sh register --guard" && [ ! -e "$claim" ]'
+
+set +e
+claim_unprobed_legacy=$(
+  cd "$repo_root"
+  "$work/agy-proc/agy" -c '
+    env PATH="$1:$PATH" CLAIM_AGY_DIR="$4" CLAIM_AGY_PID="$$" ANDERTON_AGY_DIR="$4" \
+      HERDR_PANE_ID="w2:p1" HERDR_SOCKET_PATH="$2" ANTIGRAVITY_CONVERSATION_ID="conv-claim-1" \
+      "$3/claim.sh" 2>&1
+  ' agy "$work/claim-bin" "$gate_sock" "$scripts" "$repo_root"
+)
+claim_unprobed_legacy_rc=$?
+set -e
+assert_ok "(7) unprobed claim.sh still accepts legacy Stop-only agy hooks.json" \
+  eval '[ "$claim_unprobed_legacy_rc" -eq 0 ] && [ -f "$claim" ]'
+# Stop the background agy watch spawned by unprobed claim.sh before cleanup.
+claim_agy_wp=$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null | awk '{print $1}' || true)
+[ -z "$claim_agy_wp" ] || kill "$claim_agy_wp" 2>/dev/null || true
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-pacing check(s) failed"

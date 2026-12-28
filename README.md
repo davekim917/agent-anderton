@@ -884,8 +884,9 @@ stderr line, at most once an hour, so a probe that fails and recovers by turns c
 output and stage are both dropped, since they would come back unchanged every run. Output identical to the last
 delivery that moves no bookmark wakes no one, a stage must hold only plain files, and a run of a probe that was
 replaced or removed meanwhile is dropped. State lives in `~/.claude/anderton/<key>.probe/` (and deferred routine items in
-`~/.claude/anderton/<key>.digest/`). On a probed role, `PreToolUse` gates refuse self-polling `CronCreate` (Claude Code)
-and `schedule` (`agy`) timers so the role stays asleep until `watch.sh` wakes it.
+`~/.claude/anderton/<key>.digest/`). On a probed role, `PreToolUse` gates refuse recurring and self-polling/chained
+`CronCreate` (Claude Code) and `schedule` (`agy`) timers while allowing genuine one-shot deadline reminders so the role
+stays asleep until `watch.sh` wakes it.
 
 Claude Code ends the watch at the timeout `hooks.json` gives it (14 days), and only the holder's next turn
 starts it again. So a watch that has had nothing to tell for 13 days wakes the holder once with "renewing";

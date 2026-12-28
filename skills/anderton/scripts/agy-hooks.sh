@@ -244,11 +244,12 @@ register() {
 }
 
 check() {
-  local workspaces=() workspace snapshot hooks command guard root path content
+  local workspaces=() workspace snapshot hooks command guard root path content require_timer_gate=""
   while [ $# -gt 0 ]; do
     case $1 in
       --workspace) [ $# -ge 2 ] || die "--workspace needs a directory."; workspaces+=("$2"); shift 2 ;;
-      *) die "usage: agy-hooks.sh check [--workspace <dir>]..." ;;
+      --require-timer-gate) require_timer_gate=1; shift ;;
+      *) die "usage: agy-hooks.sh check [--require-timer-gate] [--workspace <dir>]..." ;;
     esac
   done
   snapshot=$(current_hooks)
@@ -289,7 +290,11 @@ check() {
     if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" '.[$inbox] | has("PreToolUse")' >/dev/null; then
       [ "$(/bin/bash "$path/watch.sh" --agy-timer-gate < /dev/null 2>/dev/null)" = "{}" ] ||
         die "$file runs $path/watch.sh --agy-timer-gate, which does not answer as agy's PreToolUse hook (an older checkout?); rerun agy-hooks.sh register from a current one."
+    elif [ -n "$require_timer_gate" ]; then
+      die "$file does not register the schedule timer-gate PreToolUse hook required for a probed agy role. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
     fi
+  elif [ -n "$require_timer_gate" ]; then
+    die "$file does not register the Anderton inbox and schedule timer-gate hooks required for a probed agy role. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
   fi
   # agy-guard.sh runs bun from the hook's environment, which is agy's own.
   command -v bun >/dev/null 2>&1 || die "bun is not on PATH, so the guard would deny every agy tool call."

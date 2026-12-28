@@ -162,13 +162,24 @@ if [ "${1:-}" = --agy-stop ]; then
 fi
 
 # --agy-timer-gate: agy's PreToolUse hook on schedule (registered under agent-anderton-agy-inbox). When this agy
-# session holds an Anderton role whose claim has a --probe, refuses schedule calls so the role stays asleep until
-# watch.sh wakes it instead of arming self-polling LLM timers. Never prints "allow"; outputs only {} or deny.
+# session holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules, self-polling
+# one-shots, and chained self-rearming one-shots without a new human USER_INPUT turn, while keeping genuine one-shot
+# deadline reminders allowed. Never prints "allow"; outputs only {} or deny.
+agy_last_human_turn() {
+  local conv=$1 log
+  case $conv in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
+  log="$HOME/.gemini/antigravity-cli/brain/$conv/.system_generated/logs/transcript_full.jsonl"
+  [ -r "$log" ] || return 1
+  jq -rnR 'reduce (inputs | fromjson? | objects) as $e ("";
+    if $e.type == "USER_INPUT" then "\($e.step_index // "")@\($e.created_at // "")" else . end)' "$log" 2>/dev/null
+}
 agy_timer_gate() {
-  local payload=$1 tool conv r
+  local payload=$1 tool conv cron_expr prompt r turn_id marker
   tool=$(jq -r '.toolCall.name // empty' <<< "$payload" 2>/dev/null)
   [ "$tool" = schedule ] || return 0
   conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
+  cron_expr=$(jq -r '.toolCall.args.CronExpression // empty' <<< "$payload" 2>/dev/null)
+  prompt=$(jq -r '.toolCall.args.Prompt // empty' <<< "$payload" 2>/dev/null)
   [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
   for r in "$holders"/*.json; do
     [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] || continue
@@ -176,8 +187,23 @@ agy_timer_gate() {
       (.agyPid | tostring) == $pid or ($conv != "" and .pane == $pane and .agyConversation == $conv)' "$r" >/dev/null 2>&1 || continue
     caller_matches_claim "$r" || continue
     jq -e '(.probe.command // "") != ""' "$r" >/dev/null 2>&1 || return 0
-    jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe, so watch.sh wakes you through your inbox listener. Never arm agy's schedule tool (DurationSeconds or CronExpression) to self-poll; add any missing source to the zero-token shell probe instead." \
-      '{decision: "deny", reason: $reason}'
+    if [ -n "$cron_expr" ]; then
+      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe, so watch.sh wakes you through your inbox listener. Recurring agy schedule timers (CronExpression) are forbidden on a probed role; add any missing source to the zero-token shell probe instead." \
+        '{decision: "deny", reason: $reason}'
+      return 0
+    fi
+    if printf '%s' "$prompt" | timer_prompt_is_polling; then
+      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe. Do not arm a one-shot agy schedule timer to poll, sweep, monitor status, or re-arm itself; put that check in the zero-token shell probe instead. Genuine one-shot deadline reminders for the user remain permitted." \
+        '{decision: "deny", reason: $reason}'
+      return 0
+    fi
+    turn_id=$(agy_last_human_turn "$conv" || true)
+    marker="agy:${conv:-unknown}:${turn_id:-no-log}"
+    if ! oneshot_timer_check "$r" "$marker"; then
+      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already armed a one-shot schedule timer on this user turn. Chained self-rearming one-shot timers without a new human turn are forbidden on a probed role; put periodic checks in the zero-token shell probe instead." \
+        '{decision: "deny", reason: $reason}'
+      return 0
+    fi
     return 0
   done
 }
@@ -1099,8 +1125,19 @@ digest_is_due() {
   [ "$(( now_ts - since ))" -ge "$d_every" ]
 }
 revalidate_digest() {
-  local cur_cmd="" expected_cmd="" held_pid="" stray src
+  local cur_cmd="" expected_cmd="" held_pid="" stray src old_dir
   [ -d "$digest_dir" ] || return 0
+  mkdir -p "$digest_dir/probes" 2>/dev/null || true
+  # Recover any complete .old.* generation before cleanup if a crash occurred between the replacement renames.
+  for src in codex finished subagents custom; do
+    if [ ! -d "$digest_dir/probes/$src/run" ]; then
+      for old_dir in "$digest_dir"/.old.*."$src" "$digest_dir/.old.$src"; do
+        if [ -d "$old_dir/run" ] && [ -f "$old_dir/probe-dir" ] && [ -f "$old_dir/news" ]; then
+          mv "$old_dir" "$digest_dir/probes/$src" 2>/dev/null && break
+        fi
+      done
+    fi
+  done
   rm -rf "$digest_dir"/.old.* "$digest_dir"/.save.* 2>/dev/null || true
   for stray in "$digest_dir/probes"/*; do
     [ -e "$stray" ] || continue
@@ -1125,6 +1162,70 @@ revalidate_digest() {
     # Recover from a crash after saving a digest probe but before writing since.
     write_file_atomic "$digest_dir/since" "$(date +%s)" || true
   fi
+}
+merge_deferred_codex_probe() {
+  local dp="$digest_dir/probes/codex" prev_out cur_out prepend_file merged_file line name prev_sf cur_sf merged_sf f bn
+  [ -d "$dp/run" ] || return 0
+  prev_out="$dp/run/out"
+  cur_out="$probe_run/out"
+  [ -s "$prev_out" ] && [ -f "$cur_out" ] || return 0
+  prepend_file="$probe_run/codex-prepend"
+  : > "$prepend_file"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name=$(printf '%s\n' "$line" | sed -n 's/^agy worker \([a-z0-9-]*\) ended a turn;.*$/\1/p')
+    if [ -n "$name" ]; then
+      # If the fresh sweep already emitted a newer turn-end or exit for this worker, the fresh event supersedes it.
+      if grep -Eq "^agy worker ${name} (ended a turn;|exited:)" "$cur_out" 2>/dev/null; then
+        continue
+      fi
+      printf '%s\n' "$line" >> "$prepend_file"
+      prev_sf="$dp/run/stage/agy-$name.json"
+      cur_sf="$probe_run/stage/agy-$name.json"
+      if [ -f "$prev_sf" ]; then
+        if [ -f "$cur_sf" ]; then
+          # Preserve the deferred turn's told/seq/kind while retaining any newer worked/up state from the fresh sweep.
+          merged_sf="$probe_run/stage/.agy-$name.merged.$$"
+          if jq -nc --slurpfile p "$prev_sf" --slurpfile c "$cur_sf" '
+            ($p[0] // {}) as $prev | ($c[0] // {}) as $cur |
+            $prev + {worked: (if ($cur.worked // "") != "" then $cur.worked else ($prev.worked // "") end),
+                     up: (if ($cur.up // "") != "" then $cur.up else ($prev.up // "") end),
+                     seen: (if ($cur.seen // "") != "" then $cur.seen else ($prev.seen // "") end)}' \
+            > "$merged_sf" 2>/dev/null; then
+            mv -f "$merged_sf" "$cur_sf"
+          else
+            rm -f "$merged_sf"
+            cp "$prev_sf" "$cur_sf" 2>/dev/null || true
+          fi
+        else
+          cp "$prev_sf" "$cur_sf" 2>/dev/null || true
+        fi
+      fi
+    else
+      if ! grep -qxF "$line" "$cur_out" 2>/dev/null; then
+        printf '%s\n' "$line" >> "$prepend_file"
+      fi
+    fi
+  done < "$prev_out"
+  if [ -s "$prepend_file" ]; then
+    # Carry over any deferred non-agy worker stage bookmarks absent from the fresh run.
+    for f in "$dp/run/stage"/* "$dp/run/stage"/.[!.]*; do
+      [ -f "$f" ] || continue
+      bn=$(basename "$f")
+      case $bn in agy-*.json) continue ;; esac
+      [ -e "$probe_run/stage/$bn" ] || cp "$f" "$probe_run/stage/$bn" 2>/dev/null || true
+    done
+    merged_file="$probe_run/codex-merged"
+    cat "$prepend_file" "$cur_out" > "$merged_file" 2>/dev/null || { rm -f "$prepend_file"; return 0; }
+    mv -f "$merged_file" "$cur_out" || { rm -f "$prepend_file"; return 0; }
+    if probe_news=$(cut_utf8_bytes "$probe_out_max" < "$cur_out"); then
+      if [ "$(wc -c < "$cur_out")" -gt "$probe_out_max" ]; then
+        probe_news="$probe_news
+(cut at $probe_out_max bytes; the whole output is in $probe_dir/last-output)"
+      fi
+    fi
+  fi
+  rm -f "$prepend_file"
 }
 merge_bookmarkless_deferred() {
   local src=$1 run_cmd=$2 dp="$digest_dir/probes/$1" prev_file cur_file merged_file prev_cmd=""
@@ -1608,6 +1709,7 @@ commit_probe() {
   fi
   if [ -n "$probe_alert" ]; then printf '%s\n' "$probe_why" > "$probe_dir/alerted" || return 1; fi
   if [ -n "$probe_commit" ]; then
+    mkdir -p "$probe_dir/bookmarks" || return 1
     for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
       if [ -e "$f" ]; then mv -f "$f" "$probe_dir/bookmarks/" || return 1; fi
     done
@@ -1664,11 +1766,11 @@ byte_len() { printf '%s' "$1" | wc -c | tr -d ' '; }
 # mandatory minimum fits; normal probe output is cut on valid UTF-8 boundaries and spilled to $probe_dir/last-output.
 prepare_notice() {
   local blocked_section="" alert_section="" probe_header="" flagged_section=""
-  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=() keep_idxs=()
+  local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=() p_urgent=() keep_idxs=()
   local i=0 j=0 n_probes=${#batch_probe_sources[@]} p_dir p_run p_news p_alert
   local fixed_bytes=0 rem=0 avail=0 block="" kept_normal="" nl_norm=""
-  local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 has_fresh_normal=0 header_overhead=0
-  local total_normal=0 min_normal=0 fresh_total_normal=0 fresh_min_normal=0 future_min=0 mandatory_future_min=0 avail_rem=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0
+  local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 has_urgent_normal=0 header_overhead=0
+  local total_normal=0 min_normal=0 urgent_total_normal=0 urgent_min_normal=0 future_min=0 mandatory_future_min=0 avail_rem=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0 routine_hdr_extra=0
 
   spill_probe_output() {
     if [ "${batch_probe_routed[$i]:-}" = 1 ]; then
@@ -1737,23 +1839,28 @@ $(printf '%s\n' "$new" | cut -f1)
         p_short_ptr[i]="(cut: $p_dir/last-output)"
         p_short_len[i]=$(byte_len "${p_short_ptr[$i]}
 ")
+        p_urgent[i]=0
+        if [ "${batch_probe_from_digest[$i]:-}" != 1 ] && batch_probe_is_urgent "$i"; then
+          p_urgent[i]=1
+        fi
         total_normal=$((total_normal + p_block_len[i]))
         if [ "${p_block_len[$i]}" -lt "${p_ptr_len[$i]}" ]; then
           min_normal=$((min_normal + p_block_len[i]))
-          if [ "${batch_probe_from_digest[$i]:-}" != 1 ]; then
-            has_fresh_normal=1
-            fresh_total_normal=$((fresh_total_normal + p_block_len[i]))
-            fresh_min_normal=$((fresh_min_normal + p_block_len[i]))
+          if [ "${p_urgent[$i]}" -eq 1 ]; then
+            has_urgent_normal=1
+            urgent_total_normal=$((urgent_total_normal + p_block_len[i]))
+            urgent_min_normal=$((urgent_min_normal + p_block_len[i]))
           fi
         else
           min_normal=$((min_normal + p_ptr_len[i]))
-          if [ "${batch_probe_from_digest[$i]:-}" != 1 ]; then
-            has_fresh_normal=1
-            fresh_total_normal=$((fresh_total_normal + p_block_len[i]))
-            fresh_min_normal=$((fresh_min_normal + p_ptr_len[i]))
+          if [ "${p_urgent[$i]}" -eq 1 ]; then
+            has_urgent_normal=1
+            urgent_total_normal=$((urgent_total_normal + p_block_len[i]))
+            urgent_min_normal=$((urgent_min_normal + p_ptr_len[i]))
           fi
         fi
       else
+        p_urgent[i]=0
         p_block_len[i]=0
         p_pointer[i]=""
         p_ptr_len[i]=0
@@ -1761,6 +1868,7 @@ $(printf '%s\n' "$new" | cut -f1)
         p_short_len[i]=0
       fi
     else
+      p_urgent[i]=0
       p_flagged[i]=""
       p_normal[i]=""
       p_block_len[i]=0
@@ -1778,34 +1886,39 @@ $(printf '%s\n' "$new" | cut -f1)
   done
 
   measure_fixed() {
-    local total=$header_overhead k=0
+    local inc_probe_hdr=${1:-1} total=$header_overhead k=0 eff_probe_hdr=""
+    if [ "$inc_probe_hdr" -eq 1 ]; then eff_probe_hdr=$probe_header; fi
     while [ "$k" -lt "${#peer_blocks[@]}" ]; do
       if [ "$k" -gt 0 ]; then total=$((total + 1)); fi
       total=$((total + $(byte_len "${peer_blocks[$k]}") + 1))
       k=$((k + 1))
     done
-    if [ "${#peer_blocks[@]}" -gt 0 ] && [ -n "${blocked_section}${probe_header}${alert_section}" ]; then
+    if [ "${#peer_blocks[@]}" -gt 0 ] && [ -n "${blocked_section}${eff_probe_hdr}${alert_section}" ]; then
       total=$((total + 1))
     fi
-    total=$((total + $(byte_len "$blocked_section") + $(byte_len "$probe_header") + $(byte_len "$flagged_section") + $(byte_len "$alert_section")))
+    total=$((total + $(byte_len "$blocked_section") + $(byte_len "$eff_probe_hdr") + $(byte_len "$flagged_section") + $(byte_len "$alert_section")))
     printf '%s\n' "$total"
   }
 
-  fixed_bytes=$(measure_fixed)
+  # Reserve cap budget by urgency tier first: routine probes (fresh or deferred) never evict urgent peers.
+  if [ "$has_flagged" -eq 1 ] || [ "$has_urgent_normal" -eq 1 ]; then
+    fixed_bytes=$(measure_fixed 1)
+  else
+    fixed_bytes=$(measure_fixed 0)
+  fi
 
   while [ "${#peers[@]}" -gt 0 ]; do
     local needed=$fixed_bytes drop_idx=-1 pk=0
     local -a np=() npf=() npb=()
-    # Never let deferred routine digest probes evict peers; digest probes defer back if space is tight.
-    if [ "$has_fresh_normal" -eq 1 ]; then
-      if [ "$((fixed_bytes + fresh_total_normal))" -le "$notice_max_bytes" ]; then
-        needed=$((fixed_bytes + fresh_total_normal))
+    if [ "$has_urgent_normal" -eq 1 ]; then
+      if [ "$((fixed_bytes + urgent_total_normal))" -le "$notice_max_bytes" ]; then
+        needed=$((fixed_bytes + urgent_total_normal))
       else
-        needed=$((fixed_bytes + fresh_min_normal))
+        needed=$((fixed_bytes + urgent_min_normal))
       fi
     fi
     if [ "$needed" -le "$notice_max_bytes" ]; then break; fi
-    if [ "${#peers[@]}" -eq 1 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$has_fresh_normal" -eq 0 ]; then
+    if [ "${#peers[@]}" -eq 1 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$has_urgent_normal" -eq 0 ]; then
       break
     fi
     # Prefer evicting a trailing routine forwarded peer over an urgent peer.
@@ -1827,10 +1940,17 @@ $(printf '%s\n' "$new" | cut -f1)
     peers=(${np[@]+"${np[@]}"})
     peer_files=(${npf[@]+"${npf[@]}"})
     peer_blocks=(${npb[@]+"${npb[@]}"})
-    fixed_bytes=$(measure_fixed)
+    if [ "$has_flagged" -eq 1 ] || [ "$has_urgent_normal" -eq 1 ]; then
+      fixed_bytes=$(measure_fixed 1)
+    else
+      fixed_bytes=$(measure_fixed 0)
+    fi
   done
 
-  rem=$((notice_max_bytes - fixed_bytes))
+  if [ "$has_flagged" -eq 0 ] && [ "$has_urgent_normal" -eq 0 ] && [ -n "$probe_header" ]; then
+    routine_hdr_extra=$(($(measure_fixed 1) - fixed_bytes))
+  fi
+  rem=$((notice_max_bytes - fixed_bytes - routine_hdr_extra))
   if [ "$rem" -lt 0 ]; then rem=0; fi
   if [ "$has_normal" -eq 1 ] && [ "$total_normal" -gt "$rem" ] && [ "$min_normal" -gt "$rem" ]; then
     i=0
@@ -1864,7 +1984,9 @@ $(printf '%s\n' "$new" | cut -f1)
         else
           this_min=${p_ptr_len[$j]}
         fi
-        future_min=$((future_min + this_min))
+        if [ "${p_urgent[$i]}" -eq 0 ] || [ "${p_urgent[$j]}" -eq 1 ]; then
+          future_min=$((future_min + this_min))
+        fi
         if [ -n "${p_flagged[$j]}" ] || [ -n "${batch_probe_alerts[$j]}" ]; then
           mandatory_future_min=$((mandatory_future_min + this_min))
         fi
@@ -2350,6 +2472,9 @@ EOF
       # Reporting probes join the same wake; quiet ones commit immediately unless a deferred digest entry
       # for this source still holds undelivered items whose bookmarks must not advance ahead of delivery.
       if [ -n "$probe_news" ] || [ -n "$probe_alert" ]; then
+        if [ "$source" = codex ]; then
+          merge_deferred_codex_probe
+        fi
         merge_bookmarkless_deferred "$source" "$run_cmd"
         append_batch_probe "$source" "$run_cmd"
       elif [ -d "$digest_dir/probes/$source/run" ]; then
@@ -2445,6 +2570,22 @@ EOF
     load_deferred_probes
   fi
   if [ -n "$new" ] || [ "${#peers[@]}" -gt 0 ] || [ "${#batch_probe_sources[@]}" -gt 0 ]; then
+    # Pack urgent probes ahead of routine probes so urgent output always gets byte-cap priority.
+    if [ "${#batch_probe_sources[@]}" -gt 1 ]; then
+      urg_idxs=() rtn_idxs=()
+      i_p=0
+      while [ "$i_p" -lt "${#batch_probe_sources[@]}" ]; do
+        if [ "${batch_probe_from_digest[$i_p]:-}" != 1 ] && batch_probe_is_urgent "$i_p"; then
+          urg_idxs+=("$i_p")
+        else
+          rtn_idxs+=("$i_p")
+        fi
+        i_p=$((i_p + 1))
+      done
+      if [ "${#urg_idxs[@]}" -gt 0 ] && [ "${#rtn_idxs[@]}" -gt 0 ]; then
+        compact_batch_probes ${urg_idxs[@]+"${urg_idxs[@]}"} ${rtn_idxs[@]+"${rtn_idxs[@]}"}
+      fi
+    fi
     if ! prepare_notice; then
       cleanup_batch_probes
       sleep "$tick"

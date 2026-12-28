@@ -2402,3 +2402,33 @@ agy_session_env() {
   unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CODEX_THREAD_ID
 }
 agy_session_env
+
+# True when a timer prompt describes self-polling, sweeping, status monitoring, or re-arming loops,
+# as opposed to a one-shot human deadline reminder (e.g. "Remind user at noon about sign-off").
+timer_prompt_is_polling() {
+  python3 -B -c '
+import re, sys
+text = sys.stdin.read().lower()
+if not text.strip():
+    sys.exit(0)
+patterns = (
+    r"\b(poll|polling|self-?poll\w*|re-?poll\w*|sweep|sweeping|re-?arm\w*|re-?schedul\w*|re-?check\w*|check-?status)\b",
+    r"\b(check|monitor|monitoring|watch|watching|scan|scanning|inspect|inspecting|ping)\b.{0,50}\b(status|workers?|prs?|pull requests?|ci|builds?|checks?|inbox|mailbox|slack|linear|github|gitlab|threads?|channels?|messages?|updates?|queue|quiet|idle|done|finished|ready|running|agents?|probes?)\b",
+    r"\b(if quiet|nothing new|print quiet|say quiet|stay quiet|still running|still waiting|again in \d+|poll loop|self-?timer)\b",
+)
+sys.exit(0 if any(re.search(p, text, re.S) for p in patterns) else 1)
+'
+}
+
+# oneshot_timer_check <claim_file> <turn_marker>: succeeds and records <turn_marker> when no one-shot timer was
+# already armed for this user turn; fails (1) when a prior one-shot already used the same marker (chained self-rearm).
+oneshot_timer_check() {
+  local claim_file=$1 marker=$2 state_file prev=""
+  state_file="${claim_file%.json}.oneshot-timer"
+  { read -r prev < "$state_file"; } 2>/dev/null || prev=""
+  if [ -n "$prev" ] && [ "$prev" = "$marker" ]; then
+    return 1
+  fi
+  printf '%s\n' "$marker" > "$state_file.tmp.$$" 2>/dev/null && mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true
+  return 0
+}

@@ -70,6 +70,8 @@ check "the inbox's entry runs watch.sh --agy-stop on Stop and --agy-timer-gate o
 check "and leaves the file read-only" [ "$(perms)" = "-r--r--r--" ]
 hooks check
 check "check accepts it" eval '[ "$status" -eq 0 ] && contains "$guard/plugins/workflow-agents/hooks/agy-guard.sh"'
+hooks check --require-timer-gate
+check "check --require-timer-gate accepts a full registration with PreToolUse schedule hook" [ "$status" -eq 0 ]
 before=$(cksum < "$file")
 hooks register --guard "$guard"
 check "registering again changes nothing" eval '[ "$status" -eq 0 ] && contains "already registered" && [ "$(cksum < "$file")" = "$before" ]'
@@ -125,9 +127,13 @@ rewrite() { # rewrite <jq filter>: hooks.json rewritten, read-only again
 rewrite 'del(.[$k])'
 hooks check
 check "check accepts a registration from before the inbox's Stop hook" [ "$status" -eq 0 ]
+hooks check --require-timer-gate
+check "check --require-timer-gate refuses a registration missing the inbox entry" eval '[ "$status" -eq 1 ] && contains "required for a probed agy role" && contains "agy-hooks.sh register --guard"'
 rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\", timeout: 10}]}}"
 hooks check
 check "check accepts a legacy Stop-only inbox registration from before --agy-timer-gate" [ "$status" -eq 0 ]
+hooks check --require-timer-gate
+check "check --require-timer-gate refuses a legacy Stop-only inbox registration with upgrade instructions" eval '[ "$status" -eq 1 ] && contains "schedule timer-gate PreToolUse hook" && contains "agy-hooks.sh register --guard"'
 rewrite '. + {($k): {Stop: [{type: "command", command: "/bin/bash /example/watch.sh --agy-stop --example", timeout: 10}]}}'
 hooks check
 check "and refuses an inbox entry register did not write" eval '[ "$status" -eq 1 ] && contains "$inbox entry other than"'
