@@ -344,21 +344,19 @@ grep -q 'repeats, word for word' "$tmp/refused"
 watch_once
 [ "$watch_status" = 2 ]
 grep -q 'Deploy the catalog fixture' "$tmp/wake"
-if grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"; then exit 1; fi
-[ -s "$root_box/.attempt-$first_id" ]
+grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"
+grep -qF "from Anderton fixture-codex (tools in $PWD)" "$tmp/wake"
+grep -qF -- "role-message.sh --project 'tools' --root $PWD '<message>'" "$tmp/wake"
+second_id=$(for f in "$root_box"/[0-9]*.json; do jq -r .id "$f"; done | sed -n '2p')
+[ -s "$root_box/.attempt-$first_id" ] && [ -s "$root_box/.attempt-$second_id" ]
 receipt "$first_id"
 watch_once ANDERTON_WATCH_RENEW=0
 [ "$watch_status" = 2 ]
 if grep -q 'Deploy the catalog fixture' "$tmp/wake"; then exit 1; fi
 [ "$(mail_count "$root_box")" = 1 ] && [ ! -e "$root_box/.attempt-$first_id" ]
-watch_once
-[ "$watch_status" = 2 ]
-grep -q 'RESULT: the catalog fixture shipped' "$tmp/wake"
-grep -qF "from Anderton fixture-codex (tools in $PWD)" "$tmp/wake"
-grep -qF -- "role-message.sh --project 'tools' --root $PWD '<message>'" "$tmp/wake"
-receipt "$(jq -r .id "$root_box"/[0-9]*.json)"
+receipt "$second_id"
 watch_once ANDERTON_WATCH_RENEW=0
-[ "$(mail_count "$root_box")" = 0 ]
+[ "$(mail_count "$root_box")" = 0 ] && [ ! -e "$root_box/.attempt-$second_id" ]
 # A rewrite of the claim (here a rebind) never touches the mailbox.
 codex_role "$script/role-message.sh" "Rewrite fixture"
 claude_role "$script/claim.sh" --rebind >/dev/null
@@ -428,13 +426,13 @@ codex_role "$script/role-message.sh" "Second locked fixture"
 watch_once
 [ "$watch_status" = 2 ]
 grep -q 'Locked fixture' "$tmp/wake"
-receipt legacy-locked
-watch_once
-[ "$watch_status" = 2 ]
 grep -q 'Second locked fixture' "$tmp/wake"
-[ "$(mail_count "$root_box")" = 1 ] && [ -e "$root_box/.delivered-legacy-locked" ]
+second_locked_id=$(for f in "$root_box"/[0-9]*.json; do jq -r .id "$f"; done | grep -vx 'legacy-locked')
+receipt legacy-locked
+receipt "$second_locked_id"
+watch_once ANDERTON_WATCH_RENEW=0
+[ "$(mail_count "$root_box")" = 0 ] && [ -e "$root_box/.delivered-legacy-locked" ]
 jq -e '.peerMessage.id == "legacy-locked"' "$root_claim" >/dev/null
-receipt "$(jq -r .id "$root_box"/[0-9]*.json)"
 kill "$locker"
 wait "$locker" 2>/dev/null || true
 rm -rf "$lock_dir"

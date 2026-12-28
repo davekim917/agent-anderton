@@ -53,6 +53,9 @@ jobs:
       - name: Handoff store
         timeout-minutes: 5
         run: /bin/bash test/handoff.test.sh
+      - name: Batched wakes
+        timeout-minutes: 8
+        run: /bin/bash test/watch-batch.test.sh
       - name: Anderton roles
         timeout-minutes: 8
         run: /bin/bash test/roles.test.sh
