@@ -36,7 +36,7 @@ fi
 
 # Whether /proc answers for processes here. On Linux ps reads the whole process table even for one pid, which on a host
 # with thousands of processes is much of what a watch costs. ANDERTON_PROCESS_TABLE=ps, for tests, asks ps instead.
-proc_table() { [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && [ -r "/proc/$$/stat" ]; }
+proc_table() { [ "${ANDERTON_PROCESS_TABLE:-}" != ps ] && [ -r "/proc/self/stat" ]; }
 
 # Sets proc_fields to process $1's /proc stat fields from the state on (0 its state, 1 its parent, 19 its start) and
 # starts no process. False when it is gone.

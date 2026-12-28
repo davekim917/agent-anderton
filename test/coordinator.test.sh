@@ -604,14 +604,7 @@ grep -qxF "$CODEX_HOME --move-thread $FIXTURE_THREAD -- -c tui.terminal_title=[\
 grep -qxF "unix://$moved_home/app-server-control/app-server-control.sock" "$tmp/codex.args"
 for _ in $(seq 1 50); do grep -qxF "$FIXTURE_THREAD $moved_home $root_claim" "$tmp/watch-starts" 2>/dev/null && break; sleep 0.1; done
 tail -n 1 "$tmp/watch-starts" | grep -qxF "$FIXTURE_THREAD $moved_home $root_claim"
-if kill -0 "$old_watch" 2>/dev/null; then
-  echo "old_watch=$old_watch start=$old_watch_start watcher=$(cat "$watcher" 2>/dev/null || echo MISSING)" >&2
-  echo "ps=$(ps -ww -o pid=,ppid=,stat=,command= -p "$old_watch" 2>/dev/null || true)" >&2
-  echo "handover=$(cat "${root_claim%.json}.handover.log" 2>/dev/null || true)" >&2
-  # shellcheck source=/dev/null
-  ( set +e; . "$script/session-lib.sh"; process_start_matches "$old_watch" "$old_watch_start"; echo "start_rc=$?"; watch_pid_matches_claim "$old_watch" "$old_watch_start" "$root_claim" codex; echo "match_rc=$?" ) >&2
-  exit 1
-fi
+if kill -0 "$old_watch" 2>/dev/null; then exit 1; fi
 [ ! -e "$watcher" ]
 refused_claim codex_role "$script/claim.sh"
 codex_role env CODEX_HOME="$moved_home" "$script/claim.sh"
