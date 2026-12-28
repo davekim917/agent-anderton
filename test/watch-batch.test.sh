@@ -1034,7 +1034,9 @@ assert_ok "(r) router failure on oversized keyed output preserves tail in last-o
 FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
 assert_ok "(r) router-fail bookmark commits after ack" test -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rtfail-bm"
 
-# (s) Flagged (NOT ROUTED) and failure-alert probes with 6,200-byte normal payload still spill last-output and emit pointer under tight cap.
+# (s) Mandatory-over-cap preservation: flagged (NOT ROUTED) and failure-alert probes with 6,200-byte normal payload
+# still spill last-output and emit their pointer even when mandatory minimum exceeds ANDERTON_NOTICE_MAX_BYTES=332;
+# when the mandatory minimum fits, a mixed batch defers plain probes so total bytes stay <= cap.
 reset_state
 cat > "$work/rtfail-tight-probe.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -1055,14 +1057,14 @@ check_s_rtfail_pre() {
     grep -qF "ROUTED-FAIL-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
     [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rt-tight-bm" ]
 }
-assert_ok "(s) NOT ROUTED + 6200-byte payload under 332-byte cap spills last-output and emits pointer pre-ack" check_s_rtfail_pre
+assert_ok "(s) mandatory-over-cap: NOT ROUTED + 6200-byte payload under 332-byte cap spills last-output and emits pointer pre-ack" check_s_rtfail_pre
 FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=332 FAKE_NOTICE_ACK=1 || true
 check_s_rtfail_post() {
   [ ! -d "$pending" ] &&
     [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rt-tight-bm" ] &&
     grep -qF "ROUTED-FAIL-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output"
 }
-assert_ok "(s) NOT ROUTED + 6200-byte payload keeps last-output after ack" check_s_rtfail_post
+assert_ok "(s) mandatory-over-cap: NOT ROUTED + 6200-byte payload keeps last-output after ack" check_s_rtfail_post
 
 reset_state
 cat > "$work/alert-tight-probe.sh" <<'EOF'
@@ -1087,14 +1089,60 @@ check_s_alert_pre() {
     grep -qF "ALERT-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
     [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/alert-tight-bm" ]
 }
-assert_ok "(s) failure alert + 6200-byte payload under 332-byte cap spills last-output and emits pointer pre-ack" check_s_alert_pre
+assert_ok "(s) mandatory-over-cap: failure alert + 6200-byte payload under 332-byte cap spills last-output and emits pointer pre-ack" check_s_alert_pre
 run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=332 FAKE_NOTICE_ACK=1 || true
 check_s_alert_post() {
   [ ! -d "$pending" ] &&
     [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/alert-tight-bm" ] &&
     grep -qF "ALERT-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output"
 }
-assert_ok "(s) failure alert + 6200-byte payload keeps last-output after ack" check_s_alert_post
+assert_ok "(s) mandatory-over-cap: failure alert + 6200-byte payload keeps last-output after ack" check_s_alert_post
+
+reset_state
+write_codex_claim "$(jq -nc --arg c "$work/alert-tight-probe.sh" '{command:$c, every:60}')"
+printf '%s\n' "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json" > "$FAKE_CODEX_WORKERS"
+printf '{"name":"w1","provider":"codex"}\n' > "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
+python3 -c 'print("C" * 700)' > "$FAKE_CODEX_OUT"
+mkdir -p "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe" "$CLAUDE_CONFIG_DIR/anderton/$key.probe"
+printf 'CODEX-SENTINEL\n' > "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/last-output"
+echo 2 > "$CLAUDE_CONFIG_DIR/anderton/$key.probe/failures"
+hdr_len=$(printf 'Anderton watch: your probe found something new. Nothing has been answered or approved.\n' | wc -c | tr -d ' ')
+alert_line_len=$(printf 'Anderton watch: probe failing: simulated probe failure under tight cap (3 runs in a row; at most one such alert an hour). What it watches is not being checked; nothing new is not a quiet day.\n' | wc -c | tr -d ' ')
+ptr_custom_len=$(printf '(cut: %s/anderton/%s.probe/last-output)\n' "$CLAUDE_CONFIG_DIR" "$key" | wc -c | tr -d ' ')
+alert_fit_cap=$((hdr_len + alert_line_len + ptr_custom_len))
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$alert_fit_cap" FAKE_NOTICE_ACK=0 || true
+check_s_mixed_pre() {
+  [ -f "$pending/message" ] &&
+    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le "$alert_fit_cap" ] &&
+    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message" &&
+    grep -qF "probe failing: simulated probe failure under tight cap" "$pending/message" &&
+    grep -qF "$key.probe/last-output" "$pending/message" &&
+    ! grep -qF "$key.codex-probe/last-output" "$pending/message" &&
+    [ -d "$pending/probes/custom" ] &&
+    [ ! -d "$pending/probes/codex" ] &&
+    grep -qF "ALERT-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/last-output")" = "CODEX-SENTINEL" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/alert-tight-bm" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/codex-w1" ]
+}
+assert_ok "(s) mixed batch under alert_fit_cap stays <= cap and defers plain codex probe" check_s_mixed_pre
+run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$alert_fit_cap" FAKE_NOTICE_ACK=1 || true
+check_s_mixed_ack1() {
+  [ ! -d "$pending" ] &&
+    [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/alert-tight-bm" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/bookmarks/codex-w1" ] &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe/last-output")" = "CODEX-SENTINEL" ]
+}
+assert_ok "(s) mixed batch ack commits only alert probe and preserves deferred codex probe" check_s_mixed_ack1
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES="$alert_fit_cap" FAKE_NOTICE_ACK=0 || true
+check_s_mixed_next() {
+  [ -f "$pending/message" ] &&
+    [ "$(wc -c < "$pending/message" | tr -d ' ')" -le "$alert_fit_cap" ] &&
+    grep -qF "$key.codex-probe/last-output" "$pending/message" &&
+    [ -d "$pending/probes/codex" ]
+}
+assert_ok "(s) mixed batch deferred codex probe ships next watch within alert_fit_cap" check_s_mixed_next
+rm -f "$CLAUDE_CONFIG_DIR/anderton/workers/w1.json"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-batch check(s) failed"

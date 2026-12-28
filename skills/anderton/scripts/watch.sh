@@ -1307,9 +1307,11 @@ format_peer_block() {
 
 byte_len() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
-# Builds notice_body honoring ANDERTON_NOTICE_MAX_BYTES without ever cutting NOT ROUTED / NOT FORWARDED lines.
-# Accounts for peer separators and the agy notice prefix, pops trailing peers if needed (leaving them in $mailbox/),
-# cuts normal probe output on valid UTF-8 boundaries, and saves post-routing overflow to $probe_dir/last-output.
+# Builds notice_body honoring ANDERTON_NOTICE_MAX_BYTES without ever cutting mandatory sections: blocked sessions,
+# NOT ROUTED / NOT FORWARDED lines, failure alerts, the spill pointer for any kept mandatory probe with normal output,
+# and at least one item so a tiny cap cannot wedge the queue — even if their minimum exceeds ANDERTON_NOTICE_MAX_BYTES.
+# Optional items (extra peers, plain probes) defer so total bytes stay <= ANDERTON_NOTICE_MAX_BYTES whenever the
+# mandatory minimum fits; normal probe output is cut on valid UTF-8 boundaries and spilled to $probe_dir/last-output.
 prepare_notice() {
   local blocked_section="" alert_section="" probe_header="" flagged_section=""
   local -a peer_blocks=() p_flagged=() p_normal=() p_pointer=() p_short_ptr=() p_block_len=() p_ptr_len=() p_short_len=() keep_idxs=()
