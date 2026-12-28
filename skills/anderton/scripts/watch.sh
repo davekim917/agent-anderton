@@ -371,13 +371,33 @@ watch_claude_worker() {
   return 0
 }
 
+watch_script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+watch_script_start_fp=""
+watch_script_fp() {
+  python3 -c 'import os, sys
+try:
+    st = os.stat(sys.argv[1])
+    print(f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")
+except OSError:
+    pass' "$watch_script_path"
+}
+watch_script_changed() {
+  local cur
+  [ -n "${watch_script_start_fp:-}" ] || return 1
+  cur=$(watch_script_fp)
+  [ -n "$cur" ] && [ "$cur" != "$watch_script_start_fp" ]
+}
+
 runtime=claude
+codex_watch_gen=""
 if [ "${1:-}" = --codex ]; then
   runtime=codex
   record=$2
   [ -f "$record" ] && [ "$(record_provider "$record")" = codex ] || exit 0
   sid=$(jq -r '.sessionId // empty' "$record") || exit 0
   cwd=$(jq -r '.dir // empty' "$record") || exit 0
+  codex_watch_gen=$(jq -r '.watchGeneration // empty' "$record" 2>/dev/null) || exit 0
+  watch_script_start_fp=$(watch_script_fp)
   export CODEX_THREAD_ID="$sid"
   CODEX_HOME=$(jq -r '.codexHome // empty' "$record") || exit 0
   export CODEX_HOME
@@ -390,10 +410,11 @@ elif [ "${1:-}" = --agy ]; then
   runtime=agy
   record=$2
   [ -f "$record" ] && [ "$(record_provider "$record")" = agy ] || exit 0
-  # The claim this watch serves, read once, so its pane, socket and claim id are one claim's: a take-over writes another
-  # claim id, process, pane or socket into the record.
-  snapshot=$(jq -c '{claimId, agyPid, agyStart, pane, socket, sessionId, dir}' "$record") || exit 0
-  agy_claim_identity=$(printf '%s' "$snapshot" | jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]') || exit 0
+  # The claim this watch serves, read once, so its pane, socket, claim id and watchGeneration are one claim's: a
+  # take-over or re-claim writes another identity or generation into the record.
+  snapshot=$(jq -c '{claimId, agyPid, agyStart, pane, socket, sessionId, dir, watchGeneration}' "$record") || exit 0
+  agy_claim_identity=$(printf '%s' "$snapshot" | jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket, (.watchGeneration // null)]') || exit 0
+  watch_script_start_fp=$(watch_script_fp)
   sid=$(printf '%s' "$snapshot" | jq -r '.sessionId // empty')
   cwd=$(printf '%s' "$snapshot" | jq -r '.dir // empty')
   ANDERTON_AGY_SESSION=$sid
@@ -512,8 +533,11 @@ EOF
 fi
 still_holds_role() {
   case $runtime in
-    agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
-    codex) caller_matches_claim "$record" ;;
+    agy) [ "$(jq -c '[.claimId, .agyPid, .agyStart, .pane, .socket, (.watchGeneration // null)]' "$record" 2>/dev/null)" = "$agy_claim_identity" ] ;;
+    codex)
+      caller_matches_claim "$record" &&
+        [ "$(jq -r '.watchGeneration // empty' "$record" 2>/dev/null)" = "$codex_watch_gen" ]
+      ;;
     # A no is asked twice: one read that fails says no too, and this ends the watch.
     *) is_holder "$reg" "$record" || is_holder "$reg" "$record" ;;
   esac
@@ -797,7 +821,13 @@ stop_legacy() {
 watch_token="$$ $(proc_start $$)"
 printf '%s\n' "$watch_token" >"$watcher.next.$$" && mv -f "$watcher.next.$$" "$watcher.next" || exit 0
 wait_slice=0
-[ "$runtime" = claude ] || wait_slice=$tick
+if [ "$runtime" != claude ]; then
+  wait_slice=$tick
+  case ${wait_slice%%.*} in
+    '' | *[!0-9]*) ;;
+    *) [ "${wait_slice%%.*}" -le 2 ] || wait_slice=2 ;;
+  esac
+fi
 until watch_lock "$wait_slice"; do
   [ "$lock_status" = 5 ] || exit 0
   still_holds_role || exit 0
@@ -812,8 +842,9 @@ trap '[ -z "$probe_pid" ] || kill -TERM "$probe_pid" 2>/dev/null
     kill -TERM "$lock_pid" 2>/dev/null
   fi' EXIT
 publish_watch() {
-  printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
   [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
+  [ "$runtime" = claude ] || echo "$$" >"$watcher.gen"
+  printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher.tmp.$$" && mv -f "$watcher.tmp.$$" "$watcher"
 }
 # A Claude watch from an earlier version of this script, which takes no OS lock, named by the file it keeps, is stopped:
 # the next Stop of the session it served starts this version's. One that made the file after this watch found none is
@@ -826,8 +857,9 @@ for _ in 1 2 3; do
     legacy_live "$named" "$named_start" || publish_watch
     break
   fi
+  [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
+  [ "$runtime" = claude ] || echo "$$" >"$watcher.gen"
   if (set -C; printf '%s %s %s %s\n' "$$" "$watch_for" "$parent_pid" "$(proc_start $$)" >"$watcher") 2>/dev/null; then
-    [ "$runtime" != agy ] || echo "$$" >"$watcher.agy-inbox"
     break
   fi
 done
@@ -2372,6 +2404,29 @@ emit_statuses() {
   printf '%s' "$now_s" > "$status_seen.tmp" 2>/dev/null && mv -f "$status_seen.tmp" "$status_seen"
 }
 
+# Sleeps between ticks, waking within ~1s for daemon watches (agy/codex) when a re-claim bumps watchGeneration or the
+# role moves, so the replacement watch waiting on .watch.flock takes over promptly without signalling a busy turn.
+watch_sleep() {
+  local secs=$1 whole end
+  if [ "$runtime" = claude ]; then
+    sleep "$secs"
+    return 0
+  fi
+  whole=${secs%%.*}
+  case $whole in '' | *[!0-9]*) whole=0 ;; esac
+  if [ "$whole" -le 1 ]; then
+    sleep "$secs"
+    return 0
+  fi
+  end=$(( $(date +%s) + whole ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    sleep 1
+    still_holds_role || return 1
+    holds_lock || return 1
+  done
+  return 0
+}
+
 # The blocked background sessions are listed once for every watch that looks within this many seconds.
 export ANDERTON_AGENTS_MAX_AGE="${ANDERTON_AGENTS_MAX_AGE:-20}"
 while still_holds_role; do
@@ -2391,10 +2446,27 @@ while still_holds_role; do
   { read -r named named_for _ named_start <"$watcher"; } 2>/dev/null
   if [ "$named" != "$$" ]; then
     if legacy_live "$named" "$named_start"; then
-      if legacy_ours "$named" "$named_for"; then stop_legacy "$named" "$named_start" "$named_for"; else sleep "$tick"; fi
+      if legacy_ours "$named" "$named_for"; then stop_legacy "$named" "$named_start" "$named_for"; else watch_sleep "$tick" || exit 0; fi
       continue
     fi
     publish_watch
+  fi
+  if { [ "$runtime" = agy ] || [ "$runtime" = codex ]; } && [ ! -d "$pending" ] && watch_script_changed; then
+    if [ -r "$watch_script_path" ] && [ -x "$watch_script_path" ] && bash -n "$watch_script_path" 2>/dev/null; then
+      if [ -n "$lock_pid" ]; then
+        { read -r named _ <"$watcher"; } 2>/dev/null && [ "$named" = "$$" ] && rm -f "$watcher"
+        kill -TERM "$lock_pid" 2>/dev/null
+        for _ in $(seq 1 20); do
+          kill -0 "$lock_pid" 2>/dev/null || break
+          sleep 0.05
+        done
+        kill -KILL "$lock_pid" 2>/dev/null || true
+        wait "$lock_pid" 2>/dev/null || true
+        lock_pid=""
+      fi
+      trap - EXIT
+      exec "$watch_script_path" "--$runtime" "$record"
+    fi
   fi
   emit_statuses
   if { [ "$runtime" = codex ] || [ "$runtime" = agy ]; } && [ -d "$pending" ]; then
@@ -2419,7 +2491,7 @@ while still_holds_role; do
         sort -u > "$blocked_backlog.tmp" && mv -f "$blocked_backlog.tmp" "$blocked_backlog"
     fi
     deliver_pending
-    sleep "$tick"
+    watch_sleep "$tick" || exit 0
     continue
   fi
   now=$(cd "$cwd" 2>/dev/null && ANDERTON_WATCH_CLAIM="$record" "$scripts/waiting.sh" --blocked 2>/dev/null | grep '^=== ')
@@ -2617,7 +2689,7 @@ EOF
     fi
     if ! prepare_notice; then
       cleanup_batch_probes
-      sleep "$tick"
+      watch_sleep "$tick" || exit 0
       continue
     fi
     if [ "$runtime" = codex ] || [ "$runtime" = agy ]; then
@@ -2657,6 +2729,6 @@ EOF
     echo "Anderton watch: renewing before Claude Code's time limit on this watch. Nothing is new; end your turn and it starts again." >&2
     exit 2
   fi
-  sleep "$tick"
+  watch_sleep "$tick" || exit 0
 done
 exit 0

@@ -1157,6 +1157,63 @@ assert_ok "(7) unprobed claim.sh still accepts legacy Stop-only agy hooks.json" 
 claim_agy_wp=$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null | awk '{print $1}' || true)
 [ -z "$claim_agy_wp" ] || kill "$claim_agy_wp" 2>/dev/null || true
 
+# ---------------------------------------------------------------------------
+# 8. Codex watchGeneration handoff and in-place watch.sh self-reload
+# ---------------------------------------------------------------------------
+reset_state
+write_codex_claim null 300
+jq -c '.watchGeneration = "gen-1"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=30 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+codex_w1=$!
+sleepers="$sleepers $codex_w1"
+w1_up=0
+for _ in $(seq 1 50); do
+  if [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$codex_w1" ] &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.watch.gen" 2>/dev/null || true)" = "$codex_w1" ]; then
+    w1_up=1
+    break
+  fi
+  sleep 0.1
+done
+assert_ok "(8) codex watch publishes .watch and .watch.gen" [ "$w1_up" -eq 1 ]
+
+jq -c '.watchGeneration = "gen-2"' "$claim" > "$claim.tmp" && mv -f "$claim.tmp" "$claim"
+env ANDERTON_WATCH_TICK=0.2 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 \
+  "$fake_bin/watch.sh" --codex "$claim" >/dev/null 2>&1 &
+codex_w2=$!
+sleepers="$sleepers $codex_w2"
+handed_off=0
+for _ in $(seq 1 60); do
+  if ! kill -0 "$codex_w1" 2>/dev/null &&
+    [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$codex_w2" ] &&
+    [ "$(cat "$CLAUDE_CONFIG_DIR/anderton/$key.watch.gen" 2>/dev/null || true)" = "$codex_w2" ] &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.watch.next" ]; then
+    handed_off=1
+    break
+  fi
+  sleep 0.1
+done
+assert_ok "(8) codex watch hands off 30s-tick daemon on watchGeneration change and clears .watch.next" [ "$handed_off" -eq 1 ]
+
+# In-place watch.sh update without re-claim exec-reloads cleanly between notices and keeps serving the role.
+printf '\n# in-place upgrade marker\n' >> "$fake_bin/watch.sh"
+sleep 0.6
+printf '=== post-upgrade-block (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
+reloaded_ok=0
+for _ in $(seq 1 50); do
+  if kill -0 "$codex_w2" 2>/dev/null &&
+    [ "$(awk '{print $1}' "$CLAUDE_CONFIG_DIR/anderton/$key.watch" 2>/dev/null || true)" = "$codex_w2" ] &&
+    grep -qsF "=== post-upgrade-block" "$pending/message"; then
+    reloaded_ok=1
+    break
+  fi
+  sleep 0.1
+done
+assert_ok "(8) in-place watch.sh update reloads cleanly between notices and continues serving the role" [ "$reloaded_ok" -eq 1 ]
+kill "$codex_w2" 2>/dev/null || true
+wait "$codex_w2" 2>/dev/null || true
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-pacing check(s) failed"
   exit 1

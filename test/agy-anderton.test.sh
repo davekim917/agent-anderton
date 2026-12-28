@@ -626,15 +626,39 @@ check "fixture: its watch runs" eventually eval '
   [ "$f" = "$other_watch_for" ] && kill -0 "$w" 2>/dev/null &&
   agy_watches | grep -qx "$w"'
 first_agy_watch=$(cut -d" " -f1 "${record%.json}.watch")
-in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh"
-sleep 2
-agy_waiter=$(agy_watches | grep -vx "$first_agy_watch" | head -n 1 || true)
-check "an agy re-claim behind its live watch starts another, which waits" eval '[ "$status" -eq 0 ] && [ -n "$agy_waiter" ] &&
-  kill -0 "$agy_waiter" && kill -0 "$first_agy_watch" && [ "$(cut -d" " -f1 "${record%.json}.watch")" = "$first_agy_watch" ]'
-# The role moves as a take-over moves it, its claim id another, with no new watch started to replace the waiter.
+first_agy_gen=$(jq -r .watchGeneration "$record")
+first_agy_claim=$(jq -r .claimId "$record")
+in_agy "$other_jobs" "${other[@]}" -- "$scripts/claim.sh" --digest-every 1800
+check "an agy re-claim hands off the role's watch cleanly, updating watchGeneration while keeping claimId" \
+  eventually eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .claimId "$record")" = "$first_agy_claim" ] &&
+  [ "$(jq -r .watchGeneration "$record")" != "$first_agy_gen" ] &&
+  [ "$(jq -r .digestEvery "$record")" = 1800 ] &&
+  ! kill -0 "$first_agy_watch" 2>/dev/null &&
+  w=$(cut -d" " -f1 "${record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && [ "$w" != "$first_agy_watch" ] && kill -0 "$w" 2>/dev/null &&
+  [ "$(cat "${record%.json}.watch.gen" 2>/dev/null)" = "$w" ] &&
+  [ ! -e "${record%.json}.watch.next" ]'
+# A watch genuinely blocked on .watch.flock still exits once the role moves (claimId changes).
 cp "$record" "$tmp/record.before-move"
+for w in $(agy_watches); do kill "$w" 2>/dev/null || true; done
+check "fixture: role watches ended before flock waiter check" eventually eval '[ -z "$(agy_watches)" ]'
+python3 -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(60)' "${record%.json}.watch.flock" "$tmp/flock-held" &
+flock_holder=$!
+check "fixture: .watch.flock held" eventually [ -e "$tmp/flock-held" ]
+python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$scripts/watch.sh" --agy "$record"
+check "fixture: waiting watch names itself in .watch.next" eventually [ -s "${record%.json}.watch.next" ]
+agy_waiter=$(cut -d" " -f1 "${record%.json}.watch.next")
 jq -c '.claimId = "00000000-0000-4000-8000-0000000000aa"' "$tmp/record.before-move" > "$record.tmp" && mv "$record.tmp" "$record"
 check "and that waiting watch ends once the role has moved" eventually eval '! kill -0 "$agy_waiter" 2>/dev/null'
+kill "$flock_holder" 2>/dev/null || true
+wait "$flock_holder" 2>/dev/null || true
+rm -f "$tmp/flock-held"
 cp "$tmp/record.before-move" "$record"
 # After an update, the role's watch is an earlier version's, which takes no lock: a re-claim's watch stops it, as the
 # next Stop's watch stops a Claude one, and is the role's watch.
@@ -1220,6 +1244,87 @@ check "its next listener, started with that notice's id, is the receipt: the mes
 sleep 1
 check "and it is not offered again" eval '! grep -qsF "Example question to hear once." "$bg_job.out" "${acked_record%.json}".*.pending/message'
 stop_listeners "$acked_record" "$bg_job"
+
+# Re-claim handoff preserves active agy_listen, saved digest queue + bookmarks, and unacked pending notices,
+# and completes within seconds even when ANDERTON_WATCH_TICK is the production 30s default.
+# This agy stand-in dispatches each job concurrently in the background (as real agy runs a background inbox listener
+# alongside foreground tool calls like claim.sh), keeping every child under reload_agy.
+reload_jobs=$(mktemp -d "$tmp/agy-jobs.XXXXXX")
+mkfifo "$reload_jobs/fifo"
+"$tmp/plainbin/agy" -c 'exec 7> "$HOME/.gemini/antigravity-cli/presence/conv-reload.lock"
+  while read -r job < "$1/fifo"; do
+    /bin/bash -c '\''bash "$1" > "$1.out" 2>&1 < "$1.in"; echo $? > "$1.st"; mv "$1.st" "$1.status"'\'' _ "$job" &
+  done' agy "$reload_jobs" &
+reload_agy=$!
+agy_procs="$agy_procs $reload_agy"
+agent_in w9:p83 agy idle conv-reload "$repo" "$reload_agy"
+reload_env=(ANTIGRAVITY_CONVERSATION_ID=conv-reload ANDERTON_AGY_NAME=agy-reload "${herdr_env[@]}" HERDR_PANE_ID=w9:p83)
+cat > "$tmp/reload-probe.sh" <<'PROBE'
+#!/usr/bin/env bash
+cursor=$(cat "$ANDERTON_PROBE_STATE/cursor" 2>/dev/null || true)
+if [ "$cursor" != "item-1" ]; then
+  printf '%s\n' "item-1" > "$ANDERTON_PROBE_STAGE/cursor"
+  printf '%s\n' "Routine example update item-1"
+fi
+PROBE
+chmod +x "$tmp/reload-probe.sh"
+in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=30 -- "$scripts/claim.sh" --project reload \
+  --probe "$tmp/reload-probe.sh" --probe-every 10 --digest-every 300
+reload_record=$(grep -l '"scope":"reload"' "$CLAUDE_CONFIG_DIR"/anderton/*.json)
+reload_claim=$(jq -r .claimId "$reload_record")
+reload_digest="${reload_record%.json}.digest"
+reload_bookmarks="${reload_record%.json}.probe/bookmarks"
+reload_pending="${reload_record%.json}.$(agy_id "$reload_record").pending"
+reload_mailbox=$(bash -c '. "$1/session-lib.sh" && mailbox_dir "$2" reload' mailbox "$scripts" "$repo")
+check "reload fixture: watch runs and defers routine probe item into digest without committing bookmark" \
+  eventually eval '[ -s "${reload_record%.json}.watch" ] && [ -d "$reload_digest/probes/custom/run" ] && [ ! -e "$reload_bookmarks/cursor" ]'
+reload_watch_1=$(cut -d" " -f1 "${reload_record%.json}.watch")
+# Active agy_listen started BEFORE settings-only re-claim stays alive and bound across the re-claim.
+listener_job "$reload_jobs" "$reload_record" "" "${reload_env[@]}"
+check "reload fixture: inbox listener registered before re-claim" eventually eval 'ls "${reload_record%.json}.listener".* >/dev/null 2>&1'
+# Re-claim with --digest-every 0 while old watch is sleeping a 30s tick: handoff completes within seconds and flushes
+# the saved digest item without losing it or prematurely committing its bookmark.
+in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload --digest-every 0
+check "settings-only re-claim hands off 30s-tick watch within seconds and clears .watch.next" \
+  eventually eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .claimId "$reload_record")" = "$reload_claim" ] &&
+  ! kill -0 "$reload_watch_1" 2>/dev/null &&
+  w=$(cut -d" " -f1 "${reload_record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && [ "$w" != "$reload_watch_1" ] && kill -0 "$w" 2>/dev/null &&
+  [ ! -e "${reload_record%.json}.watch.next" ]'
+check "the same active agy_listen survives settings-only re-claim and delivers the flushed digest item" \
+  eventually eval 'grep -qsF "Routine example update item-1" "$bg_job.out" &&
+  ! grep -qsF "no longer holds" "$bg_job.out"'
+reload_notice=$(sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' "$bg_job.out" | head -n 1)
+check "saved digest bookmark does not commit before listener ack" eval '[ -n "$reload_notice" ] && [ ! -e "$reload_bookmarks/cursor" ]'
+# Now test an unacked pending notice surviving a second re-claim handoff intact.
+reload_watch_2=$(cut -d" " -f1 "${reload_record%.json}.watch")
+in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload --digest-every 1200
+check "second re-claim hands off while pending notice is unacked without losing pending or committing bookmark" \
+  eventually eval '[ "$status" -eq 0 ] &&
+  ! kill -0 "$reload_watch_2" 2>/dev/null &&
+  w=$(cut -d" " -f1 "${reload_record%.json}.watch" 2>/dev/null) &&
+  [ -n "$w" ] && [ "$w" != "$reload_watch_2" ] && kill -0 "$w" 2>/dev/null &&
+  grep -qsF "Routine example update item-1" "$reload_pending/message" &&
+  [ ! -e "$reload_bookmarks/cursor" ]'
+# Acking via the next listener commits the bookmark through the new watch.
+stop_listeners "$reload_record" "$bg_job"
+listener_job "$reload_jobs" "$reload_record" "$reload_notice" "${reload_env[@]}"
+check "after handoff, listener ack commits the saved probe bookmark once" \
+  eventually eval '[ "$(cat "$reload_bookmarks/cursor" 2>/dev/null)" = "item-1" ] && [ ! -d "$reload_pending" ]'
+# Verify active agy_listen stays alive across a quiet settings-only re-claim (no pending notice yet).
+in_agy "$reload_jobs" "${reload_env[@]}" ANDERTON_WATCH_TICK=0.2 -- "$scripts/claim.sh" --project reload --digest-every 600
+sleep 1
+check "active agy_listen is not invalidated by a quiet settings-only re-claim" \
+  eval '[ ! -e "$bg_job.status" ] && ! grep -qsF "no longer holds" "$bg_job.out"'
+in_agy "$sender_jobs" "${sender_env[@]}" -- "$scripts/role-message.sh" --project reload 'QUESTION: Example after quiet re-claim.'
+check "and that same listener delivers the next peer message" \
+  eventually eval 'grep -qsF "Example after quiet re-claim." "$bg_job.out"'
+reload_notice_2=$(sed -n 's/^Anderton notice \([0-9a-f-]*\)\.$/\1/p' "$bg_job.out" | head -n 1)
+stop_listeners "$reload_record" "$bg_job"
+listener_job "$reload_jobs" "$reload_record" "$reload_notice_2" "${reload_env[@]}"
+check "and its ack clears the mailbox" eventually eval '! grep -qsF "Example after quiet re-claim." "$reload_mailbox"/[0-9]*.json'
+stop_listeners "$reload_record" "$bg_job"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures agy-anderton check(s) failed"

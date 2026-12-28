@@ -301,6 +301,10 @@ if [ -n "$same_holder" ]; then
   claim_id=$(jq -r '.claimId // empty' "$record" 2>/dev/null || true)
 fi
 claim_id=${claim_id:-$(new_claim_id)} || { echo "Could not make a claim id." >&2; exit 1; }
+watch_gen=""
+if [ "$provider" = agy ] || [ "$provider" = codex ]; then
+  watch_gen=$(new_claim_id) || { echo "Could not make a watch generation id." >&2; exit 1; }
+fi
 if [ -n "$same_holder" ] && [ -z "$agy_conv" ]; then agy_conv=$(jq -r '.agyConversation // empty' "$record" 2>/dev/null || true); fi
 # An agy that resumed the claim's conversation keeps the claim's session id too: what was staged for it is kept under it.
 if [ -n "$same_holder" ] && [ "$provider" = agy ] && [ "$(record_provider "$record")" = agy ]; then
@@ -336,14 +340,14 @@ jq -nc --arg root "$root" --arg scope "$scope" --arg pid "$pid" --arg started "$
   --arg agy_home "$agy_home" --arg agy_conv "$agy_conv" --argjson agy_dirs "$(jq -nc '$ARGS.positional' --args ${agy_dirs[@]+"${agy_dirs[@]}"})" \
   --arg claude_name "$(if [ "$provider" = claude ]; then jq -r '.name // empty' "$sessions/$pid.json" 2>/dev/null || true; fi)" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson probe "${kept:-null}" --argjson digest_every "${kept_digest:-null}" --argjson peer "$peer" --arg claim_id "$claim_id" \
-  --arg moves_after "$moves_after" \
+  --arg watch_gen "$watch_gen" --arg moves_after "$moves_after" \
   'def stamp: (. * 1000 | floor) as $ms | ($ms / 1000 | floor | todate | rtrimstr("Z")) + "." + ("00\($ms % 1000)" | .[-3:]) + "Z";
   {root: $root, scope: (if $scope == "" then null else $scope end), provider: $provider,
     sessionId: $sid, claimId: $claim_id, claimedAt: $at, inbox: "mailbox-1"}
-   + (if $provider == "codex" then {codexHome: $codex_home, dir: $codex_dir, name: $name, claudeReportSince: $claude_report_since,
-                                    claudeReportPreviousHolder: $previous_claude}
+   + (if $provider == "codex" then {codexHome: $codex_home, dir: $codex_dir, name: $name, watchGeneration: $watch_gen,
+                                    claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
       elif $provider == "agy" then {dir: $agy_dir, name: $name, pane: $agy_pane, socket: $agy_socket, agyPid: ($agy_pid | tonumber), agyStart: $agy_start,
-                                    agyHome: $agy_home, agyWorkspaces: $agy_dirs,
+                                    agyHome: $agy_home, agyWorkspaces: $agy_dirs, watchGeneration: $watch_gen,
                                     claudeReportSince: $claude_report_since, claudeReportPreviousHolder: $previous_claude}
                                    + (if $agy_conv == "" then {} else {agyConversation: $agy_conv} end)
       else {pid: ($pid | tonumber), startedAt: ($started | tonumber? // null)}
@@ -418,18 +422,24 @@ if [ -n "$followed" ]; then
   exit 10
 fi
 if [ "$provider" = codex ]; then
+  old_watch=""
+  { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
+  case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
+  if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.gen" 2>/dev/null)" != "$old_watch" ]; then
+    stop_codex_watch "$state"
+  fi
   "$anderton_scripts/codex-worker.py" start-watch "$anderton_scripts/watch.sh" "$state"
   echo "$role claimed by Codex thread $sid."
 elif [ "$provider" = agy ]; then
   # What agy loads hooks and agents from for this checkout, as the role is claimed: waiting.sh reports changes from it.
   HOME=$agy_home agy_config_state "${agy_dirs[@]}" > "${state%.json}.agy-config"
-  # A watch from before the inbox listener types into this pane: it ends before this claim returns, with every process
-  # it started (claim.sh starts each watch in a session of its own, so its process group is the watch and its
-  # children), not when the new watch gets to it.
+  # A watch from before the inbox listener or before watchGeneration handoff will not exit on re-claim: end it before
+  # returning, with every process it started. Current watches write both markers and exit cooperatively on their own.
   old_watch=""
   { read -r old_watch _ < "${state%.json}.watch"; } 2>/dev/null || old_watch=""
   case $old_watch in '' | *[!0-9]*) old_watch="" ;; esac
-  if [ -n "$old_watch" ] && [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ]; then
+  if [ -n "$old_watch" ] && { [ "$(cat "${state%.json}.watch.agy-inbox" 2>/dev/null)" != "$old_watch" ] ||
+    [ "$(cat "${state%.json}.watch.gen" 2>/dev/null)" != "$old_watch" ]; }; then
     case $(ps -ww -o command= -p "$old_watch" 2>/dev/null) in
       *watch.sh*--agy*)
         if kill -0 -- "-$old_watch" 2>/dev/null; then old_group=-$old_watch; else old_group=$old_watch; fi
