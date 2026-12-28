@@ -125,8 +125,16 @@ fi
 # command that starts one, only at the turn's first stop (executionNum 0): once per turn, whatever the agent does with
 # it. Where the role's state cannot be written, a listener could not register, so it does not ask. It always prints one
 # JSON object, as agy requires.
+agy_last_human_turn() {
+  local conv=$1 log
+  case $conv in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
+  log="$HOME/.gemini/antigravity-cli/brain/$conv/.system_generated/logs/transcript_full.jsonl"
+  [ -r "$log" ] || return 1
+  jq -rnR 'reduce (inputs | fromjson? | objects) as $e ("";
+    if $e.type == "USER_INPUT" then "\($e.step_index // "")@\($e.created_at // "")" else . end)' "$log" 2>/dev/null
+}
 agy_stop() {
-  local payload=$1 conv r f
+  local payload=$1 conv r f turn_id
   conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
   [ -n "$conv" ] && [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
   [ "$(jq -r '.executionNum // 0' <<< "$payload" 2>/dev/null)" = 0 ] || return 0
@@ -146,6 +154,10 @@ agy_stop() {
       # A watch that ended, or never started after a rebind, starts again.
       agy_watch_running "$r" || start_agy_watch "$r"
     fi
+    if jq -e '(.probe.command // "") != ""' "$r" >/dev/null 2>&1; then
+      turn_id=$(agy_last_human_turn "$conv" || true)
+      oneshot_timer_lock "$r" "agy:${conv:-unknown}:${turn_id:-no-log}"
+    fi
     for f in "$(agy_listener_file "$r")".*; do
       if [ -f "$f" ] && agy_listener_live "$f" && [ "$(sed -n 3p "$f" 2>/dev/null)" = "$conv" ]; then return 0; fi
     done
@@ -162,24 +174,16 @@ if [ "${1:-}" = --agy-stop ]; then
 fi
 
 # --agy-timer-gate: agy's PreToolUse hook on schedule (registered under agent-anderton-agy-inbox). When this agy
-# session holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules, self-polling
-# one-shots, and chained self-rearming one-shots without a new human USER_INPUT turn, while keeping genuine one-shot
-# deadline reminders allowed. Never prints "allow"; outputs only {} or deny.
-agy_last_human_turn() {
-  local conv=$1 log
-  case $conv in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
-  log="$HOME/.gemini/antigravity-cli/brain/$conv/.system_generated/logs/transcript_full.jsonl"
-  [ -r "$log" ] || return 1
-  jq -rnR 'reduce (inputs | fromjson? | objects) as $e ("";
-    if $e.type == "USER_INPUT" then "\($e.step_index // "")@\($e.created_at // "")" else . end)' "$log" 2>/dev/null
-}
+# session holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules
+# unconditionally, and refuses one-shot DurationSeconds schedules on autonomous/timer/watch turns after Stop has
+# ended the last human USER_INPUT turn. One-shot deadline reminders during an active human turn remain permitted.
+# Never prints "allow"; outputs only {} or deny.
 agy_timer_gate() {
-  local payload=$1 tool conv cron_expr prompt r turn_id marker
+  local payload=$1 tool conv cron_expr r turn_id marker
   tool=$(jq -r '.toolCall.name // empty' <<< "$payload" 2>/dev/null)
   [ "$tool" = schedule ] || return 0
   conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
   cron_expr=$(jq -r '.toolCall.args.CronExpression // empty' <<< "$payload" 2>/dev/null)
-  prompt=$(jq -r '.toolCall.args.Prompt // empty' <<< "$payload" 2>/dev/null)
   [ -n "${ANDERTON_AGY_PID:-}" ] || return 0
   for r in "$holders"/*.json; do
     [ -f "$r" ] && [ "$(record_provider "$r")" = agy ] || continue
@@ -192,15 +196,10 @@ agy_timer_gate() {
         '{decision: "deny", reason: $reason}'
       return 0
     fi
-    if printf '%s' "$prompt" | timer_prompt_is_polling; then
-      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe. Do not arm a one-shot agy schedule timer to poll, sweep, monitor status, or re-arm itself; put that check in the zero-token shell probe instead. Genuine one-shot deadline reminders for the user remain permitted." \
-        '{decision: "deny", reason: $reason}'
-      return 0
-    fi
     turn_id=$(agy_last_human_turn "$conv" || true)
     marker="agy:${conv:-unknown}:${turn_id:-no-log}"
-    if ! oneshot_timer_check "$r" "$marker"; then
-      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already armed a one-shot schedule timer on this user turn. Chained self-rearming one-shot timers without a new human turn are forbidden on a probed role; put periodic checks in the zero-token shell probe instead." \
+    if oneshot_timer_locked "$r" "$marker"; then
+      jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe. One-shot agy schedule timers (DurationSeconds) are permitted only during an active human turn and are refused on autonomous, timer, or watch turns without a new human message; put periodic checks in the zero-token shell probe instead." \
         '{decision: "deny", reason: $reason}'
       return 0
     fi
@@ -491,6 +490,13 @@ EOF
     [ -z "$resumed" ] || exit 0
     watch_claude_worker
     exit $?
+  fi
+  if [ -z "$resumed" ] && jq -e '(.probe.command // "") != ""' "$record" >/dev/null 2>&1; then
+    cl_turn_id=""
+    IFS=$'\x1f' read -r cl_turn_id _ <<EOF
+$(claude_turn_state "$claude_transcript" || true)
+EOF
+    oneshot_timer_lock "$record" "claude:${sid:-unknown}:${cl_turn_id:-no-transcript}"
   fi
 fi
 still_holds_role() {
@@ -1258,8 +1264,47 @@ merge_bookmarkless_deferred() {
   fi
   # Keep probe_told from the raw current run so an identical rerun suppresses repeats cleanly.
 }
+save_probe_entry_to_digest() {
+  local idx=$1 now_ts=$2 write_since=${3:-1} src tmp dest old_dest has_stage
+  mkdir -p "$digest_dir/probes" 2>/dev/null || return 1
+  src=${batch_probe_sources[$idx]}
+  tmp=$(mktemp -d "$digest_dir/.save.XXXXXX" 2>/dev/null) || return 1
+  has_stage=0
+  if run_has_stage_files "${batch_probe_runs[$idx]}"; then has_stage=1; fi
+  if ! printf '%s' "${batch_probe_dirs[$idx]}" > "$tmp/probe-dir" ||
+    ! printf '%s' "${batch_probe_news[$idx]}" > "$tmp/news" ||
+    ! printf '%s' "${batch_probe_tolds[$idx]}" > "$tmp/told" ||
+    ! printf '%s' "${batch_probe_flaggeds[$idx]}" > "$tmp/flagged" ||
+    ! printf '%s' "${batch_probe_flagged_sets[$idx]}" > "$tmp/flagged-set" ||
+    ! printf '%s' "${batch_probe_alerts[$idx]}" > "$tmp/alert" ||
+    ! printf '%s' "${batch_probe_whys[$idx]}" > "$tmp/why" ||
+    ! printf '%s' "${batch_probe_commits[$idx]}" > "$tmp/commit" ||
+    ! printf '%s' "${batch_probe_commands[$idx]}" > "$tmp/probe-cmd" ||
+    ! printf '%s' "${batch_probe_routed[$idx]}" > "$tmp/routed" ||
+    ! printf '%s' "${batch_probe_prev_lasts[$idx]}" > "$tmp/prev-last" ||
+    ! printf '%s' "$pid" > "$tmp/holder-pid" ||
+    ! printf '%s' "$has_stage" > "$tmp/has-stage" ||
+    ! mv "${batch_probe_runs[$idx]}" "$tmp/run"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  batch_probe_runs[idx]=""
+  dest="$digest_dir/probes/$src"
+  old_dest="$digest_dir/.old.$$.$src"
+  rm -rf "$old_dest" 2>/dev/null || true
+  if [ -e "$dest" ]; then mv "$dest" "$old_dest" || { rm -rf "$tmp"; return 1; }; fi
+  if ! mv "$tmp" "$dest"; then
+    if [ -e "$old_dest" ]; then mv "$old_dest" "$dest" 2>/dev/null || true; fi
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$old_dest" 2>/dev/null || true
+  if [ "$write_since" -eq 1 ] && [ ! -s "$digest_dir/since" ]; then
+    write_file_atomic "$digest_dir/since" "$now_ts" || return 1
+  fi
+}
 save_batch_to_digest() {
-  local now_ts=$1 routine_peers=$2 i=0 src tmp dest old_dest has_stage
+  local now_ts=$1 routine_peers=$2 i=0
   mkdir -p "$digest_dir/probes" 2>/dev/null || return 1
   if [ "$routine_peers" -eq 1 ]; then
     : > "$digest_dir/peers-waiting" || return 1
@@ -1271,38 +1316,7 @@ save_batch_to_digest() {
       i=$((i + 1))
       continue
     fi
-    src=${batch_probe_sources[$i]}
-    tmp=$(mktemp -d "$digest_dir/.save.XXXXXX" 2>/dev/null) || return 1
-    has_stage=0
-    if run_has_stage_files "${batch_probe_runs[$i]}"; then has_stage=1; fi
-    if ! printf '%s' "${batch_probe_dirs[$i]}" > "$tmp/probe-dir" ||
-      ! printf '%s' "${batch_probe_news[$i]}" > "$tmp/news" ||
-      ! printf '%s' "${batch_probe_tolds[$i]}" > "$tmp/told" ||
-      ! printf '%s' "${batch_probe_flaggeds[$i]}" > "$tmp/flagged" ||
-      ! printf '%s' "${batch_probe_flagged_sets[$i]}" > "$tmp/flagged-set" ||
-      ! printf '%s' "${batch_probe_alerts[$i]}" > "$tmp/alert" ||
-      ! printf '%s' "${batch_probe_whys[$i]}" > "$tmp/why" ||
-      ! printf '%s' "${batch_probe_commits[$i]}" > "$tmp/commit" ||
-      ! printf '%s' "${batch_probe_commands[$i]}" > "$tmp/probe-cmd" ||
-      ! printf '%s' "${batch_probe_routed[$i]}" > "$tmp/routed" ||
-      ! printf '%s' "${batch_probe_prev_lasts[$i]}" > "$tmp/prev-last" ||
-      ! printf '%s' "$pid" > "$tmp/holder-pid" ||
-      ! printf '%s' "$has_stage" > "$tmp/has-stage" ||
-      ! mv "${batch_probe_runs[$i]}" "$tmp/run"; then
-      rm -rf "$tmp"
-      return 1
-    fi
-    batch_probe_runs[i]=""
-    dest="$digest_dir/probes/$src"
-    old_dest="$digest_dir/.old.$$.$src"
-    rm -rf "$old_dest" 2>/dev/null || true
-    if [ -e "$dest" ]; then mv "$dest" "$old_dest" || { rm -rf "$tmp"; return 1; }; fi
-    if ! mv "$tmp" "$dest"; then
-      if [ -e "$old_dest" ]; then mv "$old_dest" "$dest" 2>/dev/null || true; fi
-      rm -rf "$tmp"
-      return 1
-    fi
-    rm -rf "$old_dest" 2>/dev/null || true
+    save_probe_entry_to_digest "$i" "$now_ts" 0 || return 1
     i=$((i + 1))
   done
   if [ ! -s "$digest_dir/since" ]; then
@@ -2049,6 +2063,8 @@ ${ptr}"
       else
         if [ "${batch_probe_from_digest[$i]:-}" = 1 ]; then
           [ -z "$p_run" ] || rm -rf "$p_run"
+        elif [ "${p_urgent[$i]}" -eq 0 ] && save_probe_entry_to_digest "$i" "$(date +%s)"; then
+          :
         else
           restore_probe_run "$p_run" "$p_dir" "${batch_probe_prev_lasts[$i]}"
         fi
@@ -2404,6 +2420,8 @@ while still_holds_role; do
   new=$( { printf '%s\n' "$now"; cat "$blocked_backlog" 2>/dev/null; } | grep -vxF -f "$reported" | sort -u | grep .)
   next_peers
   reset_batch_probes
+  # Recover any interrupted digest replacement before running probes so a due quiet sweep cannot commit ahead of it.
+  revalidate_digest
   custom_elapsed=0
   # Run all due fast local probes first (even when peers or blocked sessions are present) with fast_probe_timeout,
   # then run a due slow custom probe only when neither waiting.sh nor a fast probe reported a human blocker.

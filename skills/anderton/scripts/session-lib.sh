@@ -2403,32 +2403,67 @@ agy_session_env() {
 }
 agy_session_env
 
-# True when a timer prompt describes self-polling, sweeping, status monitoring, or re-arming loops,
-# as opposed to a one-shot human deadline reminder (e.g. "Remind user at noon about sign-off").
-timer_prompt_is_polling() {
+# claude_turn_state <transcript_path>: prints "<last_human_turn_id>\x1f<last_wake_kind>" where last_wake_kind is
+# "human" when the most recent non-tool-result user entry is a real human message, or "auto" when it is a
+# task-notification / autonomous wake.
+claude_turn_state() {
+  local transcript=$1
+  [ -n "$transcript" ] && [ -r "$transcript" ] || return 1
   python3 -B -c '
-import re, sys
-text = sys.stdin.read().lower()
-if not text.strip():
-    sys.exit(0)
-patterns = (
-    r"\b(poll|polling|self-?poll\w*|re-?poll\w*|sweep|sweeping|re-?arm\w*|re-?schedul\w*|re-?check\w*|check-?status)\b",
-    r"\b(check|monitor|monitoring|watch|watching|scan|scanning|inspect|inspecting|ping)\b.{0,50}\b(status|workers?|prs?|pull requests?|ci|builds?|checks?|inbox|mailbox|slack|linear|github|gitlab|threads?|channels?|messages?|updates?|queue|quiet|idle|done|finished|ready|running|agents?|probes?)\b",
-    r"\b(if quiet|nothing new|print quiet|say quiet|stay quiet|still running|still waiting|again in \d+|poll loop|self-?timer)\b",
-)
-sys.exit(0 if any(re.search(p, text, re.S) for p in patterns) else 1)
-'
+import json, sys
+last_human = ""
+last_kind = ""
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
+    for idx, line in enumerate(f, 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if e.get("type") != "user" or e.get("isMeta") is True:
+            continue
+        if (e.get("origin") or {}).get("kind") == "task-notification":
+            last_kind = "auto"
+            continue
+        msg = e.get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, list):
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            text = "\n".join(texts).strip()
+        elif isinstance(content, str):
+            text = content.strip()
+        else:
+            text = ""
+        if not text:
+            continue
+        if text.startswith("<task-notification>"):
+            last_kind = "auto"
+            continue
+        if text.startswith(("<system-reminder>", "<local-command-")):
+            continue
+        last_human = str(e.get("uuid") or idx)
+        last_kind = "human"
+print(f"{last_human}\x1f{last_kind}")
+' "$transcript" 2>/dev/null
 }
 
-# oneshot_timer_check <claim_file> <turn_marker>: succeeds and records <turn_marker> when no one-shot timer was
-# already armed for this user turn; fails (1) when a prior one-shot already used the same marker (chained self-rearm).
-oneshot_timer_check() {
+# oneshot_timer_lock <claim_file> <turn_marker>: marks <turn_marker> as ended (called on Stop for probed roles)
+# so subsequent autonomous/timer/watch turns without a new human turn cannot arm one-shot timers.
+oneshot_timer_lock() {
+  local claim_file=$1 marker=$2 state_file
+  [ -n "$claim_file" ] && [ -n "$marker" ] || return 0
+  state_file="${claim_file%.json}.oneshot-timer"
+  printf 'locked:%s\n' "$marker" > "$state_file.tmp.$$" 2>/dev/null && mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true
+}
+
+# oneshot_timer_locked <claim_file> <turn_marker>: returns 0 (true) when Stop already ended <turn_marker>,
+# meaning the current turn is an autonomous/timer/watch turn rather than an active human turn.
+oneshot_timer_locked() {
   local claim_file=$1 marker=$2 state_file prev=""
+  [ -n "$claim_file" ] && [ -n "$marker" ] || return 1
   state_file="${claim_file%.json}.oneshot-timer"
   { read -r prev < "$state_file"; } 2>/dev/null || prev=""
-  if [ -n "$prev" ] && [ "$prev" = "$marker" ]; then
-    return 1
-  fi
-  printf '%s\n' "$marker" > "$state_file.tmp.$$" 2>/dev/null && mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true
-  return 0
+  [ "$prev" = "locked:$marker" ]
 }

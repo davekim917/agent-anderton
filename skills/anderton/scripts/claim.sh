@@ -244,20 +244,20 @@ fi
 old_probe=$(jq -r '.probe.command // empty' "${record:-/dev/null}" 2>/dev/null || true)
 if [ -n "$probe_set" ]; then
   kept=$(jq -nc --arg c "$probe" --arg e "${every:-60}" 'if $c == "" then null else {command: $c, every: ($e | tonumber)} end')
-  # A different probe starts with no failures or alerts of the old one's to inherit.
-  if [ "$probe" != "$old_probe" ]; then
-    rm -f "${state%.json}.probe/failures" "${state%.json}.probe/alerted" "${state%.json}.probe/told" "${state%.json}.probe/last"
-  fi
 else
   kept=$(jq -c '.probe // null' "${record:-/dev/null}" 2>/dev/null || true)
 fi
-# A probed agy role requires the schedule PreToolUse timer-gate hook in hooks.json; unprobed roles keep legacy compatibility.
+# A probed agy role requires the schedule PreToolUse timer-gate hook in hooks.json; validate before mutating probe state.
 if [ "$provider" = agy ] && [ "$kept" != null ] && [ -n "$kept" ]; then
   if ! out=$(HOME=$agy_home "$anderton_scripts/agy-hooks.sh" check --require-timer-gate "${workspaces[@]}" 2>&1); then
     echo "$out
 A probed agy role requires the schedule timer-gate hook; upgrade hooks.json and restart agy, or claim with --no-probe." >&2
     exit 1
   fi
+fi
+# A different probe starts with no failures or alerts of the old one's to inherit.
+if [ -n "$probe_set" ] && [ "$probe" != "$old_probe" ]; then
+  rm -f "${state%.json}.probe/failures" "${state%.json}.probe/alerted" "${state%.json}.probe/told" "${state%.json}.probe/last"
 fi
 # Digest pacing belongs to the role too: a rebind, take-over or plain re-claim keeps any explicit setting.
 old_digest=$(jq -r 'if has("digestEvery") and (.digestEvery | type) == "number" then (.digestEvery | floor | tostring) else "" end' "${record:-/dev/null}" 2>/dev/null || true)
