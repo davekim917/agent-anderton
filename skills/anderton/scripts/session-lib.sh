@@ -2403,9 +2403,10 @@ agy_session_env() {
 }
 agy_session_env
 
-# claude_turn_state <transcript_path>: prints "<last_human_turn_id>\x1f<last_wake_kind>" where last_wake_kind is
-# "human" when the most recent non-tool-result user entry is a real human message, or "auto" when it is a
-# task-notification / autonomous wake.
+# claude_turn_state <transcript_path>: prints "<last_human_turn_id>\x1f<last_wake_kind>" using a strict human-turn
+# allowlist. A user entry counts as human only when isMeta/isCompactSummary are false, origin.kind is absent/empty or
+# "user"/"human" (rejecting auto-continuation, peer, task-notification, cron, etc.), and text is non-empty without
+# non-human harness/peer prefixes. Returns empty fields on missing/unreadable/empty transcripts.
 claude_turn_state() {
   local transcript=$1
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 1
@@ -2422,9 +2423,14 @@ with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
             e = json.loads(line)
         except Exception:
             continue
-        if e.get("type") != "user" or e.get("isMeta") is True:
+        if e.get("type") != "user" or e.get("isMeta") is True or e.get("isCompactSummary") is True:
             continue
-        if (e.get("origin") or {}).get("kind") == "task-notification":
+        origin = e.get("origin")
+        kind = ""
+        if isinstance(origin, dict):
+            raw_kind = origin.get("kind")
+            kind = raw_kind if isinstance(raw_kind, str) else ("" if raw_kind is None else str(raw_kind))
+        if kind not in ("", "user", "human"):
             last_kind = "auto"
             continue
         msg = e.get("message") or {}
@@ -2438,10 +2444,10 @@ with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
             text = ""
         if not text:
             continue
-        if text.startswith("<task-notification>"):
+        if text.startswith(("<task-notification>", "<teammate-message>", "<cross-session-message", "Another Claude session sent a message:")):
             last_kind = "auto"
             continue
-        if text.startswith(("<system-reminder>", "<local-command-")):
+        if text.startswith(("<system-reminder>", "<local-command-", "<bash-stdout>", "<bash-stderr>")):
             continue
         last_human = str(e.get("uuid") or idx)
         last_kind = "human"

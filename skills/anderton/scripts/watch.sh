@@ -125,13 +125,18 @@ fi
 # command that starts one, only at the turn's first stop (executionNum 0): once per turn, whatever the agent does with
 # it. Where the role's state cannot be written, a listener could not register, so it does not ask. It always prints one
 # JSON object, as agy requires.
-agy_last_human_turn() {
+agy_turn_state() {
   local conv=$1 log
   case $conv in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
   log="$HOME/.gemini/antigravity-cli/brain/$conv/.system_generated/logs/transcript_full.jsonl"
   [ -r "$log" ] || return 1
-  jq -rnR 'reduce (inputs | fromjson? | objects) as $e ("";
-    if $e.type == "USER_INPUT" then "\($e.step_index // "")@\($e.created_at // "")" else . end)' "$log" 2>/dev/null
+  jq -rnR 'reduce (inputs | fromjson? | objects) as $e ({id: "", kind: ""};
+    if $e.type == "USER_INPUT" then
+      (($e.step_index // "" | tostring) + "@" + ($e.created_at // "" | tostring)) as $tid |
+      if $tid != "@" then {id: $tid, kind: "human"} else . end
+    elif $e.type == "SYSTEM_MESSAGE" then
+      .kind = "auto"
+    else . end) | "\(.id)\u001f\(.kind)"' "$log" 2>/dev/null
 }
 agy_stop() {
   local payload=$1 conv r f turn_id
@@ -155,8 +160,11 @@ agy_stop() {
       agy_watch_running "$r" || start_agy_watch "$r"
     fi
     if jq -e '(.probe.command // "") != ""' "$r" >/dev/null 2>&1; then
-      turn_id=$(agy_last_human_turn "$conv" || true)
-      oneshot_timer_lock "$r" "agy:${conv:-unknown}:${turn_id:-no-log}"
+      turn_id=""
+      IFS=$'\x1f' read -r turn_id _ <<EOF
+$(agy_turn_state "$conv" || true)
+EOF
+      [ -z "$turn_id" ] || oneshot_timer_lock "$r" "agy:${conv:-unknown}:$turn_id"
     fi
     for f in "$(agy_listener_file "$r")".*; do
       if [ -f "$f" ] && agy_listener_live "$f" && [ "$(sed -n 3p "$f" 2>/dev/null)" = "$conv" ]; then return 0; fi
@@ -175,11 +183,11 @@ fi
 
 # --agy-timer-gate: agy's PreToolUse hook on schedule (registered under agent-anderton-agy-inbox). When this agy
 # session holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules
-# unconditionally, and refuses one-shot DurationSeconds schedules on autonomous/timer/watch turns after Stop has
-# ended the last human USER_INPUT turn. One-shot deadline reminders during an active human turn remain permitted.
-# Never prints "allow"; outputs only {} or deny.
+# unconditionally, and requires an active, unlocked human USER_INPUT turn for one-shot DurationSeconds schedules
+# (refusing missing/unreadable logs, SYSTEM_MESSAGE wakes, and turns locked by Stop). Never prints "allow"; outputs
+# only {} or deny.
 agy_timer_gate() {
-  local payload=$1 tool conv cron_expr r turn_id marker
+  local payload=$1 tool conv cron_expr r turn_id="" last_kind=""
   tool=$(jq -r '.toolCall.name // empty' <<< "$payload" 2>/dev/null)
   [ "$tool" = schedule ] || return 0
   conv=$(jq -r '.conversationId // empty' <<< "$payload" 2>/dev/null)
@@ -196,9 +204,10 @@ agy_timer_gate() {
         '{decision: "deny", reason: $reason}'
       return 0
     fi
-    turn_id=$(agy_last_human_turn "$conv" || true)
-    marker="agy:${conv:-unknown}:${turn_id:-no-log}"
-    if oneshot_timer_locked "$r" "$marker"; then
+    IFS=$'\x1f' read -r turn_id last_kind <<EOF
+$(agy_turn_state "$conv" || true)
+EOF
+    if [ -z "$turn_id" ] || [ "$last_kind" != human ] || oneshot_timer_locked "$r" "agy:${conv:-unknown}:$turn_id"; then
       jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe. One-shot agy schedule timers (DurationSeconds) are permitted only during an active human turn and are refused on autonomous, timer, or watch turns without a new human message; put periodic checks in the zero-token shell probe instead." \
         '{decision: "deny", reason: $reason}'
       return 0
@@ -496,7 +505,7 @@ EOF
     IFS=$'\x1f' read -r cl_turn_id _ <<EOF
 $(claude_turn_state "$claude_transcript" || true)
 EOF
-    oneshot_timer_lock "$record" "claude:${sid:-unknown}:${cl_turn_id:-no-transcript}"
+    [ -z "$cl_turn_id" ] || oneshot_timer_lock "$record" "claude:${sid:-unknown}:$cl_turn_id"
   fi
 fi
 still_holds_role() {

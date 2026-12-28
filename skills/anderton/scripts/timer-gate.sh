@@ -11,7 +11,7 @@
 input=$(cat)
 
 main() {
-  local cwd sid transcript recurring claim marker turn_id="" last_kind=""
+  local cwd sid transcript recurring claim turn_id="" last_kind=""
   IFS=$'\x1f' read -r cwd sid transcript recurring <<EOF
 $(printf '%s' "$input" | jq -r '[
   (.cwd // "" | tostring),
@@ -43,8 +43,7 @@ $(claude_turn_state "$transcript" || true)
 EOF
   sid=${sid:-${CLAUDE_CODE_SESSION_ID:-}}
   if [ -z "$sid" ]; then sid=$(jq -r '.sessionId // empty' "$claim" 2>/dev/null || true); fi
-  marker="claude:${sid:-unknown}:${turn_id:-no-transcript}"
-  if [ "$last_kind" = auto ] || oneshot_timer_locked "$claim" "$marker"; then
+  if [ -z "$turn_id" ] || [ "$last_kind" != human ] || oneshot_timer_locked "$claim" "claude:${sid:-unknown}:$turn_id"; then
     {
       echo "Not started: this Anderton role ($(claim_name "$claim")) already has a --probe. One-shot CronCreate"
       echo "timers are permitted only during an active human turn and are refused on autonomous, timer, or watch"
