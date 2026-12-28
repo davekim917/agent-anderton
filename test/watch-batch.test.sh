@@ -1034,6 +1034,68 @@ assert_ok "(r) router failure on oversized keyed output preserves tail in last-o
 FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_cleared ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=1 || true
 assert_ok "(r) router-fail bookmark commits after ack" test -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rtfail-bm"
 
+# (s) Flagged (NOT ROUTED) and failure-alert probes with 6,200-byte normal payload still spill last-output and emit pointer under tight cap.
+reset_state
+cat > "$work/rtfail-tight-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'bm-rt-tight\n' > "$ANDERTON_PROBE_STAGE/rt-tight-bm"
+printf '[key example:other] KEYED-TIGHT-ITEM\n'
+python3 -c 'print("R" * 6200)'
+printf 'ROUTED-FAIL-TIGHT-TAIL\n'
+EOF
+chmod +x "$work/rtfail-tight-probe.sh"
+write_codex_claim "$(jq -nc --arg c "$work/rtfail-tight-probe.sh" '{command:$c, every:60}')"
+FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=332 FAKE_NOTICE_ACK=0 || true
+check_s_rtfail_pre() {
+  [ -f "$pending/message" ] &&
+    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message" &&
+    grep -qF "NOT ROUTED (the router failed:" "$pending/message" &&
+    grep -qF "$key.probe/last-output" "$pending/message" &&
+    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
+    grep -qF "ROUTED-FAIL-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rt-tight-bm" ]
+}
+assert_ok "(s) NOT ROUTED + 6200-byte payload under 332-byte cap spills last-output and emits pointer pre-ack" check_s_rtfail_pre
+FAKE_OWNER_MODE=fail run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=332 FAKE_NOTICE_ACK=1 || true
+check_s_rtfail_post() {
+  [ ! -d "$pending" ] &&
+    [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/rt-tight-bm" ] &&
+    grep -qF "ROUTED-FAIL-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output"
+}
+assert_ok "(s) NOT ROUTED + 6200-byte payload keeps last-output after ack" check_s_rtfail_post
+
+reset_state
+cat > "$work/alert-tight-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'bm-alert-tight\n' > "$ANDERTON_PROBE_STAGE/alert-tight-bm"
+python3 -c 'print("A" * 6200)'
+printf 'ALERT-TIGHT-TAIL\n'
+echo 'probe failing: simulated probe failure under tight cap' >&2
+exit 1
+EOF
+chmod +x "$work/alert-tight-probe.sh"
+write_codex_claim "$(jq -nc --arg c "$work/alert-tight-probe.sh" '{command:$c, every:60}')"
+mkdir -p "$CLAUDE_CONFIG_DIR/anderton/$key.probe"
+echo 2 > "$CLAUDE_CONFIG_DIR/anderton/$key.probe/failures"
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=332 FAKE_NOTICE_ACK=0 || true
+check_s_alert_pre() {
+  [ -f "$pending/message" ] &&
+    python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$pending/message" &&
+    grep -qF "probe failing: simulated probe failure under tight cap" "$pending/message" &&
+    grep -qF "$key.probe/last-output" "$pending/message" &&
+    [ -s "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" ] &&
+    grep -qF "ALERT-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output" &&
+    [ ! -e "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/alert-tight-bm" ]
+}
+assert_ok "(s) failure alert + 6200-byte payload under 332-byte cap spills last-output and emits pointer pre-ack" check_s_alert_pre
+run_codex_watch_until 100 pending_cleared ANDERTON_WATCH_TICK=5 ANDERTON_COALESCE_SEC=0 ANDERTON_NOTICE_MAX_BYTES=332 FAKE_NOTICE_ACK=1 || true
+check_s_alert_post() {
+  [ ! -d "$pending" ] &&
+    [ -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/bookmarks/alert-tight-bm" ] &&
+    grep -qF "ALERT-TIGHT-TAIL" "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last-output"
+}
+assert_ok "(s) failure alert + 6200-byte payload keeps last-output after ack" check_s_alert_post
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures watch-batch check(s) failed"
   exit 1

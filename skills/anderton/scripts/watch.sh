@@ -1316,7 +1316,7 @@ prepare_notice() {
   local i=0 j=0 n_probes=${#batch_probe_sources[@]} p_dir p_run p_news p_alert
   local fixed_bytes=0 rem=0 avail=0 block="" kept_normal="" nl_norm=""
   local has_blocked=0 has_flagged=0 has_alert=0 has_normal=0 header_overhead=0
-  local total_normal=0 min_normal=0 future_min=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0
+  local total_normal=0 min_normal=0 future_min=0 mandatory_future_min=0 avail_rem=0 budget_i=0 this_min=0 kept_probes=0 any_deferred=0
 
   spill_probe_output() {
     if [ "${batch_probe_routed[$i]:-}" = 1 ]; then
@@ -1469,6 +1469,7 @@ $(printf '%s\n' "$new" | cut -f1)
     block="${nl_norm}
 "
     future_min=0
+    mandatory_future_min=0
     j=$((i + 1))
     while [ "$j" -lt "$n_probes" ]; do
       if [ -n "${p_normal[$j]}" ]; then
@@ -1478,12 +1479,17 @@ $(printf '%s\n' "$new" | cut -f1)
           this_min=${p_ptr_len[$j]}
         fi
         future_min=$((future_min + this_min))
+        if [ -n "${p_flagged[$j]}" ] || [ -n "${batch_probe_alerts[$j]}" ]; then
+          mandatory_future_min=$((mandatory_future_min + this_min))
+        fi
       fi
       j=$((j + 1))
     done
     budget_i=$((rem - future_min))
     if [ "$budget_i" -lt 0 ]; then budget_i=0; fi
-    if [ "${p_block_len[$i]}" -le "$budget_i" ] || { [ "${p_block_len[$i]}" -le "$rem" ] && [ "${p_block_len[$i]}" -le "${p_ptr_len[$i]}" ]; }; then
+    avail_rem=$((rem - mandatory_future_min))
+    if [ "$avail_rem" -lt 0 ]; then avail_rem=0; fi
+    if [ "${p_block_len[$i]}" -le "$budget_i" ] || { [ "${p_block_len[$i]}" -le "$avail_rem" ] && [ "${p_block_len[$i]}" -le "${p_ptr_len[$i]}" ]; }; then
       case $nl_norm in
         *"(cut at $probe_out_max bytes; the whole output is in $p_dir/last-output)")
           spill_probe_output || return 1
@@ -1508,13 +1514,14 @@ ${ptr}"
         rem=$((rem - $(byte_len "$chunk")))
         kept_probes=$((kept_probes + 1))
         keep_idxs+=("$i")
-      elif [ "$ptr_len" -le "$rem" ]; then
+      elif [ "$ptr_len" -le "$avail_rem" ]; then
         spill_probe_output || return 1
         kept_normal="${kept_normal}${ptr}"
         rem=$((rem - ptr_len))
         kept_probes=$((kept_probes + 1))
         keep_idxs+=("$i")
-      elif [ "${#peers[@]}" -eq 0 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$kept_probes" -eq 0 ]; then
+      elif [ -n "${p_flagged[$i]}" ] || [ -n "${batch_probe_alerts[$i]}" ] ||
+        { [ "${#peers[@]}" -eq 0 ] && [ "$has_blocked" -eq 0 ] && [ "$has_flagged" -eq 0 ] && [ "$has_alert" -eq 0 ] && [ "$kept_probes" -eq 0 ]; }; then
         if [ "${p_block_len[$i]}" -le "$ptr_len" ]; then
           case $nl_norm in
             *"(cut at $probe_out_max bytes; the whole output is in $p_dir/last-output)")
@@ -1522,14 +1529,14 @@ ${ptr}"
               ;;
           esac
           kept_normal="${kept_normal}${block}"
+          rem=$((rem - p_block_len[i]))
         else
           spill_probe_output || return 1
           kept_normal="${kept_normal}${ptr}"
+          rem=$((rem - ptr_len))
         fi
-        rem=0
+        if [ "$rem" -lt 0 ]; then rem=0; fi
         kept_probes=$((kept_probes + 1))
-        keep_idxs+=("$i")
-      elif [ -n "${p_flagged[$i]}" ] || [ -n "${batch_probe_alerts[$i]}" ]; then
         keep_idxs+=("$i")
       else
         restore_probe_run "$p_run" "$p_dir" "${batch_probe_prev_lasts[$i]}"
