@@ -275,11 +275,10 @@ class GitResolver:
                     if len(parts) != 2:
                         continue
                     try:
-                        key_name = parts[0].decode("utf-8")
                         raw_value = parts[1].decode("utf-8")
                     except UnicodeDecodeError:
                         continue
-                    if key_name.lower().endswith(".gh-resolved"):
+                    if parts[0].lower().endswith(b".gh-resolved"):
                         slug = normalize_slug(raw_value)
                     else:
                         slug = normalize_remote_url(raw_value)
@@ -1443,15 +1442,22 @@ def pattern_matches(
             return False
         if not _subtokens_match(cmd_tokens, pattern):
             return False
-        resolved_c0 = os.path.realpath(c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0))
+        raw_joined = c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0)
+        resolved_c0 = os.path.realpath(raw_joined)
         if os.path.isabs(p0):
             return resolved_c0 == os.path.realpath(p0)
         norm_p0 = posixpath.normpath(p0)
         if resolved_c0 == os.path.realpath(os.path.join(repo_root, norm_p0)):
             return True
         if not norm_p0.startswith(".."):
+            lexical_c0 = os.path.normpath(raw_joined)
             suffix = "/" + norm_p0.lstrip("/")
-            if not resolved_c0.endswith(suffix):
+            if not (
+                resolved_c0.endswith(suffix)
+                or lexical_c0.endswith(suffix)
+                or resolved_c0 == norm_p0
+                or lexical_c0 == norm_p0
+            ):
                 return False
         seen_tops: set[str] = set()
         for candidate_dir in (effective_cwd, os.path.dirname(resolved_c0)):

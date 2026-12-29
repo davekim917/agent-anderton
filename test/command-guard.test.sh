@@ -1027,6 +1027,37 @@ run_guard claude "$(claude_payload "./clone-sub-link/../scripts/deploy.sh" "$wor
   CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
 check "symlinked parent traversal to independent clone script: repo Anderton allowed" [ "$status" -eq 0 ]
 
+# Symlinked deploy script (scripts/deploy.sh -> scripts/run.sh) in both a linked worktree and an independent clone.
+wt_sym="$work/wt-symlink-script"
+git -C "$repo" worktree add -q -b feat/symlink-script "$wt_sym"
+printf '#!/bin/sh\necho real-run\n' > "$wt_sym/scripts/run.sh"
+chmod +x "$wt_sym/scripts/run.sh"
+rm -f "$wt_sym/scripts/deploy.sh"
+ln -s run.sh "$wt_sym/scripts/deploy.sh"
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$wt_sym" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "symlinked deploy script (scripts/deploy.sh -> run.sh) in linked worktree: worker denied" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$wt_sym" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "symlinked deploy script (scripts/deploy.sh -> run.sh) in linked worktree: repo Anderton allowed" [ "$status" -eq 0 ]
+
+clone_sym="$work/clone-symlink-script"
+make_clone "$clone_sym" "https://github.com/example-org/example-repo.git"
+printf '#!/bin/sh\necho real-run\n' > "$clone_sym/scripts/run.sh"
+chmod +x "$clone_sym/scripts/run.sh"
+rm -f "$clone_sym/scripts/deploy.sh"
+ln -s run.sh "$clone_sym/scripts/deploy.sh"
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_sym" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "symlinked deploy script (scripts/deploy.sh -> run.sh) in independent clone: worker denied" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_sym" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "symlinked deploy script (scripts/deploy.sh -> run.sh) in independent clone: repo Anderton allowed" [ "$status" -eq 0 ]
+
 # Local relative remote URL with dotted directory (cache.dir/org/app.git) must not match org/app.
 clone_local_dotted="$work/clone-local-dotted"
 make_clone "$clone_local_dotted" "cache.dir/example-org/example-repo.git"
@@ -1103,6 +1134,19 @@ check "non-UTF-8 remote value: harmless ls passes without crashing guard" \
 run_guard claude "$(claude_payload "gh pr merge 12" "$clone_nonutf8" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "non-UTF-8 remote value: valid guarded remote in same config is still enforced" [ "$status" -eq 2 ]
+
+# Non-UTF-8 remote name under LC_ALL=C must still honor its valid guarded URL.
+clone_nonutf8_name="$work/clone-nonutf8-name"
+mkdir -p "$clone_nonutf8_name"
+git init -q "$clone_nonutf8_name"
+python3 -B -c '
+import sys
+with open(sys.argv[1], "ab") as fh:
+    fh.write(b"[remote \"caf\xe9\"]\n\turl = https://github.com/example-org/example-repo.git\n")
+' "$clone_nonutf8_name/.git/config"
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_nonutf8_name" "claude-worker-1")" \
+  LC_ALL=C CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "non-UTF-8 remote name under LC_ALL=C: valid guarded URL is still enforced" [ "$status" -eq 2 ]
 
 run_guard claude "$(claude_payload "gh pr merge 12" "$clone_fork" "claude-repo-1")" \
   CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
