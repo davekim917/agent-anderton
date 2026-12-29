@@ -457,6 +457,10 @@ def _strip_heredocs(command: str) -> str:
     lines = command.splitlines()
     out: list[str] = []
     pending: list[tuple[str, bool]] = []
+    in_single = False
+    in_double = False
+    arith_depth = 0
+    arith_parens = 0
     for line in lines:
         if pending:
             delim, strip_tabs = pending[0]
@@ -466,12 +470,8 @@ def _strip_heredocs(command: str) -> str:
             out.append("")
             continue
         out.append(line)
-        # Scan outside quotes and $(( ... )) arithmetic expansion on this line for << / <<- (never <<<).
-        in_single = False
-        in_double = False
+        # Scan outside quotes and $(( ... )) arithmetic expansion for << / <<- (never <<<).
         escaped = False
-        arith_depth = 0
-        arith_parens = 0
         i = 0
         n = len(line)
         while i < n:
@@ -1068,7 +1068,9 @@ def collect_invocations(
         # Track brace-group { ... } stages that belong to a pipeline (| / |&) or background (&)
         # so their cd/export/unset mutations restore when the closing } ends the stage.
         seg_tokens = value
+        entered_brace = False
         if seg_tokens and seg_tokens[0] == "{":
+            entered_brace = True
             close_idx = _matching_brace_close(stream, idx)
             prev_op = _prev_non_nl_op(stream, idx)
             close_next_op = (
@@ -1091,7 +1093,7 @@ def collect_invocations(
 
         # Pipeline stages (| / |&, including newline after |) and backgrounded commands (&)
         # execute in subshells, so their cd/env/unset mutations must not leak to sibling or subsequent commands.
-        prev_is_pipe = _prev_non_nl_op(stream, idx) in ("|", "|&")
+        prev_is_pipe = (not entered_brace) and (_prev_non_nl_op(stream, idx) in ("|", "|&"))
         next_is_pipe = idx + 1 < stream_len and stream[idx + 1][0] == "OP" and stream[idx + 1][1] in ("|", "|&")
         next_is_bg = idx + 1 < stream_len and stream[idx + 1] == ("OP", "&")
         isolated = prev_is_pipe or next_is_pipe or next_is_bg

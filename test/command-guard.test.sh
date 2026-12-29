@@ -456,6 +456,14 @@ run_guard claude "$(claude_payload "{ cd '$repo'; } | cat; ./scripts/deploy.sh" 
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "brace-grouped pipeline cd to guarded repo does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
 
+run_guard claude "$(claude_payload "echo hi | { cd '$repo'; ./scripts/deploy.sh; }" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "right-hand brace-grouped pipeline stage applies cd to inner guarded deploy and blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "echo hi | { cd '$repo'; echo ok; }; ./scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "right-hand brace-grouped pipeline cd does not leak past closing brace" [ "$status" -eq 0 ]
+
 # Shell wrappers & cd tracking caught.
 for cmd in \
   "bash scripts/deploy.sh" \
@@ -546,6 +554,17 @@ ADOC
 run_guard claude "$(claude_payload "$arith_shift_then_deploy" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "arithmetic expansion \$((1 << 2)) does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
+
+multiline_arith_shift_then_deploy=$(cat <<'MADOC'
+echo $((
+  1 << 2
+))
+./scripts/deploy.sh
+MADOC
+)
+run_guard claude "$(claude_payload "$multiline_arith_shift_then_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "multiline arithmetic expansion with << on line 2 does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
 
 # ====================================================================================================
 # 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
