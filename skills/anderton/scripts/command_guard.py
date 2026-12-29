@@ -472,29 +472,37 @@ def _strip_heredocs(command: str) -> str:
         out.append(line)
         # Scan outside quotes and $(( ... )) arithmetic expansion for << / <<- (never <<<).
         escaped = False
+        in_word = in_single or in_double or arith_depth > 0
         i = 0
         n = len(line)
         while i < n:
             ch = line[i]
             if escaped:
                 escaped = False
+                in_word = True
                 i += 1
                 continue
             if ch == "\\" and not in_single:
                 escaped = True
+                in_word = True
                 i += 1
                 continue
             if ch == "'" and not in_double and arith_depth == 0:
                 in_single = not in_single
+                in_word = True
                 i += 1
                 continue
             if ch == '"' and not in_single and arith_depth == 0:
                 in_double = not in_double
+                in_word = True
                 i += 1
                 continue
             if not in_single and not in_double:
+                if arith_depth == 0 and ch == "#" and not in_word:
+                    break
                 if line[i : i + 3] == "$((":
                     arith_depth += 1
+                    in_word = True
                     i += 3
                     continue
                 if arith_depth > 0:
@@ -515,22 +523,29 @@ def _strip_heredocs(command: str) -> str:
                     continue
                 if ch == "<" and i + 1 < n and line[i + 1] == "<":
                     if i + 2 < n and line[i + 2] == "<":
+                        in_word = False
                         i += 3
                         continue
                     delim, strip_tabs, end_idx = _parse_heredoc_delim(line, i)
                     if delim:
                         pending.append((delim, strip_tabs))
+                    in_word = False
                     i = end_idx
                     continue
+                if ch in (" ", "\t", "\r", ";", "&", "|", "(", ")"):
+                    in_word = False
+                else:
+                    in_word = True
             i += 1
     return "\n".join(out)
 
 
 def _normalize_ansi_c_quotes(command: str) -> str:
-    """Replace bash $'...' ANSI-C strings (outside quotes) with plain POSIX single-quoted strings."""
+    """Replace bash $'...' ANSI-C strings (outside quotes/comments) with plain POSIX single-quoted strings."""
     out: list[str] = []
     in_single = False
     in_double = False
+    in_word = False
     i = 0
     n = len(command)
     while i < n:
@@ -554,7 +569,13 @@ def _normalize_ansi_c_quotes(command: str) -> str:
         if ch == "\\" and i + 1 < n:
             out.append(ch)
             out.append(command[i + 1])
+            in_word = True
             i += 2
+            continue
+        if ch == "#" and not in_word:
+            while i < n and command[i] != "\n":
+                out.append(command[i])
+                i += 1
             continue
         if ch == "$'"[0] and i + 1 < n and command[i + 1] == "'":
             j = i + 2
@@ -575,12 +596,19 @@ def _normalize_ansi_c_quotes(command: str) -> str:
                 j += 1
             if closed:
                 out.append(shlex.quote("".join(buf)))
+                in_word = True
                 i = j
                 continue
         if ch == "'":
             in_single = True
+            in_word = True
         elif ch == '"':
             in_double = True
+            in_word = True
+        elif ch in (" ", "\t", "\r", "\n", ";", "&", "|", "(", ")"):
+            in_word = False
+        else:
+            in_word = True
         out.append(ch)
         i += 1
     return "".join(out)

@@ -546,6 +546,25 @@ run_guard claude "$(claude_payload "$heredoc_numeric_delim" "$repo" "claude-work
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "multiline heredoc with unquoted numeric delimiter <<123 passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 
+heredoc_after_comment_apostrophe=$(cat <<'CDOC'
+# Don't execute this example
+cat <<EOF
+./scripts/deploy.sh
+EOF
+CDOC
+)
+run_guard claude "$(claude_payload "$heredoc_after_comment_apostrophe" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "apostrophe in shell comment before heredoc does not trigger false denial" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "echo foo#bar 'hi' && ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "mid-word # in foo#bar is not treated as a comment and subsequent deploy is caught" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload 'echo ${#var} && ./scripts/deploy.sh' "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "mid-word # in \${#var} is not treated as a comment and subsequent deploy is caught" [ "$status" -eq 2 ]
+
 arith_shift_then_deploy=$(cat <<'ADOC'
 echo $((1 << 2))
 ./scripts/deploy.sh
