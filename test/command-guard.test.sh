@@ -430,20 +430,18 @@ run_guard claude "$(claude_payload "export REPO=acme/app | cat; my-tool.sh merge
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "pipeline export REPO does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
 
-pipe_newline_cmd=$(cat <<PNEW
+IFS= read -r -d '' pipe_newline_cmd <<PNEW || true
 echo hi |
 cd '$other_repo'; ./scripts/deploy.sh
 PNEW
-)
 run_guard claude "$(claude_payload "$pipe_newline_cmd" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "cd after pipe+newline does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
 
-pipe_newline_first=$(cat <<PNEW2
+IFS= read -r -d '' pipe_newline_first <<PNEW2 || true
 cd '$other_repo' |
 cat; ./scripts/deploy.sh
 PNEW2
-)
 run_guard claude "$(claude_payload "$pipe_newline_first" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "cd before pipe+newline does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
@@ -513,46 +511,42 @@ do
 done
 
 # Actual multiline heredocs: mentions inside heredoc pass, command after apostrophe heredoc is caught.
-heredoc_harmless=$(cat <<'HDOC'
+IFS= read -r -d '' heredoc_harmless <<'HDOC' || true
 cat <<'EOF'
 scripts/deploy.sh
 gh pr merge
 EOF
 HDOC
-)
 run_guard claude "$(claude_payload "$heredoc_harmless" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "multiline heredoc mentioning deploy/merge passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 
-heredoc_followed_by_deploy=$(cat <<'HDOC'
+IFS= read -r -d '' heredoc_followed_by_deploy <<'HDOC' || true
 cat <<'EOF'
 don't break parsing
 EOF
 ./scripts/deploy.sh
 HDOC
-)
 run_guard claude "$(claude_payload "$heredoc_followed_by_deploy" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "deploy after multiline heredoc with apostrophe is caught" [ "$status" -eq 2 ]
 
-heredoc_numeric_delim=$(cat <<'HDOC'
+IFS= read -r -d '' heredoc_numeric_delim <<'HDOC' || true
 cat <<123
 ./scripts/deploy.sh
 gh pr merge 42
 123
 HDOC
-)
 run_guard claude "$(claude_payload "$heredoc_numeric_delim" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "multiline heredoc with unquoted numeric delimiter <<123 passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 
-heredoc_after_comment_apostrophe=$(cat <<'CDOC'
+IFS= read -r -d '' heredoc_after_comment_apostrophe <<'CDOC' || true
 # Don't execute this example
 cat <<EOF
 ./scripts/deploy.sh
 EOF
 CDOC
-)
 run_guard claude "$(claude_payload "$heredoc_after_comment_apostrophe" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "apostrophe in shell comment before heredoc does not trigger false denial" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
@@ -566,24 +560,22 @@ run_guard claude "$(claude_payload 'echo ${#var} && ./scripts/deploy.sh' "$repo"
 check "mid-word # in \${#var} is not treated as a comment and subsequent deploy is caught" [ "$status" -eq 2 ]
 
 # Escaped-newline word continuity before # and <<EOF, and continued pipeline line before heredoc body.
-heredoc_escaped_nl_hash=$(cat <<'ENDOC'
+IFS= read -r -d '' heredoc_escaped_nl_hash <<'ENDOC' || true
 printf '%s' foo\
 #bar <<EOF
 ./scripts/deploy.sh
 EOF
 ENDOC
-)
 run_guard claude "$(claude_payload "$heredoc_escaped_nl_hash" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "escaped-newline word continuity foo\\<nl>#bar <<EOF keeps heredoc intact and passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 
-heredoc_continued_line=$(cat <<'CLDOC'
+IFS= read -r -d '' heredoc_continued_line <<'CLDOC' || true
 cat <<EOF \
  | grep foo
 ./scripts/deploy.sh
 EOF
 CLDOC
-)
 run_guard claude "$(claude_payload "$heredoc_continued_line" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "heredoc body starting after continued line (cat <<EOF \\<nl> | grep foo) passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
@@ -605,46 +597,42 @@ run_guard claude "$(claude_payload "echo \$((1))#tag \$'it\\'s' && ./scripts/dep
 check "guarded deploy following echo \$((1))#tag \$'it\\'s' is caught" [ "$status" -eq 2 ]
 
 # Unclosed-quote recovery must keep already-consumed and subsequent heredocs intact.
-heredoc_then_nested_quote=$(cat <<'UQ1'
+IFS= read -r -d '' heredoc_then_nested_quote <<'UQ1' || true
 cat <<EOF
 ./scripts/deploy.sh
 EOF
 echo "$(echo "it's")"
 UQ1
-)
 run_guard claude "$(claude_payload "$heredoc_then_nested_quote" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "unclosed quote after heredoc does not re-expose heredoc body" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 
-heredoc_nested_quote_then_deploy=$(cat <<'UQ2'
+IFS= read -r -d '' heredoc_nested_quote_then_deploy <<'UQ2' || true
 cat <<EOF
 ./scripts/deploy.sh
 EOF
 echo "$(echo "it's")"
 ./scripts/deploy.sh
 UQ2
-)
 run_guard claude "$(claude_payload "$heredoc_nested_quote_then_deploy" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "guarded deploy after heredoc + unclosed-quote line is still caught" [ "$status" -eq 2 ]
 
-nested_quote_then_heredoc=$(cat <<'UQ3'
+IFS= read -r -d '' nested_quote_then_heredoc <<'UQ3' || true
 echo "$(echo "it's")"
 cat <<EOF
 ./scripts/deploy.sh
 EOF
 UQ3
-)
 run_guard claude "$(claude_payload "$nested_quote_then_heredoc" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "heredoc after unclosed-quote line is still stripped and passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 
-same_line_heredoc_and_nested_quote=$(cat <<'UQ4'
+IFS= read -r -d '' same_line_heredoc_and_nested_quote <<'UQ4' || true
 cat <<EOF && echo "$(echo "it's")"
 ./scripts/deploy.sh
 EOF
 UQ4
-)
 run_guard claude "$(claude_payload "$same_line_heredoc_and_nested_quote" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "heredoc opened on same line as unclosed-quote recovery is still stripped" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
@@ -662,22 +650,20 @@ run_guard claude "$(claude_payload "my-tool.sh <<<'hello' merge" "$repo" "claude
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "guarded subcommand after here-string (my-tool.sh <<<'hello' merge) is caught" [ "$status" -eq 2 ]
 
-arith_shift_then_deploy=$(cat <<'ADOC'
+IFS= read -r -d '' arith_shift_then_deploy <<'ADOC' || true
 echo $((1 << 2))
 ./scripts/deploy.sh
 ADOC
-)
 run_guard claude "$(claude_payload "$arith_shift_then_deploy" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "arithmetic expansion \$((1 << 2)) does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
 
-multiline_arith_shift_then_deploy=$(cat <<'MADOC'
+IFS= read -r -d '' multiline_arith_shift_then_deploy <<'MADOC' || true
 echo $((
   1 << 2
 ))
 ./scripts/deploy.sh
 MADOC
-)
 run_guard claude "$(claude_payload "$multiline_arith_shift_then_deploy" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "multiline arithmetic expansion with << on line 2 does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
