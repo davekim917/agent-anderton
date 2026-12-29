@@ -394,24 +394,30 @@ def extract_tool_call(runtime: str, payload: dict[str, Any]) -> tuple[str | None
     return None, payload_cwd or os.getcwd(), None
 
 
-def _parse_heredoc_delim(line: str, pos: int) -> tuple[str | None, bool, int]:
-    """Parse a POSIX shell heredoc delimiter word starting at '<<' in line[pos:]."""
-    n = len(line)
+def _parse_heredoc_delim(text: str, pos: int) -> tuple[str | None, bool, int]:
+    """Parse a POSIX shell heredoc delimiter word starting at '<<' in text[pos:]."""
+    n = len(text)
     j = pos + 2
     strip_tabs = False
-    if j < n and line[j] == "-":
+    if j < n and text[j] == "-":
         strip_tabs = True
         j += 1
-    while j < n and line[j] in (" ", "\t"):
-        j += 1
-    if j >= n or line[j] in HEREDOC_DELIM_STOP:
+    while j < n:
+        if text[j] in (" ", "\t"):
+            j += 1
+            continue
+        if text[j] == "\\" and j + 1 < n and text[j + 1] == "\n":
+            j += 2
+            continue
+        break
+    if j >= n or text[j] in HEREDOC_DELIM_STOP:
         return None, strip_tabs, pos + 2
 
     buf: list[str] = []
     in_single = False
     in_double = False
     while j < n:
-        ch = line[j]
+        ch = text[j]
         if in_single:
             if ch == "'":
                 in_single = False
@@ -420,9 +426,17 @@ def _parse_heredoc_delim(line: str, pos: int) -> tuple[str | None, bool, int]:
             j += 1
             continue
         if in_double:
-            if ch == "\\" and j + 1 < n and line[j + 1] in ('"', "\\", "$", "`"):
-                buf.append(line[j + 1])
-                j += 2
+            if ch == "\\" and j + 1 < n:
+                nxt = text[j + 1]
+                if nxt == "\n":
+                    j += 2
+                    continue
+                if nxt in ('"', "\\", "$", "`"):
+                    buf.append(nxt)
+                    j += 2
+                    continue
+                buf.append(ch)
+                j += 1
                 continue
             if ch == '"':
                 in_double = False
@@ -433,7 +447,10 @@ def _parse_heredoc_delim(line: str, pos: int) -> tuple[str | None, bool, int]:
         if ch in HEREDOC_DELIM_STOP:
             break
         if ch == "\\" and j + 1 < n:
-            buf.append(line[j + 1])
+            if text[j + 1] == "\n":
+                j += 2
+                continue
+            buf.append(text[j + 1])
             j += 2
             continue
         if ch == "'":
@@ -452,177 +469,14 @@ def _parse_heredoc_delim(line: str, pos: int) -> tuple[str | None, bool, int]:
     return "".join(buf), strip_tabs, j
 
 
-def _strip_heredocs(command: str) -> str:
-    """Blank heredoc body lines so quoted/data text never breaks shlex or false-matches."""
-    lines = command.splitlines()
-    out: list[str] = []
-    pending: list[tuple[str, bool]] = []
-    in_single = False
-    in_double = False
-    arith_depth = 0
-    arith_parens = 0
-    for line in lines:
-        if pending:
-            delim, strip_tabs = pending[0]
-            candidate = line.lstrip("\t") if strip_tabs else line
-            if candidate == delim:
-                pending.pop(0)
-            out.append("")
-            continue
-        out.append(line)
-        # Scan outside quotes and $(( ... )) arithmetic expansion for << / <<- (never <<<).
-        escaped = False
-        in_word = in_single or in_double or arith_depth > 0
-        i = 0
-        n = len(line)
-        while i < n:
-            ch = line[i]
-            if escaped:
-                escaped = False
-                in_word = True
-                i += 1
-                continue
-            if ch == "\\" and not in_single:
-                escaped = True
-                in_word = True
-                i += 1
-                continue
-            if ch == "'" and not in_double and arith_depth == 0:
-                in_single = not in_single
-                in_word = True
-                i += 1
-                continue
-            if ch == '"' and not in_single and arith_depth == 0:
-                in_double = not in_double
-                in_word = True
-                i += 1
-                continue
-            if not in_single and not in_double:
-                if arith_depth == 0 and ch == "#" and not in_word:
-                    break
-                if line[i : i + 3] == "$((":
-                    arith_depth += 1
-                    in_word = True
-                    i += 3
-                    continue
-                if arith_depth > 0:
-                    if ch == "(":
-                        arith_parens += 1
-                        i += 1
-                        continue
-                    if ch == ")":
-                        if arith_parens > 0:
-                            arith_parens -= 1
-                            i += 1
-                            continue
-                        if i + 1 < n and line[i + 1] == ")":
-                            arith_depth -= 1
-                            i += 2
-                            continue
-                    i += 1
-                    continue
-                if ch == "<" and i + 1 < n and line[i + 1] == "<":
-                    if i + 2 < n and line[i + 2] == "<":
-                        in_word = False
-                        i += 3
-                        continue
-                    delim, strip_tabs, end_idx = _parse_heredoc_delim(line, i)
-                    if delim:
-                        pending.append((delim, strip_tabs))
-                    in_word = False
-                    i = end_idx
-                    continue
-                if ch in (" ", "\t", "\r", ";", "&", "|", "(", ")"):
-                    in_word = False
-                else:
-                    in_word = True
-            i += 1
-    return "\n".join(out)
-
-
-def _normalize_ansi_c_quotes(command: str) -> str:
-    """Replace bash $'...' ANSI-C strings (outside quotes/comments) with plain POSIX single-quoted strings."""
-    out: list[str] = []
-    in_single = False
-    in_double = False
-    in_word = False
-    i = 0
-    n = len(command)
-    while i < n:
-        ch = command[i]
-        if in_single:
-            out.append(ch)
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if in_double:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(command[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            out.append(ch)
-            out.append(command[i + 1])
-            in_word = True
-            i += 2
-            continue
-        if ch == "#" and not in_word:
-            while i < n and command[i] != "\n":
-                out.append(command[i])
-                i += 1
-            continue
-        if ch == "$'"[0] and i + 1 < n and command[i + 1] == "'":
-            j = i + 2
-            buf: list[str] = []
-            closed = False
-            while j < n:
-                c = command[j]
-                if c == "\\" and j + 1 < n:
-                    nxt = command[j + 1]
-                    buf.append({"n": "\n", "t": "\t", "r": "\r", "'": "'", "\\": "\\"}.get(nxt, nxt))
-                    j += 2
-                    continue
-                if c == "'":
-                    closed = True
-                    j += 1
-                    break
-                buf.append(c)
-                j += 1
-            if closed:
-                out.append(shlex.quote("".join(buf)))
-                in_word = True
-                i = j
-                continue
-        if ch == "'":
-            in_single = True
-            in_word = True
-        elif ch == '"':
-            in_double = True
-            in_word = True
-        elif ch in (" ", "\t", "\r", "\n", ";", "&", "|", "(", ")"):
-            in_word = False
-        else:
-            in_word = True
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def _tokenize_stream(command: str) -> list[tuple[str, Any]]:
     """Split a shell command into ('OP', op) and ('SEG', tokens) items."""
-    cleaned = _normalize_ansi_c_quotes(_strip_heredocs(command))
     try:
-        return _shlex_stream(cleaned)
+        return _shlex_stream(command)
     except ValueError:
         # Fallback line-by-line so one unclosed quote does not hide commands on other lines.
         items: list[tuple[str, Any]] = []
-        for line in cleaned.splitlines():
+        for line in command.splitlines():
             if not line.strip():
                 continue
             try:
@@ -634,7 +488,7 @@ def _tokenize_stream(command: str) -> list[tuple[str, Any]]:
 
 
 def _shlex_stream(text: str) -> list[tuple[str, Any]]:
-    """Quote-aware POSIX shell tokenizer preserving whether punctuation was quoted/escaped."""
+    """Single-pass POSIX shell tokenizer handling quotes, $'...', $((...)), comments, and heredocs."""
     items: list[tuple[str, Any]] = []
     current_seg: list[str] = []
     buf: list[str] = []
@@ -643,6 +497,7 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
     in_double = False
     arith_depth = 0
     arith_parens = 0
+    pending_heredocs: list[tuple[str, bool]] = []
     i = 0
     n = len(text)
 
@@ -716,7 +571,7 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
             i += 1
             continue
 
-        # Outside quotes.
+        # Outside quotes and arithmetic expansion.
         if ch == "\\" and i + 1 < n:
             nxt = text[i + 1]
             if nxt == "\n":
@@ -725,6 +580,27 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
             buf.append(nxt)
             in_word = True
             i += 2
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
+            j = i + 2
+            closed = False
+            while j < n:
+                c = text[j]
+                if c == "\\" and j + 1 < n:
+                    nxt = text[j + 1]
+                    buf.append({"n": "\n", "t": "\t", "r": "\r", "'": "'", "\\": "\\"}.get(nxt, nxt))
+                    j += 2
+                    continue
+                if c == "'":
+                    closed = True
+                    j += 1
+                    break
+                buf.append(c)
+                j += 1
+            if not closed:
+                raise ValueError("No closing quotation")
+            in_word = True
+            i = j
             continue
         if ch == "'":
             in_single = True
@@ -740,13 +616,41 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
             while i < n and text[i] != "\n":
                 i += 1
             continue
+        if ch == "<" and i + 1 < n and text[i + 1] == "<":
+            flush_word()
+            if i + 2 < n and text[i + 2] == "<":
+                i += 3
+                continue
+            delim, strip_tabs, end_idx = _parse_heredoc_delim(text, i)
+            if delim is not None:
+                pending_heredocs.append((delim, strip_tabs))
+            i = end_idx
+            continue
         if ch in (" ", "\t", "\r"):
             flush_word()
             i += 1
             continue
         if ch in (";", "&", "|", "(", ")", "\n"):
             flush_seg()
-            if ch in ("(", ")", "\n"):
+            if ch == "\n":
+                items.append(("OP", "\n"))
+                i += 1
+                while pending_heredocs and i < n:
+                    delim, strip_tabs = pending_heredocs[0]
+                    nl_pos = text.find("\n", i)
+                    if nl_pos == -1:
+                        raw_line = text[i:]
+                        i = n
+                    else:
+                        raw_line = text[i:nl_pos]
+                        i = nl_pos + 1
+                    candidate = raw_line.rstrip("\r")
+                    if strip_tabs:
+                        candidate = candidate.lstrip("\t")
+                    if candidate == delim:
+                        pending_heredocs.pop(0)
+                continue
+            if ch in ("(", ")"):
                 items.append(("OP", ch))
                 i += 1
                 continue

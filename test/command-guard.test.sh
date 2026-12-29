@@ -565,6 +565,45 @@ run_guard claude "$(claude_payload 'echo ${#var} && ./scripts/deploy.sh' "$repo"
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "mid-word # in \${#var} is not treated as a comment and subsequent deploy is caught" [ "$status" -eq 2 ]
 
+# Escaped-newline word continuity before # and <<EOF, and continued pipeline line before heredoc body.
+heredoc_escaped_nl_hash=$(cat <<'ENDOC'
+printf '%s' foo\
+#bar <<EOF
+./scripts/deploy.sh
+EOF
+ENDOC
+)
+run_guard claude "$(claude_payload "$heredoc_escaped_nl_hash" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "escaped-newline word continuity foo\\<nl>#bar <<EOF keeps heredoc intact and passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+heredoc_continued_line=$(cat <<'CLDOC'
+cat <<EOF \
+ | grep foo
+./scripts/deploy.sh
+EOF
+CLDOC
+)
+run_guard claude "$(claude_payload "$heredoc_continued_line" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "heredoc body starting after continued line (cat <<EOF \\<nl> | grep foo) passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# Arithmetic closing parens followed by #tag and ANSI-C $'...' stays one word then decodes $'...'.
+arith_ansi_tokens=$(python3 -B -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("command_guard", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+inv = mod.collect_invocations("echo $((1))#tag $\x27hello\x27", "/tmp")
+assert inv and inv[0][0] == ["echo", "$((1))#tag", "hello"], f"unexpected tokens: {inv!r}"
+print("ok")
+' "$scripts/command_guard.py" 2>&1)
+check "echo \$((1))#tag \$'hello' keeps #tag in word and decodes ANSI-C token to hello" [ "$arith_ansi_tokens" = "ok" ]
+
+run_guard claude "$(claude_payload "echo \$((1))#tag \$'it\\'s' && ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "guarded deploy following echo \$((1))#tag \$'it\\'s' is caught" [ "$status" -eq 2 ]
+
 arith_shift_then_deploy=$(cat <<'ADOC'
 echo $((1 << 2))
 ./scripts/deploy.sh
