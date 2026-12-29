@@ -669,6 +669,106 @@ run_guard claude "$(claude_payload "$multiline_arith_shift_then_deploy" "$repo" 
 check "multiline arithmetic expansion with << on line 2 does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
 
 # ====================================================================================================
+# 4b. Optional claimRoot per repo entry (companion repo governed by another repo's Anderton claim)
+# ====================================================================================================
+plugins_repo="$work/acme-plugins"
+mkdir -p "$plugins_repo"
+git init -q "$plugins_repo"
+git -C "$plugins_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "seed"
+plugins_link="$work/acme-plugins-link"
+ln -s "$plugins_repo" "$plugins_link"
+
+jq -nc --arg r "$repo" --arg pr "$plugins_repo" '{
+  repos: {
+    ($pr): {
+      claimRoot: $r,
+      remotes: ["acme/plugins"],
+      rules: [
+        {name: "plugins-merge", scope: "repository", commands: ["gh pr merge"]},
+        {name: "plugins-prep", scope: "any", commands: ["release-prep.sh cut"]}
+      ]
+    }
+  }
+}' > "$guards_file"
+
+# Repository Anderton of $repo is ALLOWED inside $plugins_repo and via --repo acme/plugins from $work/unrelated.
+run_guard claude "$(claude_payload "gh pr merge 1" "$plugins_repo" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "claimRoot: repo Anderton of \$repo allowed on gh pr merge inside \$plugins_repo" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "gh pr merge 1 --repo acme/plugins" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "claimRoot: repo Anderton of \$repo allowed via --repo acme/plugins from unrelated cwd" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# Project Anderton of $repo is DENIED on repository-scoped rule (naming both $plugins_repo and $repo) and ALLOWED on any-scoped rule.
+run_guard claude "$(claude_payload "gh pr merge 1" "$plugins_repo" "claude-proj-1")" \
+  CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1"
+check "claimRoot: project Anderton of \$repo denied on repository-scoped rule, naming both \$plugins_repo and \$repo" \
+  eval '[ "$status" -eq 2 ] && [ -z "$out" ] && contains "$plugins_repo" "$err" && contains "claim root '\''$repo'\''" "$err" && contains "repo-lead" "$err"'
+
+run_guard claude "$(claude_payload "release-prep.sh cut" "$plugins_repo" "claude-proj-1")" \
+  CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1"
+check "claimRoot: project Anderton of \$repo allowed on any-scoped rule in \$plugins_repo" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# Worker is DENIED on both repository-scoped and any-scoped rules (and via --repo from unrelated cwd).
+run_guard claude "$(claude_payload "gh pr merge 1" "$plugins_repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "claimRoot: worker denied on repository-scoped rule in \$plugins_repo" \
+  eval '[ "$status" -eq 2 ] && contains "$plugins_repo" "$err" && contains "$repo" "$err"'
+
+run_guard claude "$(claude_payload "gh pr merge 1 --repo acme/plugins" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "claimRoot: worker denied via --repo acme/plugins from unrelated cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "release-prep.sh cut" "$plugins_repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "claimRoot: worker denied on any-scoped rule in \$plugins_repo" [ "$status" -eq 2 ]
+
+# Invalid claimRoot values all fail closed naming guards.json and the specific claimRoot error.
+jq -nc --arg pr "$plugins_repo" '{repos: {($pr): {claimRoot: "relative/path", rules: [{name: "m", commands: ["gh pr merge"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: relative path fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "'\''claimRoot'\'' for" "$err"'
+
+jq -nc --arg pr "$plugins_repo" '{repos: {($pr): {claimRoot: "", rules: [{name: "m", commands: ["gh pr merge"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: empty string fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "'\''claimRoot'\'' for" "$err"'
+
+jq -nc --arg pr "$plugins_repo" '{repos: {($pr): {claimRoot: 123, rules: [{name: "m", commands: ["gh pr merge"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: non-string fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "'\''claimRoot'\'' for" "$err"'
+
+jq -nc --arg pr "$plugins_repo" '{repos: {($pr): {claimRoot: "/tmp/foo\nbar", rules: [{name: "m", commands: ["gh pr merge"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: absolute path with newline fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "'\''claimRoot'\'' for" "$err"'
+
+jq -nc --arg pr "$plugins_repo" '{repos: {($pr): {claimRoot: "foo\nbar", rules: [{name: "m", commands: ["gh pr merge"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: non-absolute path with newline fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "'\''claimRoot'\'' for" "$err"'
+
+jq -nc --arg pr "$plugins_repo" '{repos: {($pr): {claimRoot: "/tmp/foo\u0000bar", rules: [{name: "m", commands: ["gh pr merge"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: path with NUL byte fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "'\''claimRoot'\'' for" "$err"'
+
+jq -nc --arg pr "$plugins_repo" --arg pl "$plugins_link" --arg r "$repo" --arg o "$other_repo" '{
+  repos: {
+    ($pr): {claimRoot: $r, rules: [{name: "m1", commands: ["gh pr merge"]}]},
+    ($pl): {claimRoot: $o, rules: [{name: "m2", commands: ["git push"]}]}
+  }
+}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$plugins_repo")"
+check "claimRoot: conflicting claimRoot across symlinked keys fails closed naming guards.json" \
+  eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "conflicting '\''claimRoot'\''" "$err"'
+
+# ====================================================================================================
 # 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
 # ====================================================================================================
 codex_repo_tid="00000000-0000-7000-8000-000000000101"

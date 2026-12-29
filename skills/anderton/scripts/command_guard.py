@@ -231,12 +231,27 @@ def load_config(config_path: str, resolver: GitResolver) -> dict[str, dict[str, 
             raise ConfigError(
                 f"Invalid Anderton guard config at {config_path}: repo entry for {raw_path!r} must be an object."
             )
-        unknown_repo = set(entry.keys()) - {"remotes", "rules"}
+        unknown_repo = set(entry.keys()) - {"remotes", "rules", "claimRoot"}
         if unknown_repo:
             names = ", ".join(sorted(unknown_repo))
             raise ConfigError(
                 f"Invalid Anderton guard config at {config_path}: unknown key(s) in repo {raw_path!r}: {names}."
             )
+
+        raw_claim_root: str | None = None
+        if "claimRoot" in entry:
+            raw_claim_root = entry["claimRoot"]
+            if (
+                not isinstance(raw_claim_root, str)
+                or not raw_claim_root
+                or not raw_claim_root.startswith("/")
+                or "\n" in raw_claim_root
+                or "\r" in raw_claim_root
+                or "\x00" in raw_claim_root
+            ):
+                raise ConfigError(
+                    f"Invalid Anderton guard config at {config_path}: 'claimRoot' for {raw_path!r} must be an absolute path."
+                )
 
         remotes: set[str] = set()
         if "remotes" in entry:
@@ -310,11 +325,17 @@ def load_config(config_path: str, resolver: GitResolver) -> dict[str, dict[str, 
             rules.append({"name": name.strip(), "scope": scope, "patterns": parsed_patterns})
 
         canonical = resolver.canonical_repo_root(raw_path)
+        claim_root = resolver.canonical_repo_root(raw_claim_root) if raw_claim_root is not None else canonical
         if canonical in repos:
+            if repos[canonical]["claim_root"] != claim_root:
+                raise ConfigError(
+                    f"Invalid Anderton guard config at {config_path}: conflicting 'claimRoot' for repo {canonical!r} "
+                    f"({repos[canonical]['claim_root']!r} vs {claim_root!r})."
+                )
             repos[canonical]["remotes"].update(remotes)
             repos[canonical]["rules"].extend(rules)
         else:
-            repos[canonical] = {"remotes": remotes, "rules": rules}
+            repos[canonical] = {"remotes": remotes, "rules": rules, "claim_root": claim_root}
 
     return repos
 
@@ -1398,14 +1419,20 @@ def evaluate(runtime: str, raw_stdin: str) -> tuple[bool, str | None]:
 
     claim_cache: dict[tuple[str, str], tuple[bool, str]] = {}
     for repo_root, rule in matches:
-        cache_key = (repo_root, rule["scope"])
+        claim_root = repos[repo_root]["claim_root"]
+        cache_key = (claim_root, rule["scope"])
         if cache_key not in claim_cache:
-            claim_cache[cache_key] = run_check_claim(repo_root, rule["scope"], session_hint)
+            claim_cache[cache_key] = run_check_claim(claim_root, rule["scope"], session_hint)
         ok, detail = claim_cache[cache_key]
         if not ok:
+            repo_desc = (
+                f"repo '{repo_root}'"
+                if claim_root == repo_root
+                else f"repo '{repo_root}', claim root '{claim_root}'"
+            )
             reason = (
                 f"Blocked by Anderton command guard (rule '{rule['name']}', scope '{rule['scope']}', "
-                f"repo '{repo_root}'): {detail}"
+                f"{repo_desc}): {detail}"
             )
             return False, reason
 
