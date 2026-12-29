@@ -29,11 +29,34 @@ mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli/presence" \
   "$CODEX_HOME" "$work/bin" "$FAKE" "$work/plainbin"
 export PATH="$work/bin:$PATH"
 
-# Fake claude and tmux so nothing ever reaches host state.
+# Fake claude, tmux, bun, and gh so nothing ever reaches host state or network.
 printf '#!/bin/sh\ncase $1 in agents) echo "[]" ;; *) exit 2 ;; esac\n' > "$work/bin/claude"
 printf '#!/bin/sh\nexit 1\n' > "$work/bin/tmux"
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/bun"
-chmod +x "$work/bin/claude" "$work/bin/tmux" "$work/bin/bun"
+cat > "$work/bin/gh" <<'FAKEGH'
+#!/usr/bin/env bash
+if [ -f "$FAKE/gh-log-enabled" ]; then
+  printf '%s\n' "$*" >> "$FAKE/gh-calls"
+fi
+if [ "${1:-}" = "repo" ] && [ "${2:-}" = "view" ] && [ -n "${3:-}" ]; then
+  slug=$3
+  if [ -f "$FAKE/gh-parents" ]; then
+    while IFS=' ' read -r k v; do
+      if [ "$k" = "$slug" ]; then
+        if [ "$v" = "__FAIL__" ]; then
+          exit 1
+        fi
+        printf '%s\n' "$v"
+        exit 0
+      fi
+    done < "$FAKE/gh-parents"
+  fi
+  printf '\n'
+  exit 0
+fi
+exit 1
+FAKEGH
+chmod +x "$work/bin/claude" "$work/bin/tmux" "$work/bin/bun" "$work/bin/gh"
 
 # Fake herdr for agy process and pane verification (including resumed agy sessions).
 cat > "$work/bin/herdr" <<'FAKEHERDR'
@@ -767,6 +790,267 @@ jq -nc --arg pr "$plugins_repo" --arg pl "$plugins_link" --arg r "$repo" --arg o
 run_guard claude "$(claude_payload "ls" "$plugins_repo")"
 check "claimRoot: conflicting claimRoot across symlinked keys fails closed naming guards.json" \
   eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err" && contains "conflicting '\''claimRoot'\''" "$err"'
+
+# ====================================================================================================
+# 4c. Independent clone remote discovery, hardened normalize_slug, and lazy fork-parent discovery
+# ====================================================================================================
+jq -nc --arg r "$repo" --arg pr "$plugins_repo" '{
+  repos: {
+    ($r): {
+      remotes: ["example-org/example-repo"],
+      rules: [
+        {name: "deploy", scope: "repository", commands: ["scripts/deploy.sh"]},
+        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge", "git push"]}
+      ]
+    },
+    ($pr): {
+      claimRoot: $r,
+      remotes: ["example-org/example-plugins"],
+      rules: [
+        {name: "plugins-merge", scope: "repository", commands: ["gh pr merge"]}
+      ]
+    }
+  }
+}' > "$guards_file"
+
+make_clone() { # make_clone <dir> <origin_url> [extra_remote_name] [extra_remote_url]
+  local dir=$1 url=$2
+  mkdir -p "$dir/scripts"
+  git init -q "$dir"
+  git -C "$dir" remote add origin "$url"
+  if [ -n "${3:-}" ] && [ -n "${4:-}" ]; then
+    git -C "$dir" remote add "$3" "$4"
+  fi
+  printf '#!/bin/sh\necho deployed\n' > "$dir/scripts/deploy.sh"
+  printf '#!/bin/sh\necho merged\n' > "$dir/scripts/my-tool.sh"
+  chmod +x "$dir/scripts/deploy.sh" "$dir/scripts/my-tool.sh"
+}
+
+clone_origin="$work/clone-origin"
+clone_plugins="$work/clone-plugins"
+clone_upstream="$work/clone-upstream"
+clone_gh_resolved="$work/clone-gh-resolved"
+clone_gh_resolved_host="$work/clone-gh-resolved-host"
+clone_gh_resolved_base="$work/clone-gh-resolved-base"
+clone_https_cred="$work/clone-https-cred"
+clone_ssh_port="$work/clone-ssh-port"
+clone_fork="$work/clone-fork"
+clone_nonfork="$work/clone-nonfork"
+clone_gh_err="$work/clone-gh-err"
+
+make_clone "$clone_origin" "https://github.com/example-org/example-repo.git"
+make_clone "$clone_plugins" "git@github.com:example-org/example-plugins.git"
+make_clone "$clone_upstream" "https://github.com/alice/unrelated-app.git" "upstream" "git@github.com:example-org/example-repo.git"
+make_clone "$clone_gh_resolved" "https://github.com/alice/renamed-app.git"
+git -C "$clone_gh_resolved" config remote.origin.gh-resolved "example-org/example-repo"
+make_clone "$clone_gh_resolved_host" "https://github.com/alice/renamed-app2.git"
+git -C "$clone_gh_resolved_host" config remote.origin.gh-resolved "github.com/example-org/example-repo"
+make_clone "$clone_gh_resolved_base" "https://github.com/alice/standalone-app.git"
+git -C "$clone_gh_resolved_base" config remote.origin.gh-resolved "base"
+make_clone "$clone_https_cred" "https://user:secret-tok@github.com/Example-Org/Example-Repo.git"
+make_clone "$clone_ssh_port" "ssh://git@github.com:22/example-org/example-repo.git"
+make_clone "$clone_fork" "https://github.com/forkuser/example-repo.git"
+make_clone "$clone_nonfork" "https://github.com/alice/standalone-repo.git"
+make_clone "$clone_gh_err" "https://github.com/alice/offline-repo.git"
+
+# Also place a deploy script in $other_repo for negative-control testing.
+mkdir -p "$other_repo/scripts"
+printf '#!/bin/sh\necho other-deploy\n' > "$other_repo/scripts/deploy.sh"
+chmod +x "$other_repo/scripts/deploy.sh"
+
+# Unit checks for hardened normalize_slug (valid remote URLs and rejected invalid slugs).
+norm_slug_ok=$(python3 -B -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("command_guard", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+valid = [
+    ("example-org/example-repo", "example-org/example-repo"),
+    ("Example-Org/Example-Repo.git", "example-org/example-repo"),
+    ("https://github.com/example-org/example-repo", "example-org/example-repo"),
+    ("https://github.com/example-org/example-repo.git", "example-org/example-repo"),
+    ("https://github.com/example-org/example-repo/", "example-org/example-repo"),
+    ("https://user:tok@github.com/Example-Org/Example-Repo.git", "example-org/example-repo"),
+    ("http://user@github.com:8080/example-org/example-repo.git", "example-org/example-repo"),
+    ("ssh://git@github.com:22/example-org/example-repo.git", "example-org/example-repo"),
+    ("ssh://git@ssh.github.com:443/example-org/example-repo.git", "example-org/example-repo"),
+    ("git@github.com:example-org/example-repo.git", "example-org/example-repo"),
+    ("git@github.com:/example-org/example-repo.git", "example-org/example-repo"),
+    ("github.com/example-org/example-repo", "example-org/example-repo"),
+]
+for raw, expected in valid:
+    got = mod.normalize_slug(raw)
+    assert got == expected, f"normalize_slug({raw!r}) = {got!r}, expected {expected!r}"
+invalid = [
+    "", "   ", "base", "other", "owner", "/tmp/repo", "./repo", "../repo",
+    "owner/.", "owner/..", "owner/.git", "a/b/c", "file:///owner/repo",
+    "ftp://example.com/owner/repo", "https:owner/repo",
+    "https://github.com/owner/repo/extra", "https://github.com/owner/repo?x=1",
+    "ssh://git@github.com:notaport/owner/repo.git",
+]
+for raw in invalid:
+    got = mod.normalize_slug(raw)
+    assert got is None, f"normalize_slug({raw!r}) = {got!r}, expected None"
+print("ok")
+' "$scripts/command_guard.py" 2>&1 || true)
+check "normalize_slug handles HTTPS/HTTP/SSH/SCP URLs with userinfo/port and rejects invalid slugs" [ "$norm_slug_ok" = "ok" ]
+
+# 4c.1 Independent clone via remote.origin.url (direct repo_root + claimRoot).
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (origin): worker denied on gh pr merge without --repo" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "my-tool.sh merge --head abc" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (origin): worker denied on my-tool.sh merge without REPO=" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_origin" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "independent clone (origin): repo Anderton allowed on gh pr merge" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_plugins" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (claimRoot): worker denied on gh pr merge" \
+  eval '[ "$status" -eq 2 ] && contains "$plugins_repo" "$err" && contains "$repo" "$err"'
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_plugins" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "independent clone (claimRoot): repo Anderton allowed on gh pr merge" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# 4c.2 Independent clone with remote.upstream.url while origin points elsewhere.
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_upstream" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (upstream remote): worker denied on gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_upstream" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "independent clone (upstream remote): repo Anderton allowed on gh pr merge" [ "$status" -eq 0 ]
+
+# 4c.3 Independent clone with remote.origin.gh-resolved set to guarded slug (and base/other ignored).
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_gh_resolved" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (gh-resolved slug): worker denied on gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_gh_resolved_host" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (gh-resolved host/owner/repo): worker denied on gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_gh_resolved_base" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (gh-resolved=base on unguarded repo): passes untouched" [ "$status" -eq 0 ]
+
+# 4c.4 Credentialed HTTPS URL and custom-port SSH URL in remote.origin.url.
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_https_cred" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (credentialed HTTPS URL): worker denied on gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_ssh_port" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (custom-port ssh:// URL): worker denied on gh pr merge" [ "$status" -eq 2 ]
+
+# 4c.5 Independent clone reached via cd, git -C, and git --git-dir from unrelated cwd.
+run_guard claude "$(claude_payload "cd '$clone_origin' && gh pr merge 12" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone via cd: worker denied on gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "git -C '$clone_origin' push origin main" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone via git -C: worker denied on git push" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "git --git-dir='$clone_origin/.git' push origin main" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone via git --git-dir: worker denied on git push" [ "$status" -eq 2 ]
+
+# 4c.6 Repo-relative script pattern inside an independent clone (and negative control for unrelated script).
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (repo-relative script ./scripts/deploy.sh): worker denied" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "$clone_origin/scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (absolute script path from unrelated cwd): worker denied" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_origin" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "independent clone (repo-relative script ./scripts/deploy.sh): repo Anderton allowed" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "$other_repo/scripts/deploy.sh" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone: unrelated repo script path invoked from clone cwd is not falsely denied" [ "$status" -eq 0 ]
+
+# 4c.7 Explicit --repo other/unrelated overrides independent clone cwd remotes.
+run_guard claude "$(claude_payload "gh pr merge 12 --repo other/unrelated" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone: explicit --repo other/unrelated overrides clone cwd remotes and passes" [ "$status" -eq 0 ]
+
+# 4c.8 Fork clone (lazy fork-parent discovery via gh) and zero hot-path gh calls on non-matching commands.
+printf 'forkuser/example-repo example-org/example-repo\nalice/offline-repo __FAIL__\n' > "$FAKE/gh-parents"
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on gh pr merge via fork parent" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "my-tool.sh merge --head abc" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on my-tool.sh merge via fork parent" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on repo-relative ./scripts/deploy.sh via fork parent" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "$clone_fork/scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied when invoking fork script path from canonical repo cwd" [ "$status" -eq 2 ]
+
+# Non-UTF-8 remote value in .git/config must not crash guard or hide valid remotes.
+clone_nonutf8="$work/clone-nonutf8"
+make_clone "$clone_nonutf8" "https://github.com/example-org/example-repo.git"
+python3 -B -c '
+import sys
+cfg_path = sys.argv[1]
+with open(cfg_path, "ab") as fh:
+    fh.write(b"[remote \"localbad\"]\n\turl = /tmp/nonutf8-\xff-repo\n")
+' "$clone_nonutf8/.git/config"
+run_guard claude "$(claude_payload "ls" "$clone_nonutf8" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "non-UTF-8 remote value: harmless ls passes without crashing guard" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_nonutf8" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "non-UTF-8 remote value: valid guarded remote in same config is still enforced" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_fork" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "fork clone: repo Anderton allowed on gh pr merge" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_nonfork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "non-fork clone (empty gh parent): passes untouched" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_gh_err" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "non-matching clone when gh exits non-zero: passes untouched" [ "$status" -eq 0 ]
+
+: > "$FAKE/gh-log-enabled"
+: > "$FAKE/gh-calls"
+run_guard claude "$(claude_payload "git status" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: non-matching command (git status) passes without invoking gh" \
+  eval '[ "$status" -eq 0 ] && [ ! -s "$FAKE/gh-calls" ]'
+rm -f "$FAKE/gh-log-enabled" "$FAKE/gh-calls"
+
+# 4c.9 Fork explicit slug from unrelated cwd.
+run_guard claude "$(claude_payload "gh pr merge --repo forkuser/example-repo 12" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork explicit --repo from unrelated cwd: worker denied via fork parent" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "gh pr merge --repo forkuser/example-repo 12" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "fork explicit --repo from unrelated cwd: repo Anderton allowed" [ "$status" -eq 0 ]
+
+rm -f "$FAKE/gh-parents"
 
 # ====================================================================================================
 # 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
