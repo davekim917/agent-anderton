@@ -891,6 +891,15 @@ invalid = [
 for raw in invalid:
     got = mod.normalize_slug(raw)
     assert got is None, f"normalize_slug({raw!r}) = {got!r}, expected None"
+for raw in (
+    "cache.dir/example-org/example-repo.git",
+    "example-org/example-repo",
+    "example-org/example-repo.git",
+    "/tmp/example-org/example-repo.git",
+    "file:///example-org/example-repo.git",
+):
+    got = mod.normalize_remote_url(raw)
+    assert got is None, f"normalize_remote_url({raw!r}) = {got!r}, expected None"
 print("ok")
 ' "$scripts/command_guard.py" 2>&1 || true)
 check "normalize_slug handles HTTPS/HTTP/SSH/SCP URLs with userinfo/port and rejects invalid slugs" [ "$norm_slug_ok" = "ok" ]
@@ -989,6 +998,42 @@ run_guard claude "$(claude_payload "$other_repo/scripts/deploy.sh" "$clone_origi
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "independent clone: unrelated repo script path invoked from clone cwd is not falsely denied" [ "$status" -eq 0 ]
 
+run_guard claude "$(claude_payload "REPO=example-org/example-repo $other_repo/scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "unrelated repo script path with guarded REPO= is not falsely denied" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "REPO=other/unrelated ./scripts/deploy.sh" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone: REPO=other/unrelated ./scripts/deploy.sh still enforces clone deploy script" [ "$status" -eq 2 ]
+
+# Symlinked parent traversal (./link/../scripts/deploy.sh) resolves symlink before collapsing ..
+mkdir -p "$repo/sub" "$clone_origin/sub"
+ln -s "$repo/sub" "$work/unrelated/repo-sub-link"
+ln -s "$clone_origin/sub" "$work/unrelated/clone-sub-link"
+
+run_guard claude "$(claude_payload "./repo-sub-link/../scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "symlinked parent traversal to canonical repo script (./repo-sub-link/../scripts/deploy.sh): worker denied" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./repo-sub-link/../scripts/deploy.sh" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "symlinked parent traversal to canonical repo script: repo Anderton allowed" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "./clone-sub-link/../scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "symlinked parent traversal to independent clone script (./clone-sub-link/../scripts/deploy.sh): worker denied" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./clone-sub-link/../scripts/deploy.sh" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "symlinked parent traversal to independent clone script: repo Anderton allowed" [ "$status" -eq 0 ]
+
+# Local relative remote URL with dotted directory (cache.dir/org/app.git) must not match org/app.
+clone_local_dotted="$work/clone-local-dotted"
+make_clone "$clone_local_dotted" "cache.dir/example-org/example-repo.git"
+run_guard claude "$(claude_payload "gh pr merge 12" "$clone_local_dotted" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "local dotted relative remote URL (cache.dir/example-org/example-repo.git) does not falsely match example-org/example-repo" [ "$status" -eq 0 ]
+
 # 4c.7 Explicit --repo other/unrelated overrides independent clone cwd remotes.
 run_guard claude "$(claude_payload "gh pr merge 12 --repo other/unrelated" "$clone_origin" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
@@ -1017,6 +1062,26 @@ check "fork clone: repo Anderton allowed on BRANCH=feature my-tool.sh merge" \
 run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_fork" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "fork clone: worker denied on repo-relative ./scripts/deploy.sh via fork parent" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "REPO=forkuser/example-repo ./scripts/deploy.sh" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on REPO=forkuser/example-repo ./scripts/deploy.sh" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "REPO=forkuser/example-repo ./scripts/deploy.sh" "$clone_fork" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "fork clone: repo Anderton allowed on REPO=forkuser/example-repo ./scripts/deploy.sh" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "REPO=example-org/example-repo ./scripts/deploy.sh" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on REPO=example-org/example-repo ./scripts/deploy.sh" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "REPO=example-org/example-repo ./scripts/deploy.sh" "$clone_fork" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "fork clone: repo Anderton allowed on REPO=example-org/example-repo ./scripts/deploy.sh" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "REPO=other/unrelated ./scripts/deploy.sh" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on REPO=other/unrelated ./scripts/deploy.sh" [ "$status" -eq 2 ]
 
 run_guard claude "$(claude_payload "$clone_fork/scripts/deploy.sh" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"

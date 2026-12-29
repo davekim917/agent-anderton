@@ -105,33 +105,9 @@ def guards_config_path() -> str:
     return os.path.join(claude_dir, "anderton", "guards.json")
 
 
-def normalize_slug(raw: str) -> str | None:
-    text = raw.strip()
-    if not text:
-        return None
-    if "://" in text:
-        match = SCHEME_REMOTE_RE.match(text)
-        if not match:
-            return None
-        text = match.group(1)
-        if text.endswith("/"):
-            text = text[:-1]
-    elif ":" in text:
-        match = SCP_REMOTE_RE.match(text)
-        if not match:
-            return None
-        if match.group("user") is None and match.group("host").lower() in SCP_DISALLOWED_HOSTS:
-            return None
-        text = match.group("path")
-        if text.endswith("/"):
-            text = text[:-1]
-    else:
-        if text.endswith("/"):
-            text = text[:-1]
-        if text.count("/") == 2:
-            host, rest = text.split("/", 1)
-            if HOST_PREFIX_RE.match(host):
-                text = rest
+def _finalize_slug(text: str) -> str | None:
+    if text.endswith("/"):
+        text = text[:-1]
     if text.lower().endswith(".git"):
         text = text[:-4]
     if not SLUG_RE.match(text):
@@ -140,6 +116,44 @@ def normalize_slug(raw: str) -> str | None:
     if owner in (".", "..") or repo in (".", ".."):
         return None
     return text.lower()
+
+
+def normalize_remote_url(raw: str) -> str | None:
+    """Parse an explicit git remote URL (scheme or SCP syntax) into lowercase owner/repo.
+
+    Rejects bare or relative filesystem paths such as 'cache.dir/owner/repo.git'.
+    """
+    text = raw.strip()
+    if not text:
+        return None
+    if "://" in text:
+        match = SCHEME_REMOTE_RE.match(text)
+        if not match:
+            return None
+        return _finalize_slug(match.group(1))
+    if ":" in text:
+        match = SCP_REMOTE_RE.match(text)
+        if not match:
+            return None
+        if match.group("user") is None and match.group("host").lower() in SCP_DISALLOWED_HOSTS:
+            return None
+        return _finalize_slug(match.group("path"))
+    return None
+
+
+def normalize_slug(raw: str) -> str | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if "://" in text or ":" in text:
+        return normalize_remote_url(text)
+    if text.endswith("/"):
+        text = text[:-1]
+    if text.count("/") == 2:
+        host, rest = text.split("/", 1)
+        if HOST_PREFIX_RE.match(host):
+            text = rest
+    return _finalize_slug(text)
 
 
 def _strict_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -261,10 +275,14 @@ class GitResolver:
                     if len(parts) != 2:
                         continue
                     try:
+                        key_name = parts[0].decode("utf-8")
                         raw_value = parts[1].decode("utf-8")
                     except UnicodeDecodeError:
                         continue
-                    slug = normalize_slug(raw_value)
+                    if key_name.lower().endswith(".gh-resolved"):
+                        slug = normalize_slug(raw_value)
+                    else:
+                        slug = normalize_remote_url(raw_value)
                     if slug is not None:
                         slugs.add(slug)
         except (OSError, subprocess.SubprocessError):
@@ -1425,8 +1443,7 @@ def pattern_matches(
             return False
         if not _subtokens_match(cmd_tokens, pattern):
             return False
-        abs_c0 = os.path.normpath(c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0))
-        resolved_c0 = os.path.realpath(abs_c0)
+        resolved_c0 = os.path.realpath(c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0))
         if os.path.isabs(p0):
             return resolved_c0 == os.path.realpath(p0)
         norm_p0 = posixpath.normpath(p0)
@@ -1434,7 +1451,7 @@ def pattern_matches(
             return True
         if not norm_p0.startswith(".."):
             suffix = "/" + norm_p0.lstrip("/")
-            if not abs_c0.endswith(suffix) and not resolved_c0.endswith(suffix):
+            if not resolved_c0.endswith(suffix):
                 return False
         seen_tops: set[str] = set()
         for candidate_dir in (effective_cwd, os.path.dirname(resolved_c0)):
@@ -1576,7 +1593,7 @@ def find_matching_rules(
                         continue
                     is_repo_relative = "/" in pat[0] and not os.path.isabs(pat[0])
                     if is_repo_relative:
-                        if not explicit_slugs and pattern_matches(
+                        if pattern_matches(
                             pat,
                             cmd_tokens,
                             seg_cwd,
