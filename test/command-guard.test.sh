@@ -604,6 +604,64 @@ run_guard claude "$(claude_payload "echo \$((1))#tag \$'it\\'s' && ./scripts/dep
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "guarded deploy following echo \$((1))#tag \$'it\\'s' is caught" [ "$status" -eq 2 ]
 
+# Unclosed-quote recovery must keep already-consumed and subsequent heredocs intact.
+heredoc_then_nested_quote=$(cat <<'UQ1'
+cat <<EOF
+./scripts/deploy.sh
+EOF
+echo "$(echo "it's")"
+UQ1
+)
+run_guard claude "$(claude_payload "$heredoc_then_nested_quote" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "unclosed quote after heredoc does not re-expose heredoc body" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+heredoc_nested_quote_then_deploy=$(cat <<'UQ2'
+cat <<EOF
+./scripts/deploy.sh
+EOF
+echo "$(echo "it's")"
+./scripts/deploy.sh
+UQ2
+)
+run_guard claude "$(claude_payload "$heredoc_nested_quote_then_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "guarded deploy after heredoc + unclosed-quote line is still caught" [ "$status" -eq 2 ]
+
+nested_quote_then_heredoc=$(cat <<'UQ3'
+echo "$(echo "it's")"
+cat <<EOF
+./scripts/deploy.sh
+EOF
+UQ3
+)
+run_guard claude "$(claude_payload "$nested_quote_then_heredoc" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "heredoc after unclosed-quote line is still stripped and passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+same_line_heredoc_and_nested_quote=$(cat <<'UQ4'
+cat <<EOF && echo "$(echo "it's")"
+./scripts/deploy.sh
+EOF
+UQ4
+)
+run_guard claude "$(claude_payload "$same_line_heredoc_and_nested_quote" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "heredoc opened on same line as unclosed-quote recovery is still stripped" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# Here-string (<<<) operand is stdin data, not a command argument.
+run_guard claude "$(claude_payload "my-tool.sh <<<'merge' status" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "here-string operand without space (my-tool.sh <<<'merge' status) passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "my-tool.sh <<< 'merge' status" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "here-string operand with space (my-tool.sh <<< 'merge' status) passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "my-tool.sh <<<'hello' merge" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "guarded subcommand after here-string (my-tool.sh <<<'hello' merge) is caught" [ "$status" -eq 2 ]
+
 arith_shift_then_deploy=$(cat <<'ADOC'
 echo $((1 << 2))
 ./scripts/deploy.sh

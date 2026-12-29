@@ -469,21 +469,54 @@ def _parse_heredoc_delim(text: str, pos: int) -> tuple[str | None, bool, int]:
     return "".join(buf), strip_tabs, j
 
 
+class _UnclosedQuoteError(ValueError):
+    """Raised by _shlex_stream with the offset where the unclosed quote opened."""
+
+    def __init__(self, pos: int, pending_heredocs: list[tuple[str, bool]] | None = None) -> None:
+        super().__init__("No closing quotation")
+        self.pos = pos
+        self.pending_heredocs = list(pending_heredocs or [])
+
+
+def _consume_heredocs(
+    text: str, i: int, pending_heredocs: list[tuple[str, bool]]
+) -> int:
+    n = len(text)
+    while pending_heredocs and i < n:
+        delim, strip_tabs = pending_heredocs[0]
+        nl_pos = text.find("\n", i)
+        if nl_pos == -1:
+            raw_line = text[i:]
+            i = n
+        else:
+            raw_line = text[i:nl_pos]
+            i = nl_pos + 1
+        candidate = raw_line.rstrip("\r")
+        if strip_tabs:
+            candidate = candidate.lstrip("\t")
+        if candidate == delim:
+            pending_heredocs.pop(0)
+    return i
+
+
 def _tokenize_stream(command: str) -> list[tuple[str, Any]]:
     """Split a shell command into ('OP', op) and ('SEG', tokens) items."""
     try:
         return _shlex_stream(command)
-    except ValueError:
-        # Fallback line-by-line so one unclosed quote does not hide commands on other lines.
+    except _UnclosedQuoteError as exc:
         items: list[tuple[str, Any]] = []
-        for line in command.splitlines():
-            if not line.strip():
-                continue
+        pos = exc.pos
+        if pos > 0:
             try:
-                items.extend(_shlex_stream(line))
-            except ValueError:
-                continue
-            items.append(("OP", "\n"))
+                items.extend(_shlex_stream(command[:pos]))
+            except _UnclosedQuoteError:
+                pass
+        items.append(("OP", "\n"))
+        nl = command.find("\n", max(pos, 0))
+        if nl != -1:
+            rest_idx = _consume_heredocs(command, nl + 1, list(exc.pending_heredocs))
+            if rest_idx < len(command):
+                items.extend(_tokenize_stream(command[rest_idx:]))
         return items
 
 
@@ -493,8 +526,10 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
     current_seg: list[str] = []
     buf: list[str] = []
     in_word = False
+    skip_next_word = False
     in_single = False
     in_double = False
+    quote_start = -1
     arith_depth = 0
     arith_parens = 0
     pending_heredocs: list[tuple[str, bool]] = []
@@ -502,14 +537,18 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
     n = len(text)
 
     def flush_word() -> None:
-        nonlocal in_word
+        nonlocal in_word, skip_next_word
         if in_word:
-            current_seg.append("".join(buf))
+            if not skip_next_word:
+                current_seg.append("".join(buf))
             buf.clear()
             in_word = False
+            skip_next_word = False
 
     def flush_seg() -> None:
+        nonlocal skip_next_word
         flush_word()
+        skip_next_word = False
         if current_seg:
             items.append(("SEG", list(current_seg)))
             current_seg.clear()
@@ -598,17 +637,19 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
                 buf.append(c)
                 j += 1
             if not closed:
-                raise ValueError("No closing quotation")
+                raise _UnclosedQuoteError(i, pending_heredocs)
             in_word = True
             i = j
             continue
         if ch == "'":
             in_single = True
+            quote_start = i
             in_word = True
             i += 1
             continue
         if ch == '"':
             in_double = True
+            quote_start = i
             in_word = True
             i += 1
             continue
@@ -619,6 +660,7 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
         if ch == "<" and i + 1 < n and text[i + 1] == "<":
             flush_word()
             if i + 2 < n and text[i + 2] == "<":
+                skip_next_word = True
                 i += 3
                 continue
             delim, strip_tabs, end_idx = _parse_heredoc_delim(text, i)
@@ -634,21 +676,7 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
             flush_seg()
             if ch == "\n":
                 items.append(("OP", "\n"))
-                i += 1
-                while pending_heredocs and i < n:
-                    delim, strip_tabs = pending_heredocs[0]
-                    nl_pos = text.find("\n", i)
-                    if nl_pos == -1:
-                        raw_line = text[i:]
-                        i = n
-                    else:
-                        raw_line = text[i:nl_pos]
-                        i = nl_pos + 1
-                    candidate = raw_line.rstrip("\r")
-                    if strip_tabs:
-                        candidate = candidate.lstrip("\t")
-                    if candidate == delim:
-                        pending_heredocs.pop(0)
+                i = _consume_heredocs(text, i + 1, pending_heredocs)
                 continue
             if ch in ("(", ")"):
                 items.append(("OP", ch))
@@ -666,7 +694,7 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
         i += 1
 
     if in_single or in_double:
-        raise ValueError("No closing quotation")
+        raise _UnclosedQuoteError(quote_start, pending_heredocs)
     flush_seg()
     return items
 
