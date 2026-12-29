@@ -421,6 +421,8 @@ Anderton-specific code to your repositories, create `$CLAUDE_CONFIG_DIR/anderton
 - **`scope`**: `"repository"` (default; repository Anderton only) or `"any"` (repository or any project Anderton).
 - **`remotes`**: optional `owner/repo` slugs (case-insensitive) so commands targeting the repo via `--repo`, `-R`,
   `REPO=`, or `GH_REPO=` are gated from any working directory.
+- **`claimRoot`**: optional absolute path to another repository whose Anderton claim governs this entry's rules
+  (for companion repos whose merges or deploys are controlled by a central repository's Anderton).
 - **`commands`**: path-based script patterns (containing `/`, matched directly or via `bash`/`sh`/`.`/`source`/interpreters)
   or token-sequence patterns (basename plus required subcommand tokens in order, skipping intervening flags). Linked git
   worktrees resolve to the canonical repository root, and quoted prose (`echo`, `git commit -m`, `rg`, heredocs) passes
