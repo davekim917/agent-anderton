@@ -65,13 +65,15 @@ check "register refuses before agy has set up its configuration" eval '[ "$statu
 hooks register --guard "$guard"
 check "register writes the guard's entry and the Anderton inbox's alone" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\"]" ]'
 check "with agy's hook timeout" [ "$(jq -r --arg k "$key" '.[$k].PreToolUse[0].hooks[0].timeout' "$file")" = 3660 ]
-check "the inbox's entry runs watch.sh --agy-stop on Stop and --agy-timer-gate on schedule PreToolUse" \
-  [ "$(jq -c --arg k "$inbox" '.[$k]' "$file")" = "{\"Stop\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\",\"timeout\":10}],\"PreToolUse\":[{\"matcher\":\"schedule\",\"hooks\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-timer-gate\",\"timeout\":10}]}]}" ]
+check "the inbox's entry runs watch.sh --agy-stop on Stop, --agy-timer-gate on schedule, and command-guard.sh on run_command" \
+  [ "$(jq -c --arg k "$inbox" '.[$k]' "$file")" = "{\"Stop\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\",\"timeout\":10}],\"PreToolUse\":[{\"matcher\":\"schedule\",\"hooks\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-timer-gate\",\"timeout\":10}]},{\"matcher\":\"run_command\",\"hooks\":[{\"type\":\"command\",\"command\":\"/bin/bash $(cd "$scripts" && pwd -P)/command-guard.sh --runtime agy\",\"timeout\":15}]}]}" ]
 check "and leaves the file read-only" [ "$(perms)" = "-r--r--r--" ]
 hooks check
 check "check accepts it" eval '[ "$status" -eq 0 ] && contains "$guard/plugins/workflow-agents/hooks/agy-guard.sh"'
 hooks check --require-timer-gate
 check "check --require-timer-gate accepts a full registration with PreToolUse schedule hook" [ "$status" -eq 0 ]
+hooks check --require-command-guard
+check "check --require-command-guard accepts a full registration with PreToolUse run_command hook" [ "$status" -eq 0 ]
 before=$(cksum < "$file")
 hooks register --guard "$guard"
 check "registering again changes nothing" eval '[ "$status" -eq 0 ] && contains "already registered" && [ "$(cksum < "$file")" = "$before" ]'
@@ -129,11 +131,28 @@ hooks check
 check "check accepts a registration from before the inbox's Stop hook" [ "$status" -eq 0 ]
 hooks check --require-timer-gate
 check "check --require-timer-gate refuses a registration missing the inbox entry" eval '[ "$status" -eq 1 ] && contains "required for a probed agy role" && contains "agy-hooks.sh register --guard"'
+hooks check --require-command-guard
+check "check --require-command-guard refuses a registration missing the inbox entry" eval '[ "$status" -eq 1 ] && contains "run_command command-guard" && contains "agy-hooks.sh register --guard"'
 rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\", timeout: 10}]}}"
 hooks check
 check "check accepts a legacy Stop-only inbox registration from before --agy-timer-gate" [ "$status" -eq 0 ]
 hooks check --require-timer-gate
 check "check --require-timer-gate refuses a legacy Stop-only inbox registration with upgrade instructions" eval '[ "$status" -eq 1 ] && contains "schedule timer-gate PreToolUse hook" && contains "agy-hooks.sh register --guard"'
+hooks check --require-command-guard
+check "check --require-command-guard refuses a legacy Stop-only inbox registration" eval '[ "$status" -eq 1 ] && contains "run_command command-guard PreToolUse hook"'
+rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-stop\", timeout: 10}], PreToolUse: [{matcher: \"schedule\", hooks: [{type: \"command\", command: \"/bin/bash $(cd "$scripts" && pwd -P)/watch.sh --agy-timer-gate\", timeout: 10}]}]}}"
+hooks check
+check "check accepts a legacy timer-only inbox registration from before command-guard" [ "$status" -eq 0 ]
+hooks check --require-command-guard
+check "check --require-command-guard refuses a legacy timer-only inbox registration with upgrade instructions" eval '[ "$status" -eq 1 ] && contains "run_command command-guard PreToolUse hook" && contains "agy-hooks.sh register --guard"'
+mkdir -p "$work/broken-guard/scripts"
+printf '#!/usr/bin/env bash\nprintf "{}\\n"\n' > "$work/broken-guard/scripts/watch.sh"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/broken-guard/scripts/command-guard.sh"
+: > "$work/broken-guard/scripts/command_guard.py"
+chmod +x "$work/broken-guard/scripts/watch.sh" "$work/broken-guard/scripts/command-guard.sh"
+rewrite ". + {(\$k): {Stop: [{type: \"command\", command: \"/bin/bash $work/broken-guard/scripts/watch.sh --agy-stop\", timeout: 10}], PreToolUse: [{matcher: \"schedule\", hooks: [{type: \"command\", command: \"/bin/bash $work/broken-guard/scripts/watch.sh --agy-timer-gate\", timeout: 10}]}, {matcher: \"run_command\", hooks: [{type: \"command\", command: \"/bin/bash $work/broken-guard/scripts/command-guard.sh --runtime agy\", timeout: 15}]}]}}"
+hooks check
+check "and refuses a run_command hook whose command-guard.sh does not answer {}" eval '[ "$status" -eq 1 ] && contains "does not answer as agy'"'"'s PreToolUse hook"'
 rewrite '. + {($k): {Stop: [{type: "command", command: "/bin/bash /example/watch.sh --agy-stop --example", timeout: 10}]}}'
 hooks check
 check "and refuses an inbox entry register did not write" eval '[ "$status" -eq 1 ] && contains "$inbox entry other than"'

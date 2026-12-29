@@ -3,10 +3,11 @@
 # Claude Code runs that checkout's guard hooks, and checks the registration before spawn.sh starts an agy worker.
 #
 # usage: agy-hooks.sh register --guard <bootstrap checkout> [--replace]
-#        agy-hooks.sh check [--workspace <dir>]...
+#        agy-hooks.sh check [--require-timer-gate] [--require-command-guard] [--workspace <dir>]...
 #        agy-hooks.sh skill [--remove]
 #
-# register also registers the Anderton inbox's Stop hook (watch.sh --agy-stop) from this checkout, keeps herdr's
+# register also registers the Anderton inbox's Stop hook (watch.sh --agy-stop) and PreToolUse hooks
+# (watch.sh --agy-timer-gate on schedule, command-guard.sh --runtime agy on run_command) from this checkout, keeps herdr's
 # antigravity-cli entry as it is, and TermRover's agy notifications when they are exactly what TermRover writes, refuses
 # any other hook unless --replace drops it, and leaves the file read-only (0444): it writes a new file and renames it
 # over the old one, so a read-only file is no obstacle.
@@ -124,6 +125,16 @@ guard_entry() { # guard_entry <checkout>
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $command, timeout: $timeout}]}]}'
 }
 inbox_entry() { # inbox_entry <scripts directory>
+  jq -nc --arg stop "/bin/bash $1/watch.sh --agy-stop" \
+    --arg timer "/bin/bash $1/watch.sh --agy-timer-gate" \
+    --arg guard "/bin/bash $1/command-guard.sh --runtime agy" \
+    '{Stop: [{type: "command", command: $stop, timeout: 10}],
+      PreToolUse: [
+        {matcher: "schedule", hooks: [{type: "command", command: $timer, timeout: 10}]},
+        {matcher: "run_command", hooks: [{type: "command", command: $guard, timeout: 15}]}
+      ]}'
+}
+legacy_timer_inbox_entry() { # legacy_timer_inbox_entry <scripts directory>
   jq -nc --arg stop "/bin/bash $1/watch.sh --agy-stop" \
     --arg timer "/bin/bash $1/watch.sh --agy-timer-gate" \
     '{Stop: [{type: "command", command: $stop, timeout: 10}],
@@ -244,12 +255,13 @@ register() {
 }
 
 check() {
-  local workspaces=() workspace snapshot hooks command guard root path content require_timer_gate=""
+  local workspaces=() workspace snapshot hooks command guard root path content require_timer_gate="" require_command_guard=""
   while [ $# -gt 0 ]; do
     case $1 in
       --workspace) [ $# -ge 2 ] || die "--workspace needs a directory."; workspaces+=("$2"); shift 2 ;;
       --require-timer-gate) require_timer_gate=1; shift ;;
-      *) die "usage: agy-hooks.sh check [--require-timer-gate] [--workspace <dir>]..." ;;
+      --require-command-guard) require_command_guard=1; shift ;;
+      *) die "usage: agy-hooks.sh check [--require-timer-gate] [--require-command-guard] [--workspace <dir>]..." ;;
     esac
   done
   snapshot=$(current_hooks)
@@ -275,26 +287,38 @@ check() {
       die "$file has a herdr entry other than herdr's antigravity-cli integration writes; reinstall it, then rerun agy-hooks.sh register."
     [ -f "$herdr_script" ] || die "$file runs $herdr_script, which is missing."
   fi
-  # The inbox's Stop (and schedule PreToolUse) hook, when registered, is the one register writes, from a checkout whose watch.sh is there.
+  # The inbox's Stop (and schedule / run_command PreToolUse) hooks, when registered, match what register writes, from a checkout whose scripts are there.
   if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" 'has($inbox)' >/dev/null; then
     path=$(printf '%s' "$hooks" | jq -r --arg inbox "$inbox_key" '.[$inbox].Stop[0].command // empty' | sed -n 's|^/bin/bash \(/[A-Za-z0-9._/-]*\)/watch\.sh --agy-stop$|\1|p')
     if [ -z "$path" ] ||
       ! printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" --argjson entry "$(inbox_entry "$path")" \
-        --argjson legacy "$(legacy_inbox_entry "$path")" '.[$inbox] == $entry or .[$inbox] == $legacy' >/dev/null; then
+        --argjson legacy_timer "$(legacy_timer_inbox_entry "$path")" \
+        --argjson legacy "$(legacy_inbox_entry "$path")" \
+        '.[$inbox] == $entry or .[$inbox] == $legacy_timer or .[$inbox] == $legacy' >/dev/null; then
       die "$file has an $inbox_key entry other than agy-hooks.sh register writes; rerun that."
     fi
     [ -f "$path/watch.sh" ] || die "$file runs $path/watch.sh, which is missing."
     # Run as agy would, with no payload: one that handles --agy-stop answers {}, an older watch.sh nothing.
     [ "$(/bin/bash "$path/watch.sh" --agy-stop < /dev/null 2>/dev/null)" = "{}" ] ||
       die "$file runs $path/watch.sh --agy-stop, which does not answer as agy's Stop hook (an older checkout?); rerun agy-hooks.sh register from a current one."
-    if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" '.[$inbox] | has("PreToolUse")' >/dev/null; then
+    if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" '.[$inbox].PreToolUse[]? | select(.matcher == "schedule")' >/dev/null; then
       [ "$(/bin/bash "$path/watch.sh" --agy-timer-gate < /dev/null 2>/dev/null)" = "{}" ] ||
         die "$file runs $path/watch.sh --agy-timer-gate, which does not answer as agy's PreToolUse hook (an older checkout?); rerun agy-hooks.sh register from a current one."
     elif [ -n "$require_timer_gate" ]; then
       die "$file does not register the schedule timer-gate PreToolUse hook required for a probed agy role. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
     fi
+    if printf '%s' "$hooks" | jq -e --arg inbox "$inbox_key" '.[$inbox].PreToolUse[]? | select(.matcher == "run_command")' >/dev/null; then
+      [ -f "$path/command-guard.sh" ] && [ -f "$path/command_guard.py" ] ||
+        die "$file runs $path/command-guard.sh, which is missing (or lacks command_guard.py)."
+      [ "$(/bin/bash "$path/command-guard.sh" --runtime agy < /dev/null 2>/dev/null)" = "{}" ] ||
+        die "$file runs $path/command-guard.sh --runtime agy, which does not answer as agy's PreToolUse hook; rerun agy-hooks.sh register from a current one."
+    elif [ -n "$require_command_guard" ]; then
+      die "$file does not register the run_command command-guard PreToolUse hook. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
+    fi
   elif [ -n "$require_timer_gate" ]; then
     die "$file does not register the Anderton inbox and schedule timer-gate hooks required for a probed agy role. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
+  elif [ -n "$require_command_guard" ]; then
+    die "$file does not register the Anderton inbox and run_command command-guard hooks. Upgrade it with: $scripts_dir/agy-hooks.sh register --guard $guard, then restart agy."
   fi
   # agy-guard.sh runs bun from the hook's environment, which is agy's own.
   command -v bun >/dev/null 2>&1 || die "bun is not on PATH, so the guard would deny every agy tool call."
@@ -401,5 +425,5 @@ case ${1:-} in
   register) shift; register "$@" ;;
   check) shift; check "$@" ;;
   skill) shift; skill "$@" ;;
-  *) echo "usage: agy-hooks.sh register --guard <bootstrap checkout> [--replace] | check [--workspace <dir>]... | skill [--remove]" >&2; exit 2 ;;
+  *) echo "usage: agy-hooks.sh register --guard <bootstrap checkout> [--replace] | check [--require-timer-gate] [--require-command-guard] [--workspace <dir>]... | skill [--remove]" >&2; exit 2 ;;
 esac

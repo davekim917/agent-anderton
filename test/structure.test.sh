@@ -31,9 +31,12 @@ jq -e '.name == "agent-anderton" and ([.plugins[].name] == ["agent-anderton"])' 
 codex_manifest="$root/.codex-plugin/plugin.json"
 codex_marketplace="$root/.agents/plugins/marketplace.json"
 jq -e '.name == "agent-anderton" and .skills == "./skills/" and .hooks == "./.codex-plugin/hooks.json"' "$codex_manifest" >/dev/null ||
-  fail "Codex must load the shared skill without Claude hooks"
-jq -e '.hooks == {}' "$root/.codex-plugin/hooks.json" >/dev/null ||
-  fail "Codex uses a detached watch and must not load plugin hooks"
+  fail "Codex must load the shared skill and its own hooks manifest"
+jq -e '(.hooks | keys) == ["PreToolUse"] and (.hooks.PreToolUse | length == 1) and
+  (.hooks.PreToolUse[0] | (has("matcher") | not) and (.hooks | length == 1) and
+  (.hooks[0] | .type == "command" and .timeout == 15 and
+    .command == "bash \"${PLUGIN_ROOT}/skills/anderton/scripts/command-guard.sh\" --runtime codex"))' "$root/.codex-plugin/hooks.json" >/dev/null ||
+  fail "Codex plugin hooks must register only the command-guard PreToolUse hook"
 jq -e '.name == "agent-anderton" and .plugins == [.plugins[0]]
   and .plugins[0].name == "agent-anderton" and .plugins[0].source.path == "./"' "$codex_marketplace" >/dev/null ||
   fail "Codex marketplace must install the root plugin"
@@ -47,7 +50,7 @@ grep -qx '  allow_implicit_invocation: false' "$root/skills/anderton/agents/open
 hooks="$root/hooks/hooks.json"
 [ "$(jq -c '.hooks | keys' "$hooks")" = '["PermissionRequest","PostToolUse","PreToolUse","SessionStart","Stop","UserPromptSubmit"]' ] ||
   fail "hooks.json must hook only SessionStart, UserPromptSubmit, Stop, PreToolUse, PostToolUse and PermissionRequest"
-[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 10 ] || fail "hooks.json must have ten handlers"
+[ "$(jq '[.hooks[][].hooks[]] | length' "$hooks")" = 11 ] || fail "hooks.json must have eleven handlers"
 relay="$root/skills/anderton/scripts/permission-relay.sh"
 request_wait=$(sed -n 's/.*ANDERTON_REQUEST_WAIT:-\([0-9]*\)}.*/\1/p' "$relay")
 [ "$request_wait" = 86400 ] || fail "a permission request must be answerable for 24 hours"
@@ -78,20 +81,27 @@ jq -e '.hooks.SessionStart[2] | .matcher == "compact" and (.hooks | length == 1)
 jq -e '.hooks.PostToolUse | length == 1 and .[0].matcher == "SendMessage"
   and (.[0].hooks | length == 1) and (.[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))' "$hooks" >/dev/null ||
   fail "the PostToolUse hook must run report-gate.sh on SendMessage only"
-# PreToolUse: report-gate.sh on SendMessage, subagent-gate.sh on Agent, and timer-gate.sh on CronCreate, each alone on its tool.
-jq -e '.hooks.PreToolUse | length == 3 and (map(.matcher) | sort) == ["Agent", "CronCreate", "SendMessage"] and all(.hooks | length == 1)
+# PreToolUse: report-gate.sh on SendMessage, subagent-gate.sh on Agent, timer-gate.sh on CronCreate, and command-guard.sh on Bash.
+jq -e '.hooks.PreToolUse | length == 4 and (map(.matcher) | sort) == ["Agent", "Bash", "CronCreate", "SendMessage"] and all(.hooks | length == 1)
   and (map(select(.matcher == "SendMessage"))[0].hooks[0].command | endswith("/skills/anderton/scripts/report-gate.sh\""))
   and (map(select(.matcher == "Agent"))[0].hooks[0].command | endswith("/skills/anderton/scripts/subagent-gate.sh\""))
-  and (map(select(.matcher == "CronCreate"))[0].hooks[0].command | endswith("/skills/anderton/scripts/timer-gate.sh\""))' \
-  "$hooks" >/dev/null || fail "PreToolUse must run report-gate.sh on SendMessage, subagent-gate.sh on Agent and timer-gate.sh on CronCreate only"
+  and (map(select(.matcher == "CronCreate"))[0].hooks[0].command | endswith("/skills/anderton/scripts/timer-gate.sh\""))
+  and (map(select(.matcher == "Bash"))[0].hooks[0].command | endswith("/skills/anderton/scripts/command-guard.sh\" --runtime claude"))' \
+  "$hooks" >/dev/null || fail "PreToolUse must run report-gate.sh on SendMessage, subagent-gate.sh on Agent, timer-gate.sh on CronCreate and command-guard.sh on Bash only"
 # In a session that has run code, Claude Code refuses a call whose PreToolUse hook times out. onFailure "continue" would
 # let a call the gate never judged through, so it stays unset, and the limit leaves room for a slow host.
-jq -e 'all(.hooks.PreToolUse[].hooks[]; (has("onFailure") | not) and .timeout == 30)' "$hooks" >/dev/null ||
-  fail "report-gate.sh, subagent-gate.sh and timer-gate.sh must have 30 seconds and leave a timeout to Claude Code"
-# A PreToolUse hook that printed a decision could allow a call; each gate's only verdict is exit 2.
+jq -e 'all(.hooks.PreToolUse[]; all(.hooks[]; has("onFailure") | not) and
+  (if .matcher == "Bash" then .hooks[0].timeout == 15 else .hooks[0].timeout == 30 end))' "$hooks" >/dev/null ||
+  fail "PreToolUse hooks must omit onFailure and set timeout 30 (15 for Bash command-guard)"
+# A PreToolUse hook that printed a decision could allow a call; Claude-only gates never print hook JSON, and the
+# cross-runtime command guard never emits "allow".
 for gate in report-gate.sh subagent-gate.sh timer-gate.sh; do
   ! grep -q 'permissionDecision\|"decision"\|"allow"' "$root/skills/anderton/scripts/$gate" ||
     fail "$gate must not print a hook decision"
+done
+for guard_file in command-guard.sh command_guard.py; do
+  ! grep -q '"allow"' "$root/skills/anderton/scripts/$guard_file" ||
+    fail "$guard_file must never emit an allow decision"
 done
 jq -e '.hooks.Stop[0].hooks[0] | .type == "command" and .asyncRewake == true and (.command | endswith("/skills/anderton/scripts/watch.sh\""))' "$hooks" >/dev/null ||
   fail "the Stop hook must run watch.sh in the background with asyncRewake"
@@ -104,7 +114,7 @@ awk 'NR == 1 { if ($0 != "---") exit; next }
   END { exit (closed && found) ? 0 : 1 }' "$root/skills/anderton/SKILL.md" ||
   fail "SKILL.md frontmatter must set disable-model-invocation: true"
 
-for script in claim.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh timer-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh release.sh agy-hooks.sh agy-anderton.sh owner.sh handoff.sh handoff.py; do
+for script in claim.sh check-claim.sh command-guard.sh command_guard.py codex-hooks.sh waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh timer-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh release.sh agy-hooks.sh agy-anderton.sh owner.sh handoff.sh handoff.py; do
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"

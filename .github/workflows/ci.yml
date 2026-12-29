@@ -80,6 +80,9 @@ jobs:
       - name: agy guard registration
         timeout-minutes: 5
         run: /bin/bash test/agy-hooks.test.sh
+      - name: Cross-runtime command guard
+        timeout-minutes: 5
+        run: /bin/bash test/command-guard.test.sh
       - name: agy Anderton
         timeout-minutes: 15
         run: /bin/bash test/agy-anderton.test.sh
