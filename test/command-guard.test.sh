@@ -1,0 +1,947 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016,SC2034 # check runs eval strings later, and test vars are read inside eval
+# Cross-runtime PreToolUse command-guard, check-claim.sh, and codex-hooks.sh against throwaway homes.
+# Runs under macOS's bash 3.2 as well as Linux: bash test/command-guard.test.sh
+set -euo pipefail
+# shellcheck source=SCRIPTDIR/env.sh
+. "$(dirname "$0")/env.sh"
+
+scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd -P)"
+work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-cmd-guard.XXXXXX")
+work=$(cd "$work" && pwd -P)
+bg_pids=""
+cleanup() {
+  local p
+  for p in $bg_pids; do kill "$p" 2>/dev/null || true; done
+  chmod -R u+w "$work" 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+export HOME="$work/home"
+export CLAUDE_CONFIG_DIR="$work/claude"
+export CODEX_HOME="$work/codex"
+export ANDERTON_HANDOFF_DIR="$work/handoff"
+export ANDERTON_CODEX_ACCOUNTS="$work/no-codex-accounts"
+export FAKE="$work/fake"
+mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli/presence" \
+  "$CLAUDE_CONFIG_DIR/sessions" "$CLAUDE_CONFIG_DIR/anderton" \
+  "$CODEX_HOME" "$work/bin" "$FAKE" "$work/plainbin"
+export PATH="$work/bin:$PATH"
+
+# Fake claude and tmux so nothing ever reaches host state.
+printf '#!/bin/sh\ncase $1 in agents) echo "[]" ;; *) exit 2 ;; esac\n' > "$work/bin/claude"
+printf '#!/bin/sh\nexit 1\n' > "$work/bin/tmux"
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/bun"
+chmod +x "$work/bin/claude" "$work/bin/tmux" "$work/bin/bun"
+
+# Fake herdr for agy process and pane verification (including resumed agy sessions).
+cat > "$work/bin/herdr" <<'FAKEHERDR'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "agent get") cat "$FAKE/agent-get.$3" 2>/dev/null || { echo '{"error":{"code":"agent_not_found"}}' >&2; exit 1; } ;;
+  "pane get")
+    grep -qx "$3" "$FAKE/panes" 2>/dev/null || { echo '{"error":{"code":"pane_not_found"}}' >&2; exit 1; }
+    printf '{"result":{"pane":{"pane_id":"%s"}}}\n' "$3"
+    ;;
+  "pane process-info")
+    pid=$(cat "$FAKE/pid.$4" 2>/dev/null) || { echo '{"error":{"code":"pane_not_found"}}' >&2; exit 1; }
+    printf '{"result":{"process_info":{"foreground_process_group_id":%s,"foreground_processes":[{"name":"agy","pid":%s}]}}}\n' "$pid" "$pid"
+    ;;
+  *) exit 1 ;;
+esac
+FAKEHERDR
+chmod +x "$work/bin/herdr"
+: > "$FAKE/panes"
+
+failures=0
+check() { # check <description> <command...>
+  local what=$1
+  shift
+  if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failures=$((failures + 1)); fi
+}
+contains() {
+  grep -qF -- "$1" <<EOF
+$2
+EOF
+}
+
+spawn_sleeper() {
+  sleep 3600 >/dev/null 2>&1 &
+  pid=$!
+  bg_pids="$bg_pids $pid"
+}
+write_claude_session() { # write_claude_session <pid> <sid> <cwd> <name>
+  local pstart
+  pstart=$(bash -c '. "$1/session-lib.sh"; proc_start "$2"' _ "$scripts" "$1")
+  jq -nc --argjson pid "$1" --argjson started "$(date +%s)000" --arg sid "$2" \
+    --arg cwd "$3" --arg name "$4" --arg ps "$pstart" \
+    '{pid: $pid, startedAt: $started, procStart: $ps, sessionId: $sid, cwd: $cwd, name: $name, kind: "interactive"}' \
+    > "$CLAUDE_CONFIG_DIR/sessions/$1.json"
+}
+
+# Stand-in agy process (a copy of bash named agy) so agy_session_env walks up to comm=="agy".
+cp "$(command -v bash)" "$work/plainbin/agy"
+start_agy() { # start_agy <cwd> [conversation_id] -> sets agy_pid and agy_jobs
+  local dir=$1 conv=${2:-}
+  agy_jobs=$(mktemp -d "$work/agy-jobs.XXXXXX")
+  mkfifo "$agy_jobs/fifo"
+  (
+    cd "$dir"
+    exec "$work/plainbin/agy" -c 'if [ -n "$2" ]; then exec 7> "$HOME/.gemini/antigravity-cli/presence/$2.lock"; fi
+      while read -r job < "$1/fifo"; do
+        bash "$job" > "$job.out" 2> "$job.err" < "$job.in"; echo $? > "$job.st"; mv "$job.st" "$job.status"
+      done' agy "$agy_jobs" "$conv"
+  ) >/dev/null 2>&1 &
+  agy_pid=$!
+  bg_pids="$bg_pids $agy_pid"
+  # Wait briefly until the subshell has exec'd into agy (comm == agy).
+  local i
+  for i in $(seq 1 40); do
+    case $(ps -o comm= -p "$agy_pid" 2>/dev/null) in *agy*) break ;; esac
+    sleep 0.05
+  done
+}
+run_in_agy() { # run_in_agy <jobs> <stdin_text> <env_pairs...> -- <cmd...> -> sets out, err, status
+  local jobs=$1 stdin_text=$2 job
+  shift 2
+  job=$(mktemp "$jobs/job.XXXXXX")
+  {
+    printf 'exec env'
+    while [ "$1" != -- ]; do printf ' %q' "$1"; shift; done
+    shift
+    printf ' %q' "$@"
+    printf '\n'
+  } > "$job"
+  printf '%s' "$stdin_text" > "$job.in"
+  echo "$job" > "$jobs/fifo"
+  while [ ! -e "$job.status" ]; do sleep 0.05; done
+  out=$(cat "$job.out")
+  err=$(cat "$job.err")
+  status=$(cat "$job.status")
+}
+set_herdr_agy() { # set_herdr_agy <pane> <cwd> <pid> [conv]
+  echo "$3" > "$FAKE/pid.$1"
+  jq -nc --arg pane "$1" --arg cwd "$2" --arg conv "${4:-conv-$1}" \
+    '{result: {agent: {agent: "agy", agent_status: "idle", pane_id: $pane, cwd: $cwd, agent_session: {value: $conv}}}}' \
+    > "$FAKE/agent-get.$1"
+  grep -qx "$1" "$FAKE/panes" || echo "$1" >> "$FAKE/panes"
+}
+
+# Create a primary git repo, a linked worktree, a separate unguarded git repo, and an unrelated directory.
+repo="$work/acme-app"
+other_repo="$work/other-app"
+mkdir -p "$repo/scripts" "$other_repo" "$work/unrelated"
+git init -q "$repo"
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "seed"
+printf '#!/bin/sh\necho deployed\n' > "$repo/scripts/deploy.sh"
+printf '#!/bin/sh\necho merged\n' > "$repo/scripts/my-tool.sh"
+chmod +x "$repo/scripts/deploy.sh" "$repo/scripts/my-tool.sh"
+git -C "$repo" add scripts/deploy.sh scripts/my-tool.sh
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "add scripts"
+wt="$work/wt-feature"
+git -C "$repo" worktree add -q -b feat/test "$wt"
+git init -q "$other_repo"
+git -C "$other_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "seed"
+
+# Helper to compute claim file path matching session-lib.sh's holder_path.
+claim_file_for() { # claim_file_for <root> [scope]
+  local key=$1
+  if [ -n "${2:-}" ]; then key=$(printf '%s\nscope=%s' "$1" "$2"); fi
+  printf '%s/anderton/%s.json\n' "$CLAUDE_CONFIG_DIR" "$(printf '%s' "$key" | git hash-object --stdin)"
+}
+
+guards_file="$CLAUDE_CONFIG_DIR/anderton/guards.json"
+
+run_guard() { # run_guard <runtime> <payload_json> [env VAR=val ...] -> sets out, err, status
+  local rt=$1 payload=$2
+  shift 2
+  local o e
+  o=$(mktemp "$work/out.XXXXXX")
+  e=$(mktemp "$work/err.XXXXXX")
+  set +e
+  printf '%s' "$payload" | env "$@" "$scripts/command-guard.sh" --runtime "$rt" >"$o" 2>"$e"
+  status=$?
+  set -e
+  out=$(cat "$o")
+  err=$(cat "$e")
+  rm -f "$o" "$e"
+}
+
+claude_payload() { # claude_payload <cmd> <cwd> [sid]
+  jq -nc --arg cmd "$1" --arg cwd "$2" --arg sid "${3:-}" \
+    '{hook_event_name: "PreToolUse", tool_name: "Bash", cwd: $cwd, tool_input: {command: $cmd}}
+     + (if $sid != "" then {session_id: $sid} else {} end)'
+}
+codex_payload() { # codex_payload <cmd> <cwd> [sid] [tool_name]
+  jq -nc --arg cmd "$1" --arg cwd "$2" --arg sid "${3:-}" --arg tn "${4:-exec_command}" \
+    '{hook_event_name: "PreToolUse", tool_name: $tn, cwd: $cwd, tool_input: {cmd: $cmd}}
+     + (if $sid != "" then {session_id: $sid} else {} end)'
+}
+agy_payload() { # agy_payload <cmd> <cwd> [conv]
+  jq -nc --arg cmd "$1" --arg cwd "$2" --arg conv "${3:-}" \
+    '{hookEventName: "PreToolUse", cwd: $cwd, toolCall: {name: "run_command", args: {CommandLine: $cmd}}}
+     + (if $conv != "" then {conversationId: $conv} else {} end)'
+}
+
+# ====================================================================================================
+# 1. Missing guards.json -> clean no-op across all 3 runtimes
+# ====================================================================================================
+rm -f "$guards_file"
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$repo")"
+check "missing guards.json: claude exits 0 with empty stdout and stderr" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo")"
+check "missing guards.json: codex exits 0 with {}" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
+run_guard agy "$(agy_payload "./scripts/deploy.sh" "$repo")"
+check "missing guards.json: agy exits 0 with {}" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
+
+# ====================================================================================================
+# 2. Malformed JSON and invalid schema -> fail closed across all 3 runtimes naming config path
+# ====================================================================================================
+printf '{not valid json' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$repo")"
+check "malformed guards.json: claude denies (exit 2) naming guards.json" \
+  eval '[ "$status" -eq 2 ] && [ -z "$out" ] && contains "$guards_file" "$err"'
+run_guard codex "$(codex_payload "ls" "$repo")"
+check "malformed guards.json: codex denies (exit 0 JSON) naming guards.json" \
+  eval '[ "$status" -eq 0 ] && [ -z "$err" ] && [ "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecision")" = "deny" ] && contains "$guards_file" "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecisionReason")"'
+run_guard agy "$(agy_payload "ls" "$repo")"
+check "malformed guards.json: agy denies (exit 0 JSON) naming guards.json" \
+  eval '[ "$status" -eq 0 ] && [ -z "$err" ] && [ "$(printf "%s" "$out" | jq -r ".decision")" = "deny" ] && contains "$guards_file" "$(printf "%s" "$out" | jq -r ".reason")"'
+
+# Non-shell tool calls pass through untouched even when guards.json is malformed.
+run_guard codex '{"hook_event_name":"PreToolUse","tool_name":"read_file","cwd":"/tmp","tool_input":{"path":"/tmp/a"}}'
+check "malformed guards.json: codex non-shell tool passes through with {}" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+run_guard agy '{"hookEventName":"PreToolUse","cwd":"/tmp","toolCall":{"name":"read_file","args":{"Path":"/tmp/a"}}}'
+check "malformed guards.json: agy non-shell tool passes through with {}" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+
+# Invalid schema variants (bad scope, empty commands, unknown key, broken symlink).
+jq -nc --arg r "$repo" '{repos: {($r): {rules: [{name: "deploy", scope: "global", commands: ["scripts/deploy.sh"]}]}}}' > "$guards_file"
+run_guard claude "$(claude_payload "ls" "$repo")"
+check "invalid scope in guards.json fails closed" eval '[ "$status" -eq 2 ] && contains "invalid scope" "$err"'
+
+jq -nc --arg r "$repo" '{repos: {($r): {rules: [{name: "deploy", commands: []}]}}}' > "$guards_file"
+run_guard codex "$(codex_payload "ls" "$repo")"
+check "empty commands list in guards.json fails closed" \
+  eval '[ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecision")" = "deny" ]'
+
+jq -nc --arg r "$repo" '{repos: {($r): {rulez: []}}}' > "$guards_file"
+run_guard agy "$(agy_payload "ls" "$repo")"
+check "unknown repo key in guards.json fails closed" \
+  eval '[ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r ".decision")" = "deny" ]'
+
+rm -f "$guards_file"
+ln -s "$work/does-not-exist.json" "$guards_file"
+run_guard claude "$(claude_payload "ls" "$repo")"
+check "dangling symlink guards.json fails closed" eval '[ "$status" -eq 2 ] && contains "$guards_file" "$err"'
+rm -f "$guards_file"
+
+# ====================================================================================================
+# 3. Write valid guards.json with repository-scoped and any-scoped rules + remotes
+# ====================================================================================================
+jq -nc --arg r "$repo" '{
+  repos: {
+    ($r): {
+      remotes: ["acme/app"],
+      rules: [
+        {name: "deploy", scope: "repository", commands: ["scripts/deploy.sh"]},
+        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge", "git push"]},
+        {name: "release-prep", scope: "any", commands: ["release-prep.sh cut"]}
+      ]
+    }
+  }
+}' > "$guards_file"
+
+# Create Claude repository Anderton, project Anderton, and unclaimed/worker sessions.
+spawn_sleeper; p_repo=$pid; write_claude_session "$p_repo" "claude-repo-1" "$repo" "repo-lead"
+spawn_sleeper; p_proj=$pid; write_claude_session "$p_proj" "claude-proj-1" "$repo" "proj-lead"
+spawn_sleeper; p_worker=$pid; write_claude_session "$p_worker" "claude-worker-1" "$wt" "worker-1"
+
+(cd "$repo" && env CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1" "$scripts/claim.sh" >/dev/null)
+(cd "$repo" && env CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1" "$scripts/claim.sh" --project billing >/dev/null)
+
+# --- check-claim.sh direct checks (Claude) ---
+set +e
+out=$(env CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1" "$scripts/check-claim.sh" --scope repository --root "$repo" 2>&1); status=$?
+set -e
+check "check-claim.sh: repository Anderton matches --scope repository" [ "$status" -eq 0 ]
+
+set +e
+out=$(env CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1" "$scripts/check-claim.sh" --scope repository --root "$repo" 2>&1); status=$?
+set -e
+check "check-claim.sh: project Anderton fails --scope repository, naming repo holder" \
+  eval '[ "$status" -eq 1 ] && contains "repo-lead" "$out"'
+
+set +e
+out=$(env CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1" "$scripts/check-claim.sh" --scope any --root "$repo" 2>&1); status=$?
+set -e
+check "check-claim.sh: project Anderton matches --scope any" [ "$status" -eq 0 ]
+
+set +e
+out=$(env CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1" "$scripts/check-claim.sh" --scope any --root "$repo" 2>&1); status=$?
+set -e
+check "check-claim.sh: repository Anderton matches --scope any" [ "$status" -eq 0 ]
+
+set +e
+out=$(env CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" "$scripts/check-claim.sh" --scope any --root "$repo" 2>&1); status=$?
+set -e
+check "check-claim.sh: worker fails --scope any, naming holders" \
+  eval '[ "$status" -eq 1 ] && contains "repo-lead" "$out" && contains "billing" "$out"'
+
+# --- Anti-spoofing hint checks ---
+set +e
+out=$(env CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" \
+  "$scripts/check-claim.sh" --scope repository --root "$repo" --claude-session "claude-repo-1" 2>&1); status=$?
+set -e
+check "anti-spoof: Claude worker cannot spoof repo Anderton via --claude-session" [ "$status" -eq 1 ]
+
+set +e
+out=$("$scripts/check-claim.sh" --scope repository --root "$repo" --claude-session "claude-repo-1" 2>&1); status=$?
+set -e
+check "anti-spoof: plain shell without Claude env or ancestor cannot spoof via --claude-session" [ "$status" -eq 1 ]
+
+# --- Runtime protocol & scope enforcement (Claude) ---
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$repo" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "claude repo Anderton allowed on repository-scoped deploy" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$repo" "claude-proj-1")" \
+  CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1"
+check "claude project Anderton denied on repository-scoped deploy (exit 2)" \
+  eval '[ "$status" -eq 2 ] && [ -z "$out" ] && contains "deploy" "$err" && contains "repo-lead" "$err"'
+
+run_guard claude "$(claude_payload "release-prep.sh cut" "$repo" "claude-proj-1")" \
+  CLAUDE_PID="$p_proj" CLAUDE_CODE_SESSION_ID="claude-proj-1"
+check "claude project Anderton allowed on any-scoped rule" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "release-prep.sh cut" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "claude worker denied on any-scoped rule" eval '[ "$status" -eq 2 ] && contains "release-prep" "$err"'
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$repo")"
+check "unclaimed claude session denied on repository-scoped deploy" eval '[ "$status" -eq 2 ] && contains "repo-lead" "$err"'
+
+# ====================================================================================================
+# 4. Linked git worktree resolution & remotes slug matching & shell wrappers & quoted no-false-positives
+# ====================================================================================================
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$wt" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "linked worktree: worker denied on ./scripts/deploy.sh" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "./scripts/deploy.sh" "$wt" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "linked worktree: repo Anderton allowed on ./scripts/deploy.sh" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "$wt/scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "linked worktree: absolute worktree script path from unrelated cwd denied for worker" [ "$status" -eq 2 ]
+
+# Remotes slug matching from unrelated cwd.
+for cmd in \
+  "gh pr merge 42 --repo acme/app" \
+  "gh pr merge 42 --repo ACME/APP" \
+  "gh -R acme/app pr merge 42" \
+  "REPO=acme/app my-tool.sh merge --head abc" \
+  "export REPO=acme/app && my-tool.sh merge" \
+  "GH_REPO=acme/app gh pr merge 42"
+do
+  run_guard claude "$(claude_payload "$cmd" "$work/unrelated" "claude-worker-1")" \
+    CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+  check "remotes match from unrelated cwd denies worker: $cmd" [ "$status" -eq 2 ]
+done
+
+run_guard claude "$(claude_payload "gh pr merge 42 --repo acme/app" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "remotes match from unrelated cwd allows repo Anderton" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "gh pr merge 42 --repo acme/other-repo" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "explicit unguarded --repo from inside guarded repo is not falsely blocked" [ "$status" -eq 0 ]
+
+# Remote precedence (-R/--repo overrides GH_REPO/REPO) and unset GH_REPO/REPO tracking.
+run_guard claude "$(claude_payload "GH_REPO=acme/app gh pr merge 42 -R acme/other-repo" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "explicit -R overrides GH_REPO to unguarded repo and passes" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "GH_REPO=acme/other-repo gh pr merge 42 -R acme/app" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "explicit -R overrides GH_REPO to guarded repo and blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "export GH_REPO=acme/app && unset GH_REPO && gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "unset GH_REPO clears earlier export and passes in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "unset REPO && my-tool.sh merge" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" REPO="acme/app"
+check "unset REPO clears inherited env REPO and passes in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "env -u GH_REPO gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" GH_REPO="acme/app"
+check "env -u GH_REPO clears inherited env GH_REPO and passes in unrelated cwd" [ "$status" -eq 0 ]
+
+# env -i / env -u only affect their own command, never subsequent commands in the shell.
+run_guard claude "$(claude_payload "env -i echo hi; gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" GH_REPO="acme/app"
+check "env -i echo hi does not clear GH_REPO for subsequent gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "export GH_REPO=acme/app; env -i; gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "standalone env -i does not clear exported GH_REPO for subsequent gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "export GH_REPO=acme/app; env -u GH_REPO; gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "standalone env -u GH_REPO does not clear exported GH_REPO for subsequent gh pr merge" [ "$status" -eq 2 ]
+
+# git -C targets only the final resolved directory (not intermediate -C paths or original cwd).
+# git --work-tree does NOT change repository identity.
+run_guard claude "$(claude_payload "git --work-tree=/tmp push origin main" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "git --work-tree=/tmp inside guarded repo still matches guarded repo and blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "git --work-tree /tmp push origin main" "$repo" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "git --work-tree /tmp inside guarded repo allows repo Anderton" [ "$status" -eq 0 ]
+run_guard claude "$(claude_payload "git -C '$other_repo' push origin main" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "git -C to unguarded repo from guarded repo passes" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "git -C '$repo' -C '$other_repo' push origin main" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "chained git -C ending in unguarded repo ignores intermediate guarded -C and passes" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "git -C '$repo' push origin main" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "git -C to guarded repo from unrelated cwd blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "git -C '$repo' push origin main" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "git -C to guarded repo from unrelated cwd allows repo Anderton" [ "$status" -eq 0 ]
+
+# Pipeline isolation: cd/export inside a pipeline subshell must not leak to subsequent commands.
+run_guard claude "$(claude_payload "cd '$other_repo' | cat; ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "pipeline cd to other dir does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "cd '$repo' | cat; ./scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "pipeline cd to guarded repo does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "export REPO=acme/app | cat; my-tool.sh merge" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "pipeline export REPO does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
+
+IFS= read -r -d '' pipe_newline_cmd <<PNEW || true
+echo hi |
+cd '$other_repo'; ./scripts/deploy.sh
+PNEW
+run_guard claude "$(claude_payload "$pipe_newline_cmd" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "cd after pipe+newline does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+IFS= read -r -d '' pipe_newline_first <<PNEW2 || true
+cd '$other_repo' |
+cat; ./scripts/deploy.sh
+PNEW2
+run_guard claude "$(claude_payload "$pipe_newline_first" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "cd before pipe+newline does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "{ cd '$other_repo'; } | cat; ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "brace-grouped pipeline cd does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "{ cd '$repo'; } | cat; ./scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "brace-grouped pipeline cd to guarded repo does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "echo hi | { cd '$repo'; ./scripts/deploy.sh; }" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "right-hand brace-grouped pipeline stage applies cd to inner guarded deploy and blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "echo hi | { cd '$repo'; echo ok; }; ./scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "right-hand brace-grouped pipeline cd does not leak past closing brace" [ "$status" -eq 0 ]
+
+# Shell wrappers & cd tracking caught.
+for cmd in \
+  "bash scripts/deploy.sh" \
+  "sh -e scripts/deploy.sh" \
+  ". scripts/deploy.sh" \
+  "source scripts/deploy.sh" \
+  "$repo/scripts/deploy.sh" \
+  "bash -c './scripts/deploy.sh'" \
+  "bash -c \"bash -c './scripts/deploy.sh'\"" \
+  "sudo ./scripts/deploy.sh" \
+  "env FOO=1 ./scripts/deploy.sh" \
+  "command ./scripts/deploy.sh" \
+  "scripts/my-tool.sh merge --head abc" \
+  "gh pr merge --squash"
+do
+  run_guard claude "$(claude_payload "$cmd" "$repo" "claude-worker-1")" \
+    CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+  check "wrapper/pattern caught: $cmd" [ "$status" -eq 2 ]
+done
+
+for cmd in \
+  "cd '$repo' && ./scripts/deploy.sh" \
+  "(cd '$repo' && bash scripts/deploy.sh)" \
+  "env -C '$repo' ./scripts/deploy.sh"
+do
+  run_guard claude "$(claude_payload "$cmd" "$work/unrelated" "claude-worker-1")" \
+    CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+  check "cd/chdir tracking from unrelated cwd caught: $cmd" [ "$status" -eq 2 ]
+done
+
+# Harmless quoted text, quoted/escaped punctuation, and non-matching subcommands pass untouched.
+for cmd in \
+  'echo "scripts/deploy.sh"' \
+  'git commit -m "fix gh pr merge"' \
+  'rg "scripts/deploy.sh" README.md' \
+  'gh pr comment 123 --body merge' \
+  'gh pr view 123' \
+  'gh issue create --title pr --body merge' \
+  'command -v scripts/deploy.sh' \
+  'printf "%s" ";" gh pr merge' \
+  'echo \; ./scripts/deploy.sh' \
+  'echo "a | ./scripts/deploy.sh"'
+do
+  run_guard claude "$(claude_payload "$cmd" "$repo" "claude-worker-1")" \
+    CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+  check "harmless command passes untouched: $(printf '%s' "$cmd" | head -n 1)" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+done
+
+# Actual multiline heredocs: mentions inside heredoc pass, command after apostrophe heredoc is caught.
+IFS= read -r -d '' heredoc_harmless <<'HDOC' || true
+cat <<'EOF'
+scripts/deploy.sh
+gh pr merge
+EOF
+HDOC
+run_guard claude "$(claude_payload "$heredoc_harmless" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "multiline heredoc mentioning deploy/merge passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+IFS= read -r -d '' heredoc_followed_by_deploy <<'HDOC' || true
+cat <<'EOF'
+don't break parsing
+EOF
+./scripts/deploy.sh
+HDOC
+run_guard claude "$(claude_payload "$heredoc_followed_by_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "deploy after multiline heredoc with apostrophe is caught" [ "$status" -eq 2 ]
+
+IFS= read -r -d '' heredoc_numeric_delim <<'HDOC' || true
+cat <<123
+./scripts/deploy.sh
+gh pr merge 42
+123
+HDOC
+run_guard claude "$(claude_payload "$heredoc_numeric_delim" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "multiline heredoc with unquoted numeric delimiter <<123 passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+IFS= read -r -d '' heredoc_after_comment_apostrophe <<'CDOC' || true
+# Don't execute this example
+cat <<EOF
+./scripts/deploy.sh
+EOF
+CDOC
+run_guard claude "$(claude_payload "$heredoc_after_comment_apostrophe" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "apostrophe in shell comment before heredoc does not trigger false denial" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "echo foo#bar 'hi' && ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "mid-word # in foo#bar is not treated as a comment and subsequent deploy is caught" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload 'echo ${#var} && ./scripts/deploy.sh' "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "mid-word # in \${#var} is not treated as a comment and subsequent deploy is caught" [ "$status" -eq 2 ]
+
+# Escaped-newline word continuity before # and <<EOF, and continued pipeline line before heredoc body.
+IFS= read -r -d '' heredoc_escaped_nl_hash <<'ENDOC' || true
+printf '%s' foo\
+#bar <<EOF
+./scripts/deploy.sh
+EOF
+ENDOC
+run_guard claude "$(claude_payload "$heredoc_escaped_nl_hash" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "escaped-newline word continuity foo\\<nl>#bar <<EOF keeps heredoc intact and passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+IFS= read -r -d '' heredoc_continued_line <<'CLDOC' || true
+cat <<EOF \
+ | grep foo
+./scripts/deploy.sh
+EOF
+CLDOC
+run_guard claude "$(claude_payload "$heredoc_continued_line" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "heredoc body starting after continued line (cat <<EOF \\<nl> | grep foo) passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# Arithmetic closing parens followed by #tag and ANSI-C $'...' stays one word then decodes $'...'.
+arith_ansi_tokens=$(python3 -B -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("command_guard", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+inv = mod.collect_invocations("echo $((1))#tag $\x27hello\x27", "/tmp")
+assert inv and inv[0][0] == ["echo", "$((1))#tag", "hello"], f"unexpected tokens: {inv!r}"
+print("ok")
+' "$scripts/command_guard.py" 2>&1)
+check "echo \$((1))#tag \$'hello' keeps #tag in word and decodes ANSI-C token to hello" [ "$arith_ansi_tokens" = "ok" ]
+
+run_guard claude "$(claude_payload "echo \$((1))#tag \$'it\\'s' && ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "guarded deploy following echo \$((1))#tag \$'it\\'s' is caught" [ "$status" -eq 2 ]
+
+# Unclosed-quote recovery must keep already-consumed and subsequent heredocs intact.
+IFS= read -r -d '' heredoc_then_nested_quote <<'UQ1' || true
+cat <<EOF
+./scripts/deploy.sh
+EOF
+echo "$(echo "it's")"
+UQ1
+run_guard claude "$(claude_payload "$heredoc_then_nested_quote" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "unclosed quote after heredoc does not re-expose heredoc body" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+IFS= read -r -d '' heredoc_nested_quote_then_deploy <<'UQ2' || true
+cat <<EOF
+./scripts/deploy.sh
+EOF
+echo "$(echo "it's")"
+./scripts/deploy.sh
+UQ2
+run_guard claude "$(claude_payload "$heredoc_nested_quote_then_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "guarded deploy after heredoc + unclosed-quote line is still caught" [ "$status" -eq 2 ]
+
+IFS= read -r -d '' nested_quote_then_heredoc <<'UQ3' || true
+echo "$(echo "it's")"
+cat <<EOF
+./scripts/deploy.sh
+EOF
+UQ3
+run_guard claude "$(claude_payload "$nested_quote_then_heredoc" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "heredoc after unclosed-quote line is still stripped and passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+IFS= read -r -d '' same_line_heredoc_and_nested_quote <<'UQ4' || true
+cat <<EOF && echo "$(echo "it's")"
+./scripts/deploy.sh
+EOF
+UQ4
+run_guard claude "$(claude_payload "$same_line_heredoc_and_nested_quote" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "heredoc opened on same line as unclosed-quote recovery is still stripped" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+# Here-string (<<<) operand is stdin data, not a command argument.
+run_guard claude "$(claude_payload "my-tool.sh <<<'merge' status" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "here-string operand without space (my-tool.sh <<<'merge' status) passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "my-tool.sh <<< 'merge' status" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "here-string operand with space (my-tool.sh <<< 'merge' status) passes" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+run_guard claude "$(claude_payload "my-tool.sh <<<'hello' merge" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "guarded subcommand after here-string (my-tool.sh <<<'hello' merge) is caught" [ "$status" -eq 2 ]
+
+IFS= read -r -d '' arith_shift_then_deploy <<'ADOC' || true
+echo $((1 << 2))
+./scripts/deploy.sh
+ADOC
+run_guard claude "$(claude_payload "$arith_shift_then_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "arithmetic expansion \$((1 << 2)) does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
+
+IFS= read -r -d '' multiline_arith_shift_then_deploy <<'MADOC' || true
+echo $((
+  1 << 2
+))
+./scripts/deploy.sh
+MADOC
+run_guard claude "$(claude_payload "$multiline_arith_shift_then_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "multiline arithmetic expansion with << on line 2 does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
+
+# ====================================================================================================
+# 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
+# ====================================================================================================
+codex_repo_tid="00000000-0000-7000-8000-000000000101"
+codex_proj_tid="00000000-0000-7000-8000-000000000202"
+codex_worker_tid="00000000-0000-7000-8000-000000000303"
+real_codex_home=$(cd "$CODEX_HOME" && pwd -P)
+
+# Replace repository claim with Codex repo Anderton and add a Codex project Anderton.
+rm -f "$CLAUDE_CONFIG_DIR"/anderton/*.json
+jq -nc --arg r "$repo" --arg sid "$codex_repo_tid" --arg ch "$real_codex_home" \
+  '{provider: "codex", root: $r, scope: null, sessionId: $sid, codexHome: $ch, name: "codex-lead", claimId: "claim-c-repo"}' \
+  > "$(claim_file_for "$repo")"
+jq -nc --arg r "$repo" --arg sid "$codex_proj_tid" --arg ch "$real_codex_home" \
+  '{provider: "codex", root: $r, scope: "payments", sessionId: $sid, codexHome: $ch, name: "codex-proj", claimId: "claim-c-proj"}' \
+  > "$(claim_file_for "$repo" "payments")"
+
+# Write valid guards.json again (was inside $CLAUDE_CONFIG_DIR/anderton).
+jq -nc --arg r "$repo" '{
+  repos: {
+    ($r): {
+      remotes: ["acme/app"],
+      rules: [
+        {name: "deploy", scope: "repository", commands: ["scripts/deploy.sh"]},
+        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge", "git push"]},
+        {name: "release-prep", scope: "any", commands: ["release-prep.sh cut"]}
+      ]
+    }
+  }
+}' > "$guards_file"
+
+# Codex repo Anderton allowed via stdin session_id (even without CODEX_THREAD_ID exported).
+run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_repo_tid")"
+check "codex repo Anderton allowed via hook session_id" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
+
+# Codex repo Anderton with inherited Claude env metadata still matches (per session-lib.sh precedence).
+set +e
+out=$(env CODEX_THREAD_ID="$codex_repo_tid" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" \
+  "$scripts/check-claim.sh" --scope repository --root "$repo" --codex-session "$codex_repo_tid" 2>&1); status=$?
+set -e
+check "codex repo Anderton with inherited Claude env passes check-claim.sh --codex-session" [ "$status" -eq 0 ]
+
+run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_repo_tid")" \
+  CODEX_THREAD_ID="$codex_repo_tid" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "codex repo Anderton with inherited Claude env allowed by command-guard.sh" \
+  eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
+
+# Codex project Anderton denied on repository scope, allowed on any scope.
+run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_proj_tid")"
+check "codex project Anderton denied on repository scope with exact hookSpecificOutput JSON" \
+  eval '[ "$status" -eq 0 ] && [ -z "$err" ] && [ "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.hookEventName")" = "PreToolUse" ] && [ "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecision")" = "deny" ] && contains "codex-lead" "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecisionReason")"'
+
+run_guard codex "$(codex_payload "release-prep.sh cut" "$repo" "$codex_proj_tid")"
+check "codex project Anderton allowed on any scope" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+
+# Codex argv list in input.command and workdir override.
+argv_payload=$(jq -nc --arg wd "$wt" --arg sid "$codex_worker_tid" \
+  '{hook_event_name: "PreToolUse", tool_name: "local_shell_call", cwd: "/tmp", session_id: $sid, input: {command: ["gh", "pr", "merge", "99"], workdir: $wd}}')
+run_guard codex "$argv_payload"
+check "codex argv list + workdir in linked worktree denied for worker" \
+  eval '[ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecision")" = "deny" ]'
+
+# Codex anti-spoofing: worker with CODEX_THREAD_ID set cannot spoof via --codex-session, nor can Claude session.
+run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_repo_tid")" \
+  CODEX_THREAD_ID="$codex_worker_tid"
+check "anti-spoof: codex worker env CODEX_THREAD_ID cannot be overridden by hook session_id" \
+  eval '[ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r ".hookSpecificOutput.permissionDecision")" = "deny" ]'
+
+set +e
+out=$(env CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" \
+  "$scripts/check-claim.sh" --scope repository --root "$repo" --codex-session "$codex_repo_tid" 2>&1); status=$?
+set -e
+check "anti-spoof: Claude session cannot spoof Codex claim via --codex-session" [ "$status" -eq 1 ]
+
+# ====================================================================================================
+# 6. agy runtime: live claim, resumed claim (original sessionId + new agyPid/agyStart), un-rebound resume
+# ====================================================================================================
+rm -f "$(claim_file_for "$repo")" "$(claim_file_for "$repo" "payments")"
+herdr_sock="$work/herdr.sock"
+: > "$herdr_sock"
+
+# Start original agy process holding presence lock conv-orig, write a claim, then kill and resume with new agy process.
+start_agy "$repo" "conv-orig"
+orig_pid=$agy_pid
+orig_jobs=$agy_jobs
+orig_start=$(bash -c '. "$1/session-lib.sh"; proc_start "$2"' _ "$scripts" "$orig_pid")
+set_herdr_agy "w1:p1" "$repo" "$orig_pid" "conv-orig"
+
+# Write repository agy claim with original sessionId, agyPid, agyStart, agyConversation.
+orig_sid="agy-${orig_pid}-original1234"
+jq -nc --arg r "$repo" --arg sid "$orig_sid" --arg sock "$herdr_sock" --arg pane "w1:p1" \
+  --argjson pid "$orig_pid" --arg start "$orig_start" --arg home "$HOME" --arg conv "conv-orig" \
+  '{provider: "agy", root: $r, scope: null, dir: $r, sessionId: $sid, name: "agy-lead",
+    socket: $sock, pane: $pane, agyPid: $pid, agyStart: $start, agyHome: $home,
+    agyConversation: $conv, agyWorkspaces: [$r], claimId: "claim-agy-repo"}' \
+  > "$(claim_file_for "$repo")"
+
+# Start another agy process in a different pane (worker/other session).
+start_agy "$wt" "conv-other"
+other_pid=$agy_pid
+other_jobs=$agy_jobs
+set_herdr_agy "w1:p2" "$wt" "$other_pid" "conv-other"
+
+# Live agy repo Anderton allowed; other agy session denied with exact agy JSON protocol.
+run_in_agy "$orig_jobs" "$(agy_payload "./scripts/deploy.sh" "$repo" "conv-orig")" \
+  HERDR_SOCKET_PATH="$herdr_sock" HERDR_PANE_ID="w1:p1" -- \
+  "$scripts/command-guard.sh" --runtime agy
+check "agy repo Anderton allowed (even when ANTIGRAVITY_CONVERSATION_ID is only in hook payload)" \
+  eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
+
+run_in_agy "$other_jobs" "$(agy_payload "./scripts/deploy.sh" "$wt" "conv-other")" \
+  ANTIGRAVITY_CONVERSATION_ID="conv-other" HERDR_SOCKET_PATH="$herdr_sock" HERDR_PANE_ID="w1:p2" -- \
+  "$scripts/command-guard.sh" --runtime agy
+check "agy other session in linked worktree denied with exact agy JSON" \
+  eval '[ "$status" -eq 0 ] && [ -z "$err" ] && [ "$(printf "%s" "$out" | jq -r ".decision")" = "deny" ] && contains "agy-lead" "$(printf "%s" "$out" | jq -r ".reason")"'
+
+# Anti-spoof: non-agy shell passing --agy-conversation is denied.
+run_guard agy "$(agy_payload "./scripts/deploy.sh" "$repo" "conv-orig")" \
+  HERDR_SOCKET_PATH="$herdr_sock" HERDR_PANE_ID="w1:p1"
+check "anti-spoof: non-agy shell cannot pass agy claim via conversationId payload" \
+  eval '[ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r ".decision")" = "deny" ]'
+
+# Kill original agy process and start a RESUMED agy process holding the same conv-orig lock in the same pane.
+kill "$orig_pid" 2>/dev/null || true
+wait "$orig_pid" 2>/dev/null || true
+
+start_agy "$repo" "conv-orig"
+resumed_pid=$agy_pid
+resumed_jobs=$agy_jobs
+resumed_start=$(bash -c '. "$1/session-lib.sh"; proc_start "$2"' _ "$scripts" "$resumed_pid")
+set_herdr_agy "w1:p1" "$repo" "$resumed_pid" "conv-orig"
+
+# Case 6a: Resumed agy BEFORE claim rebind (claim still has dead orig_pid, live resumed agy holds conv-orig lock).
+run_in_agy "$resumed_jobs" "$(agy_payload "./scripts/deploy.sh" "$repo" "conv-orig")" \
+  ANTIGRAVITY_CONVERSATION_ID="conv-orig" HERDR_SOCKET_PATH="$herdr_sock" HERDR_PANE_ID="w1:p1" -- \
+  "$scripts/command-guard.sh" --runtime agy
+check "resumed agy (pre-rebind via presence lock) allowed on guarded deploy" \
+  eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+
+# Case 6b: Resumed agy AFTER claim rebind (.agyPid + .agyStart updated to resumed process while .sessionId kept orig_sid).
+jq --argjson pid "$resumed_pid" --arg start "$resumed_start" \
+  '.agyPid = $pid | .agyStart = $start' "$(claim_file_for "$repo")" > "$work/rebound.json"
+mv -f "$work/rebound.json" "$(claim_file_for "$repo")"
+
+run_in_agy "$resumed_jobs" "$(agy_payload "./scripts/deploy.sh" "$repo" "conv-orig")" \
+  ANTIGRAVITY_CONVERSATION_ID="conv-orig" HERDR_SOCKET_PATH="$herdr_sock" HERDR_PANE_ID="w1:p1" -- \
+  "$scripts/command-guard.sh" --runtime agy
+check "resumed agy (rebound .agyPid/.agyStart with original .sessionId) allowed on guarded deploy" \
+  eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+
+# ====================================================================================================
+# 7. codex-hooks.sh (register, check, remove)
+# ====================================================================================================
+codex_home_test="$work/codex-hooks-home"
+mkdir -p "$codex_home_test"
+printf '[features]\nhooks = true\n' > "$codex_home_test/config.toml"
+# Seed unrelated hooks (including similarly named PreToolUse hooks) so register/remove must preserve them.
+jq -nc '{
+  description: "Existing hooks",
+  hooks: {
+    SessionStart: [{hooks: [{type: "command", command: "echo hi", timeout: 5}]}],
+    PreToolUse: [
+      {hooks: [{type: "command", command: "bash \u0027/tmp/custom-command-guard.sh\u0027 --runtime codex", timeout: 10}]},
+      {hooks: [{type: "command", command: "bash \u0027/tmp/other/command-guard.sh\u0027 --runtime codex", timeout: 10}]}
+    ]
+  }
+}' > "$codex_home_test/hooks.json"
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
+set -e
+check "codex-hooks.sh check fails before registration (ignoring unrelated similarly named hooks)" [ "$status" -eq 1 ]
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" register 2>&1); status=$?
+set -e
+check "codex-hooks.sh register succeeds and preserves SessionStart and unrelated similarly named PreToolUse hooks" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "3" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "bash '\''/tmp/custom-command-guard.sh'\'' --runtime codex" ]'
+
+before=$(cksum < "$codex_home_test/hooks.json")
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" register 2>&1); status=$?
+set -e
+check "codex-hooks.sh register is idempotent" \
+  eval '[ "$status" -eq 0 ] && contains "already registered" "$out" && [ "$(cksum < "$codex_home_test/hooks.json")" = "$before" ]'
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+set -e
+check "codex-hooks.sh check --user-only passes after register" eval '[ "$status" -eq 0 ] && contains "command-guard.sh" "$out" && contains "hook trust" "$out"'
+
+printf '[features]\nhooks = false\n' > "$codex_home_test/config.toml"
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
+set -e
+check "codex-hooks.sh check refuses when config.toml sets hooks = false" eval '[ "$status" -eq 1 ] && contains "hooks = false" "$out"'
+printf '[features]\nhooks = true\n' > "$codex_home_test/config.toml"
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" remove 2>&1); status=$?
+set -e
+check "codex-hooks.sh remove drops only Anderton command-guard and keeps SessionStart and unrelated PreToolUse hooks" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "2" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "bash '\''/tmp/custom-command-guard.sh'\'' --runtime codex" ]'
+
+# Incompatible matcher on PreToolUse group: check must reject, and register must repair while preserving unrelated handlers.
+jq -nc --arg gcmd "bash '$scripts/command-guard.sh' --runtime codex" '{
+  hooks: {
+    PreToolUse: [
+      {matcher: "Read", hooks: [
+        {type: "command", command: "echo keep-read-hook", timeout: 5},
+        {type: "command", command: $gcmd, timeout: 15}
+      ]}
+    ]
+  }
+}' > "$codex_home_test/hooks.json"
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+set -e
+check "codex-hooks.sh check rejects guard nested under incompatible matcher (Read)" \
+  eval '[ "$status" -eq 1 ] && contains "does not cover shell tools" "$out"'
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" register 2>&1); status=$?
+set -e
+check "codex-hooks.sh register repairs incompatible matcher while keeping unrelated Read handler" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "2" ] && [ "$(jq -r ".hooks.PreToolUse[0].matcher" "$codex_home_test/hooks.json")" = "Read" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks | length" "$codex_home_test/hooks.json")" = "1" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo keep-read-hook" ] && [ "$(jq -r ".hooks.PreToolUse[1] | has(\"matcher\")" "$codex_home_test/hooks.json")" = "false" ]'
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+set -e
+check "codex-hooks.sh check --user-only passes after repairing incompatible matcher" [ "$status" -eq 0 ]
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" remove 2>&1); status=$?
+set -e
+check "codex-hooks.sh remove cleans repaired guard and keeps unrelated Read handler" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "1" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo keep-read-hook" ]'
+
+# Valid shell matchers ("Bash" and "^Bash$") must pass codex-hooks.sh check.
+for valid_matcher in "Bash" "^Bash\$"; do
+  jq -nc --arg m "$valid_matcher" --arg gcmd "bash '$scripts/command-guard.sh' --runtime codex" '{
+    hooks: {
+      PreToolUse: [
+        {matcher: $m, hooks: [{type: "command", command: $gcmd, timeout: 15}]}
+      ]
+    }
+  }' > "$codex_home_test/hooks.json"
+  set +e
+  out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+  set -e
+  check "codex-hooks.sh check accepts valid matcher $valid_matcher" [ "$status" -eq 0 ]
+done
+rm -f "$codex_home_test/hooks.json"
+
+# Plugin cache detection in codex-hooks.sh check: requires explicit enabled = true in config.toml.
+plugin_cache="$codex_home_test/plugins/cache/agent-anderton/agent-anderton/0.2.0"
+mkdir -p "$plugin_cache/.codex-plugin" "$plugin_cache/skills/anderton"
+cp "$scripts/../../../.codex-plugin/hooks.json" "$plugin_cache/.codex-plugin/hooks.json"
+cp -R "$scripts" "$plugin_cache/skills/anderton/scripts"
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
+set -e
+check "codex-hooks.sh check refuses cached plugin files when plugin is not enabled in config.toml" [ "$status" -eq 1 ]
+
+printf '\n[plugins."agent-anderton@agent-anderton"]\nenabled = true\n' >> "$codex_home_test/config.toml"
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
+set -e
+check "codex-hooks.sh check accepts enabled Codex plugin registration and notes hook trust" \
+  eval '[ "$status" -eq 0 ] && contains "enabled Codex plugin" "$out" && contains "hook trust" "$out"'
+
+if [ "$failures" -gt 0 ]; then
+  echo "$failures command-guard check(s) failed"
+  exit 1
+fi
+echo "command-guard: ok"

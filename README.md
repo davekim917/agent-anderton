@@ -314,8 +314,9 @@ normal `gh` login. agy's guard hook, from your bootstrap checkout, gates every t
    herdr's entry, and TermRover's `termrover` entry when it is exactly what TermRover writes for your home, and refuses
    any other hook unless you pass `--replace`, which drops them. It refuses links, and
    leaves the file read-only (0444); rerunning it rewrites the file the same way. It also writes the Anderton inbox's
-   `Stop` hook, `watch.sh --agy-stop` from the checkout you run it from, which restarts an agy Anderton's inbox
-   listener at a turn's end and lets every other agy's turn end as before. agy sessions started afterwards load it.
+   `Stop` hook (`watch.sh --agy-stop`) and `PreToolUse` hooks (`watch.sh --agy-timer-gate` on `schedule`, and
+   `command-guard.sh --runtime agy` on `run_command`) from the checkout you run it from. agy sessions started
+   afterwards load them.
 
 Then start a worker:
 
@@ -396,6 +397,50 @@ unhooked. So `spawn.sh` records what agy loads hooks, plugins and agents from as
   watched.
 - A link is recorded by where it points, not by what it points at: an edit inside a linked plugin's folder is not
   seen.
+
+### Guard commands by Anderton role
+
+To enforce single-deployer or merge-authority gating mechanically across **Claude Code, Codex, and agy** without adding
+Anderton-specific code to your repositories, create `$CLAUDE_CONFIG_DIR/anderton/guards.json` (default
+`~/.claude/anderton/guards.json`):
+
+```json
+{
+  "repos": {
+    "/path/to/acme-app": {
+      "remotes": ["acme/app"],
+      "rules": [
+        { "name": "deploy", "scope": "repository", "commands": ["scripts/deploy.sh"] },
+        { "name": "merge", "scope": "repository", "commands": ["gh pr merge", "my-tool.sh merge"] }
+      ]
+    }
+  }
+}
+```
+
+- **`scope`**: `"repository"` (default; repository Anderton only) or `"any"` (repository or any project Anderton).
+- **`remotes`**: optional `owner/repo` slugs (case-insensitive) so commands targeting the repo via `--repo`, `-R`,
+  `REPO=`, or `GH_REPO=` are gated from any working directory.
+- **`commands`**: path-based script patterns (containing `/`, matched directly or via `bash`/`sh`/`.`/`source`/interpreters)
+  or token-sequence patterns (basename plus required subcommand tokens in order, skipping intervening flags). Linked git
+  worktrees resolve to the canonical repository root, and quoted prose (`echo`, `git commit -m`, `rg`, heredocs) passes
+  untouched.
+- **Missing vs malformed**: when `guards.json` is absent, the hook is a fast no-op; malformed JSON or an invalid schema
+  fails closed naming the config path.
+- **Standalone check**: `skills/anderton/scripts/check-claim.sh [--scope repository|any] [--root <path>]` reuses
+  `session-lib.sh` as the single canonical claim verifier across Claude Code, Codex, and agy (including resumed agy
+  sessions).
+
+Hook registration per runtime:
+
+- **Claude Code**: bundled in `hooks/hooks.json` (`PreToolUse` on `Bash`).
+- **Codex**: bundled in `.codex-plugin/hooks.json` when installed via `codex plugin add agent-anderton@agent-anderton`;
+  for checkout-local or user-level registration in `${CODEX_HOME:-$HOME/.codex}/hooks.json`, run
+  `skills/anderton/scripts/codex-hooks.sh register` (verify with `codex-hooks.sh check`). Enable `[features] hooks = true`
+  and approve hook trust in Codex.
+- **agy**: registered under `agent-anderton-agy-inbox` (`PreToolUse` on `run_command`) by
+  `skills/anderton/scripts/agy-hooks.sh register --guard /path/to/bootstrap` and verified by
+  `skills/anderton/scripts/agy-hooks.sh check --require-command-guard`.
 
 ## Questions
 

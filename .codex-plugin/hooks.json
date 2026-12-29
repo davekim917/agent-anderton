@@ -1,3 +1,15 @@
 {
-  "hooks": {}
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${PLUGIN_ROOT}/skills/anderton/scripts/command-guard.sh\" --runtime codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
 }

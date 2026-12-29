@@ -174,6 +174,17 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    why the merge was sound. Nothing enforces this but you. After, run
    the repo's post-deploy health checks and report what they printed. Restarts
    still need the user's OK, or a standing approval they gave in their own words.
+
+   **Mechanically gate deploys and merges with `guards.json`.** To prevent non-holders (workers or
+   unclaimed sessions) from running deploy or merge commands across Claude Code, Codex and agy,
+   configure user-local rules in `$CLAUDE_CONFIG_DIR/anderton/guards.json` (default
+   `~/.claude/anderton/guards.json`) mapping canonical repo paths (and optional `remotes` slugs) to
+   `repository`- or `any`-scoped command patterns. `PreToolUse` hooks (`scripts/command-guard.sh`,
+   delegating role checks to `scripts/check-claim.sh`) enforce those rules across all three runtimes
+   — loaded automatically by the Claude Code and Codex plugins (or via `scripts/codex-hooks.sh register`),
+   and registered for agy by `scripts/agy-hooks.sh register`. A missing `guards.json` is a clean
+   no-op; malformed JSON or an invalid schema fails closed. Linked worktrees resolve to the
+   canonical repository entry.
 2. **Keep the picture of your own work.** Know what each session you answer for
    is doing and where its PRs stand (`gh pr list`, and the repository's dashboard,
    if it has one). Your workers often ask the user in their own tab and never tell you, so
