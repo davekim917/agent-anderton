@@ -379,7 +379,28 @@ run_guard claude "$(claude_payload "env -u GH_REPO gh pr merge 42" "$work/unrela
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" GH_REPO="acme/app"
 check "env -u GH_REPO clears inherited env GH_REPO and passes in unrelated cwd" [ "$status" -eq 0 ]
 
+# env -i / env -u only affect their own command, never subsequent commands in the shell.
+run_guard claude "$(claude_payload "env -i echo hi; gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" GH_REPO="acme/app"
+check "env -i echo hi does not clear GH_REPO for subsequent gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "export GH_REPO=acme/app; env -i; gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "standalone env -i does not clear exported GH_REPO for subsequent gh pr merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "export GH_REPO=acme/app; env -u GH_REPO; gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "standalone env -u GH_REPO does not clear exported GH_REPO for subsequent gh pr merge" [ "$status" -eq 2 ]
+
 # git -C targets only the final resolved directory (not intermediate -C paths or original cwd).
+# git --work-tree does NOT change repository identity.
+run_guard claude "$(claude_payload "git --work-tree=/tmp push origin main" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "git --work-tree=/tmp inside guarded repo still matches guarded repo and blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "git --work-tree /tmp push origin main" "$repo" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "git --work-tree /tmp inside guarded repo allows repo Anderton" [ "$status" -eq 0 ]
 run_guard claude "$(claude_payload "git -C '$other_repo' push origin main" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "git -C to unguarded repo from guarded repo passes" [ "$status" -eq 0 ]
@@ -408,6 +429,32 @@ check "pipeline cd to guarded repo does not leak to subsequent command in unrela
 run_guard claude "$(claude_payload "export REPO=acme/app | cat; my-tool.sh merge" "$work/unrelated" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "pipeline export REPO does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
+
+pipe_newline_cmd=$(cat <<PNEW
+echo hi |
+cd '$other_repo'; ./scripts/deploy.sh
+PNEW
+)
+run_guard claude "$(claude_payload "$pipe_newline_cmd" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "cd after pipe+newline does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+pipe_newline_first=$(cat <<PNEW2
+cd '$other_repo' |
+cat; ./scripts/deploy.sh
+PNEW2
+)
+run_guard claude "$(claude_payload "$pipe_newline_first" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "cd before pipe+newline does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "{ cd '$other_repo'; } | cat; ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "brace-grouped pipeline cd does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "{ cd '$repo'; } | cat; ./scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "brace-grouped pipeline cd to guarded repo does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
 
 # Shell wrappers & cd tracking caught.
 for cmd in \
@@ -490,6 +537,15 @@ HDOC
 run_guard claude "$(claude_payload "$heredoc_numeric_delim" "$repo" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "multiline heredoc with unquoted numeric delimiter <<123 passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+arith_shift_then_deploy=$(cat <<'ADOC'
+echo $((1 << 2))
+./scripts/deploy.sh
+ADOC
+)
+run_guard claude "$(claude_payload "$arith_shift_then_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "arithmetic expansion \$((1 << 2)) does not swallow subsequent guarded deploy" [ "$status" -eq 2 ]
 
 # ====================================================================================================
 # 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
@@ -729,6 +785,21 @@ out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" remove 2>&1); 
 set -e
 check "codex-hooks.sh remove cleans repaired guard and keeps unrelated Read handler" \
   eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "1" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo keep-read-hook" ]'
+
+# Valid shell matchers ("Bash" and "^Bash$") must pass codex-hooks.sh check.
+for valid_matcher in "Bash" "^Bash\$"; do
+  jq -nc --arg m "$valid_matcher" --arg gcmd "bash '$scripts/command-guard.sh' --runtime codex" '{
+    hooks: {
+      PreToolUse: [
+        {matcher: $m, hooks: [{type: "command", command: $gcmd, timeout: 15}]}
+      ]
+    }
+  }' > "$codex_home_test/hooks.json"
+  set +e
+  out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+  set -e
+  check "codex-hooks.sh check accepts valid matcher $valid_matcher" [ "$status" -eq 0 ]
+done
 rm -f "$codex_home_test/hooks.json"
 
 # Plugin cache detection in codex-hooks.sh check: requires explicit enabled = true in config.toml.

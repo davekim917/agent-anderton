@@ -466,10 +466,12 @@ def _strip_heredocs(command: str) -> str:
             out.append("")
             continue
         out.append(line)
-        # Scan outside quotes on this line for << / <<- (never <<<) operators.
+        # Scan outside quotes and $(( ... )) arithmetic expansion on this line for << / <<- (never <<<).
         in_single = False
         in_double = False
         escaped = False
+        arith_depth = 0
+        arith_parens = 0
         i = 0
         n = len(line)
         while i < n:
@@ -482,23 +484,44 @@ def _strip_heredocs(command: str) -> str:
                 escaped = True
                 i += 1
                 continue
-            if ch == "'" and not in_double:
+            if ch == "'" and not in_double and arith_depth == 0:
                 in_single = not in_single
                 i += 1
                 continue
-            if ch == '"' and not in_single:
+            if ch == '"' and not in_single and arith_depth == 0:
                 in_double = not in_double
                 i += 1
                 continue
-            if not in_single and not in_double and ch == "<" and i + 1 < n and line[i + 1] == "<":
-                if i + 2 < n and line[i + 2] == "<":
+            if not in_single and not in_double:
+                if line[i : i + 3] == "$((":
+                    arith_depth += 1
                     i += 3
                     continue
-                delim, strip_tabs, end_idx = _parse_heredoc_delim(line, i)
-                if delim:
-                    pending.append((delim, strip_tabs))
-                i = end_idx
-                continue
+                if arith_depth > 0:
+                    if ch == "(":
+                        arith_parens += 1
+                        i += 1
+                        continue
+                    if ch == ")":
+                        if arith_parens > 0:
+                            arith_parens -= 1
+                            i += 1
+                            continue
+                        if i + 1 < n and line[i + 1] == ")":
+                            arith_depth -= 1
+                            i += 2
+                            continue
+                    i += 1
+                    continue
+                if ch == "<" and i + 1 < n and line[i + 1] == "<":
+                    if i + 2 < n and line[i + 2] == "<":
+                        i += 3
+                        continue
+                    delim, strip_tabs, end_idx = _parse_heredoc_delim(line, i)
+                    if delim:
+                        pending.append((delim, strip_tabs))
+                    i = end_idx
+                    continue
             i += 1
     return "\n".join(out)
 
@@ -590,6 +613,8 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
     in_word = False
     in_single = False
     in_double = False
+    arith_depth = 0
+    arith_parens = 0
     i = 0
     n = len(text)
 
@@ -632,6 +657,34 @@ def _shlex_stream(text: str) -> list[tuple[str, Any]]:
                 in_double = False
             else:
                 buf.append(ch)
+            i += 1
+            continue
+
+        # Outside quotes: keep $(( ... )) arithmetic expansion intact inside the current word.
+        if text[i : i + 3] == "$((":
+            arith_depth += 1
+            buf.append("$((")
+            in_word = True
+            i += 3
+            continue
+        if arith_depth > 0:
+            if ch == "(":
+                arith_parens += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == ")":
+                if arith_parens > 0:
+                    arith_parens -= 1
+                    buf.append(ch)
+                    i += 1
+                    continue
+                if i + 1 < n and text[i + 1] == ")":
+                    arith_depth -= 1
+                    buf.append("))")
+                    i += 2
+                    continue
+            buf.append(ch)
             i += 1
             continue
 
@@ -706,6 +759,8 @@ def _unwrap_prefixes(
     n = len(tokens)
     cwd = base_cwd
     env_map: dict[str, str | None] = dict(inherited_env)
+    saw_wrapper = False
+    assigned_bare = False
 
     while idx < n:
         tok = tokens[idx]
@@ -717,10 +772,13 @@ def _unwrap_prefixes(
         assign = ENV_ASSIGN_RE.match(tok)
         if assign:
             env_map[assign.group(1)] = assign.group(2)
+            if not saw_wrapper:
+                assigned_bare = True
             idx += 1
             continue
         base = os.path.basename(tok)
         if base == "env":
+            saw_wrapper = True
             idx += 1
             while idx < n:
                 t = tokens[idx]
@@ -771,6 +829,7 @@ def _unwrap_prefixes(
                 break
             continue
         if base == "sudo":
+            saw_wrapper = True
             idx += 1
             while idx < n:
                 t = tokens[idx]
@@ -799,6 +858,7 @@ def _unwrap_prefixes(
                 break
             continue
         if base == "command":
+            saw_wrapper = True
             idx += 1
             query_only = False
             while idx < n:
@@ -818,6 +878,7 @@ def _unwrap_prefixes(
                 return [], cwd, env_map, False
             continue
         if base in ("exec", "nohup", "time", "builtin"):
+            saw_wrapper = True
             idx += 1
             while idx < n and tokens[idx].startswith("-"):
                 if tokens[idx] == "--":
@@ -829,6 +890,7 @@ def _unwrap_prefixes(
                 idx += 1
             continue
         if base == "nice":
+            saw_wrapper = True
             idx += 1
             while idx < n and tokens[idx].startswith("-"):
                 if tokens[idx] == "--":
@@ -840,6 +902,7 @@ def _unwrap_prefixes(
                 idx += 1
             continue
         if base == "timeout":
+            saw_wrapper = True
             idx += 1
             while idx < n and tokens[idx].startswith("-"):
                 if tokens[idx] == "--":
@@ -855,7 +918,7 @@ def _unwrap_prefixes(
         break
 
     if idx >= n:
-        return [], cwd, env_map, True
+        return [], cwd, env_map, (not saw_wrapper and assigned_bare)
     return tokens[idx:], cwd, env_map, False
 
 
@@ -950,6 +1013,30 @@ def _handle_shell_or_interpreter(
     return None, tokens
 
 
+def _prev_non_nl_op(stream: list[tuple[str, Any]], idx: int) -> str | None:
+    k = idx - 1
+    while k >= 0 and stream[k] == ("OP", "\n"):
+        k -= 1
+    if k >= 0 and stream[k][0] == "OP":
+        return stream[k][1]
+    return None
+
+
+def _matching_brace_close(stream: list[tuple[str, Any]], open_idx: int) -> int | None:
+    depth = 0
+    for k in range(open_idx, len(stream)):
+        kind, value = stream[k]
+        if kind != "SEG" or not value:
+            continue
+        if value[0] == "{":
+            depth += 1
+        elif value[0] == "}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return None
+
+
 def collect_invocations(
     command: str,
     initial_cwd: str,
@@ -962,6 +1049,7 @@ def collect_invocations(
     shell_env: dict[str, str | None] = dict(initial_env or {})
     cwd_stack: list[str] = []
     env_stack: list[dict[str, str | None]] = []
+    brace_stack: list[tuple[bool, str, dict[str, str | None]]] = []
 
     stream = _tokenize_stream(command)
     stream_len = len(stream)
@@ -977,14 +1065,38 @@ def collect_invocations(
                     shell_env = env_stack.pop()
             continue
 
-        # Pipeline stages (| / |&) and backgrounded commands (&) execute in subshells,
-        # so their cd/env/unset mutations must not leak to sibling or subsequent commands.
-        prev_is_pipe = idx > 0 and stream[idx - 1][0] == "OP" and stream[idx - 1][1] in ("|", "|&")
+        # Track brace-group { ... } stages that belong to a pipeline (| / |&) or background (&)
+        # so their cd/export/unset mutations restore when the closing } ends the stage.
+        seg_tokens = value
+        if seg_tokens and seg_tokens[0] == "{":
+            close_idx = _matching_brace_close(stream, idx)
+            prev_op = _prev_non_nl_op(stream, idx)
+            close_next_op = (
+                stream[close_idx + 1][1]
+                if close_idx is not None and close_idx + 1 < stream_len and stream[close_idx + 1][0] == "OP"
+                else None
+            )
+            brace_isolated = (prev_op in ("|", "|&")) or (close_next_op in ("|", "|&", "&"))
+            brace_stack.append((brace_isolated, cwd, dict(shell_env)))
+            seg_tokens = seg_tokens[1:]
+            if not seg_tokens:
+                continue
+        elif seg_tokens and seg_tokens[0] == "}":
+            if brace_stack:
+                was_isolated, saved_cwd, saved_env = brace_stack.pop()
+                if was_isolated:
+                    cwd = saved_cwd
+                    shell_env = saved_env
+            continue
+
+        # Pipeline stages (| / |&, including newline after |) and backgrounded commands (&)
+        # execute in subshells, so their cd/env/unset mutations must not leak to sibling or subsequent commands.
+        prev_is_pipe = _prev_non_nl_op(stream, idx) in ("|", "|&")
         next_is_pipe = idx + 1 < stream_len and stream[idx + 1][0] == "OP" and stream[idx + 1][1] in ("|", "|&")
         next_is_bg = idx + 1 < stream_len and stream[idx + 1] == ("OP", "&")
         isolated = prev_is_pipe or next_is_pipe or next_is_bg
 
-        tokens, seg_cwd, seg_env, env_only = _unwrap_prefixes(value, cwd, shell_env)
+        tokens, seg_cwd, seg_env, env_only = _unwrap_prefixes(seg_tokens, cwd, shell_env)
         if env_only:
             if not isolated:
                 shell_env.update(seg_env)
@@ -1081,13 +1193,15 @@ def extract_explicit_slugs(tokens: list[str], seg_env: dict[str, str | None]) ->
 
 
 def extract_git_target_dir(tokens: list[str], base_cwd: str) -> str | None:
-    """Resolve chained git -C / --git-dir / --work-tree options to one final effective directory."""
+    """Resolve chained git -C / --git-dir options to one final effective repository directory.
+
+    --work-tree overrides only the working tree and never changes git repository identity.
+    """
     if not tokens or os.path.basename(tokens[0]) != "git":
         return None
     cur = base_cwd
     saw_c = False
     git_dir: str | None = None
-    work_tree: str | None = None
     i = 1
     n = len(tokens)
     while i < n:
@@ -1113,11 +1227,9 @@ def extract_git_target_dir(tokens: list[str], base_cwd: str) -> str | None:
             i += 1
             continue
         if tok == "--work-tree" and i + 1 < n:
-            work_tree = _resolve_dir_arg(cur, tokens[i + 1])
             i += 2
             continue
         if tok.startswith("--work-tree="):
-            work_tree = _resolve_dir_arg(cur, tok.split("=", 1)[1])
             i += 1
             continue
         if tok in ("-c", "--config-env", "--namespace") and i + 1 < n:
@@ -1130,8 +1242,6 @@ def extract_git_target_dir(tokens: list[str], base_cwd: str) -> str | None:
 
     if git_dir is not None:
         return git_dir
-    if work_tree is not None:
-        return work_tree
     if saw_c:
         return cur
     return None

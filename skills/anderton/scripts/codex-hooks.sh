@@ -108,8 +108,9 @@ is_guard_handler_jq='(.type == "command") and ((.command | type) == "string") an
   (.command | test("^bash (?:(\u0027[^\u0027\\n]*/skills/anderton/scripts/command-guard\\.sh\u0027)|(\"[^\"\\n]*/skills/anderton/scripts/command-guard\\.sh\")|([^ \\t\u0027\"\\n]*/skills/anderton/scripts/command-guard\\.sh)) --runtime codex$"))'
 
 # jq filter for a PreToolUse group whose matcher permits shell tool calls (absent/empty, wildcard "*", or matches Bash).
+# shellcheck disable=SC2016 # jq expands $m.
 compatible_matcher_jq='((has("matcher") | not) or .matcher == null or .matcher == "" or .matcher == "*" or
-  ((.matcher | type) == "string" and (try ("Bash" | test(.matcher)) catch false)))'
+  ((.matcher | type) == "string" and (.matcher as $m | try ("Bash" | test($m)) catch false)))'
 
 read_existing_hooks() {
   [ ! -L "$codex_home" ] || die "$codex_home is a symbolic link; codex-hooks will not write through it."
