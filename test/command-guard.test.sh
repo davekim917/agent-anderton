@@ -128,9 +128,10 @@ set_herdr_agy() { # set_herdr_agy <pane> <cwd> <pid> [conv]
   grep -qx "$1" "$FAKE/panes" || echo "$1" >> "$FAKE/panes"
 }
 
-# Create a primary git repo, a linked worktree, and an unrelated directory.
+# Create a primary git repo, a linked worktree, a separate unguarded git repo, and an unrelated directory.
 repo="$work/acme-app"
-mkdir -p "$repo/scripts" "$work/unrelated"
+other_repo="$work/other-app"
+mkdir -p "$repo/scripts" "$other_repo" "$work/unrelated"
 git init -q "$repo"
 git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "seed"
 printf '#!/bin/sh\necho deployed\n' > "$repo/scripts/deploy.sh"
@@ -140,6 +141,8 @@ git -C "$repo" add scripts/deploy.sh scripts/my-tool.sh
 git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "add scripts"
 wt="$work/wt-feature"
 git -C "$repo" worktree add -q -b feat/test "$wt"
+git init -q "$other_repo"
+git -C "$other_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "seed"
 
 # Helper to compute claim file path matching session-lib.sh's holder_path.
 claim_file_for() { # claim_file_for <root> [scope]
@@ -242,7 +245,7 @@ jq -nc --arg r "$repo" '{
       remotes: ["acme/app"],
       rules: [
         {name: "deploy", scope: "repository", commands: ["scripts/deploy.sh"]},
-        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge"]},
+        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge", "git push"]},
         {name: "release-prep", scope: "any", commands: ["release-prep.sh cut"]}
       ]
     }
@@ -355,6 +358,57 @@ run_guard claude "$(claude_payload "gh pr merge 42 --repo acme/other-repo" "$rep
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "explicit unguarded --repo from inside guarded repo is not falsely blocked" [ "$status" -eq 0 ]
 
+# Remote precedence (-R/--repo overrides GH_REPO/REPO) and unset GH_REPO/REPO tracking.
+run_guard claude "$(claude_payload "GH_REPO=acme/app gh pr merge 42 -R acme/other-repo" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "explicit -R overrides GH_REPO to unguarded repo and passes" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "GH_REPO=acme/other-repo gh pr merge 42 -R acme/app" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "explicit -R overrides GH_REPO to guarded repo and blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "export GH_REPO=acme/app && unset GH_REPO && gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "unset GH_REPO clears earlier export and passes in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "unset REPO && my-tool.sh merge" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" REPO="acme/app"
+check "unset REPO clears inherited env REPO and passes in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "env -u GH_REPO gh pr merge 42" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" GH_REPO="acme/app"
+check "env -u GH_REPO clears inherited env GH_REPO and passes in unrelated cwd" [ "$status" -eq 0 ]
+
+# git -C targets only the final resolved directory (not intermediate -C paths or original cwd).
+run_guard claude "$(claude_payload "git -C '$other_repo' push origin main" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "git -C to unguarded repo from guarded repo passes" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "git -C '$repo' -C '$other_repo' push origin main" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "chained git -C ending in unguarded repo ignores intermediate guarded -C and passes" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "git -C '$repo' push origin main" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "git -C to guarded repo from unrelated cwd blocks worker" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "git -C '$repo' push origin main" "$work/unrelated" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "git -C to guarded repo from unrelated cwd allows repo Anderton" [ "$status" -eq 0 ]
+
+# Pipeline isolation: cd/export inside a pipeline subshell must not leak to subsequent commands.
+run_guard claude "$(claude_payload "cd '$other_repo' | cat; ./scripts/deploy.sh" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "pipeline cd to other dir does not hide subsequent guarded deploy in guarded cwd" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "cd '$repo' | cat; ./scripts/deploy.sh" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "pipeline cd to guarded repo does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
+
+run_guard claude "$(claude_payload "export REPO=acme/app | cat; my-tool.sh merge" "$work/unrelated" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "pipeline export REPO does not leak to subsequent command in unrelated cwd" [ "$status" -eq 0 ]
+
 # Shell wrappers & cd tracking caught.
 for cmd in \
   "bash scripts/deploy.sh" \
@@ -426,6 +480,17 @@ run_guard claude "$(claude_payload "$heredoc_followed_by_deploy" "$repo" "claude
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "deploy after multiline heredoc with apostrophe is caught" [ "$status" -eq 2 ]
 
+heredoc_numeric_delim=$(cat <<'HDOC'
+cat <<123
+./scripts/deploy.sh
+gh pr merge 42
+123
+HDOC
+)
+run_guard claude "$(claude_payload "$heredoc_numeric_delim" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "multiline heredoc with unquoted numeric delimiter <<123 passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
 # ====================================================================================================
 # 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
 # ====================================================================================================
@@ -450,7 +515,7 @@ jq -nc --arg r "$repo" '{
       remotes: ["acme/app"],
       rules: [
         {name: "deploy", scope: "repository", commands: ["scripts/deploy.sh"]},
-        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge"]},
+        {name: "merge", scope: "repository", commands: ["gh pr merge", "my-tool.sh merge", "git push"]},
         {name: "release-prep", scope: "any", commands: ["release-prep.sh cut"]}
       ]
     }
@@ -629,6 +694,42 @@ out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" remove 2>&1); 
 set -e
 check "codex-hooks.sh remove drops only Anderton command-guard and keeps SessionStart and unrelated PreToolUse hooks" \
   eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "2" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "bash '\''/tmp/custom-command-guard.sh'\'' --runtime codex" ]'
+
+# Incompatible matcher on PreToolUse group: check must reject, and register must repair while preserving unrelated handlers.
+jq -nc --arg gcmd "bash '$scripts/command-guard.sh' --runtime codex" '{
+  hooks: {
+    PreToolUse: [
+      {matcher: "Read", hooks: [
+        {type: "command", command: "echo keep-read-hook", timeout: 5},
+        {type: "command", command: $gcmd, timeout: 15}
+      ]}
+    ]
+  }
+}' > "$codex_home_test/hooks.json"
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+set -e
+check "codex-hooks.sh check rejects guard nested under incompatible matcher (Read)" \
+  eval '[ "$status" -eq 1 ] && contains "does not cover shell tools" "$out"'
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" register 2>&1); status=$?
+set -e
+check "codex-hooks.sh register repairs incompatible matcher while keeping unrelated Read handler" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "2" ] && [ "$(jq -r ".hooks.PreToolUse[0].matcher" "$codex_home_test/hooks.json")" = "Read" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks | length" "$codex_home_test/hooks.json")" = "1" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo keep-read-hook" ] && [ "$(jq -r ".hooks.PreToolUse[1] | has(\"matcher\")" "$codex_home_test/hooks.json")" = "false" ]'
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
+set -e
+check "codex-hooks.sh check --user-only passes after repairing incompatible matcher" [ "$status" -eq 0 ]
+
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" remove 2>&1); status=$?
+set -e
+check "codex-hooks.sh remove cleans repaired guard and keeps unrelated Read handler" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "1" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo keep-read-hook" ]'
+rm -f "$codex_home_test/hooks.json"
 
 # Plugin cache detection in codex-hooks.sh check: requires explicit enabled = true in config.toml.
 plugin_cache="$codex_home_test/plugins/cache/agent-anderton/agent-anderton/0.2.0"

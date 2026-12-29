@@ -107,6 +107,10 @@ extract_guard_path() {
 is_guard_handler_jq='(.type == "command") and ((.command | type) == "string") and
   (.command | test("^bash (?:(\u0027[^\u0027\\n]*/skills/anderton/scripts/command-guard\\.sh\u0027)|(\"[^\"\\n]*/skills/anderton/scripts/command-guard\\.sh\")|([^ \\t\u0027\"\\n]*/skills/anderton/scripts/command-guard\\.sh)) --runtime codex$"))'
 
+# jq filter for a PreToolUse group whose matcher permits shell tool calls (absent/empty, wildcard "*", or matches Bash).
+compatible_matcher_jq='((has("matcher") | not) or .matcher == null or .matcher == "" or .matcher == "*" or
+  ((.matcher | type) == "string" and (try ("Bash" | test(.matcher)) catch false)))'
+
 read_existing_hooks() {
   [ ! -L "$codex_home" ] || die "$codex_home is a symbolic link; codex-hooks will not write through it."
   [ ! -L "$file" ] || die "$file is a symbolic link; codex-hooks will not write through it."
@@ -135,7 +139,7 @@ register() {
 
   total_count=$(printf '%s' "$current" | jq -r "[.hooks.PreToolUse[]?.hooks[]? | select($is_guard_handler_jq)] | length")
   exact_count=$(printf '%s' "$current" | jq -r --arg cmd "$cmd" --argjson t "$guard_timeout" \
-    '[.hooks.PreToolUse[]?.hooks[]? | select(.type == "command" and .command == $cmd and .timeout == $t)] | length')
+    "[.hooks.PreToolUse[]? | select($compatible_matcher_jq) | .hooks[]? | select(.type == \"command\" and .command == \$cmd and .timeout == \$t)] | length")
 
   if [ -f "$file" ] && [ "$total_count" = 1 ] && [ "$exact_count" = 1 ]; then
     echo "The Anderton Codex command guard is already registered in $file."
@@ -212,13 +216,15 @@ check() {
 
   if [ -e "$file" ] || [ -L "$file" ]; then
     current=$(read_existing_hooks)
-    cmd=$(printf '%s' "$current" | jq -r "[.hooks.PreToolUse[]?.hooks[]? | select($is_guard_handler_jq) | .command] | first // empty")
+    cmd=$(printf '%s' "$current" | jq -r "[.hooks.PreToolUse[]? | select($compatible_matcher_jq) | .hooks[]? | select($is_guard_handler_jq) | .command] | first // empty")
     if [ -n "$cmd" ]; then
       script_path=$(extract_guard_path "$cmd") || die "$file has an unrecognized command-guard entry: $cmd"
       dir=$(dirname "$script_path")
       validate_checkout_guard "$dir"
       found_user=1
       echo "The Anderton Codex command guard is configured in $file: $script_path (runtime dispatch also requires hook trust in Codex)."
+    elif printf '%s' "$current" | jq -e "[.hooks.PreToolUse[]?.hooks[]? | select($is_guard_handler_jq)] | length > 0" >/dev/null 2>&1; then
+      die "$file registers command-guard.sh under a PreToolUse matcher that does not cover shell tools; repair it with: $scripts_dir/codex-hooks.sh register"
     fi
   fi
 
@@ -236,7 +242,7 @@ check() {
       if ! plugin_enabled_in_config "$config" "agent-anderton@$mkt_name"; then
         continue
       fi
-      if jq -e "[.hooks.PreToolUse[]?.hooks[]? | select($is_guard_handler_jq)] | length > 0" "$manifest" >/dev/null 2>&1; then
+      if jq -e "[.hooks.PreToolUse[]? | select($compatible_matcher_jq) | .hooks[]? | select($is_guard_handler_jq)] | length > 0" "$manifest" >/dev/null 2>&1; then
         validate_checkout_guard "$plugin_root/skills/anderton/scripts"
         echo "The Anderton Codex command guard is configured via enabled Codex plugin agent-anderton@$mkt_name: $manifest (runtime dispatch also requires hook trust in Codex)."
         return 0

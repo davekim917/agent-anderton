@@ -46,7 +46,7 @@ KNOWN_VALUE_FLAGS = frozenset({
 ENV_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 PYTHON_VER_RE = re.compile(r"^python3\.\d+$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-HEREDOC_OP_RE = re.compile(r"<<(-?)\s*(?:\\([A-Za-z_][A-Za-z0-9_.-]*)|'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_.-]*))")
+HEREDOC_DELIM_STOP = frozenset(" \t\r\n;&|()<>")
 
 
 class ConfigError(Exception):
@@ -394,6 +394,64 @@ def extract_tool_call(runtime: str, payload: dict[str, Any]) -> tuple[str | None
     return None, payload_cwd or os.getcwd(), None
 
 
+def _parse_heredoc_delim(line: str, pos: int) -> tuple[str | None, bool, int]:
+    """Parse a POSIX shell heredoc delimiter word starting at '<<' in line[pos:]."""
+    n = len(line)
+    j = pos + 2
+    strip_tabs = False
+    if j < n and line[j] == "-":
+        strip_tabs = True
+        j += 1
+    while j < n and line[j] in (" ", "\t"):
+        j += 1
+    if j >= n or line[j] in HEREDOC_DELIM_STOP:
+        return None, strip_tabs, pos + 2
+
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    while j < n:
+        ch = line[j]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            j += 1
+            continue
+        if in_double:
+            if ch == "\\" and j + 1 < n and line[j + 1] in ('"', "\\", "$", "`"):
+                buf.append(line[j + 1])
+                j += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                buf.append(ch)
+            j += 1
+            continue
+        if ch in HEREDOC_DELIM_STOP:
+            break
+        if ch == "\\" and j + 1 < n:
+            buf.append(line[j + 1])
+            j += 2
+            continue
+        if ch == "'":
+            in_single = True
+            j += 1
+            continue
+        if ch == '"':
+            in_double = True
+            j += 1
+            continue
+        buf.append(ch)
+        j += 1
+
+    if in_single or in_double or not buf:
+        return None, strip_tabs, j
+    return "".join(buf), strip_tabs, j
+
+
 def _strip_heredocs(command: str) -> str:
     """Blank heredoc body lines so quoted/data text never breaks shlex or false-matches."""
     lines = command.splitlines()
@@ -436,14 +494,11 @@ def _strip_heredocs(command: str) -> str:
                 if i + 2 < n and line[i + 2] == "<":
                     i += 3
                     continue
-                match = HEREDOC_OP_RE.match(line, i)
-                if match:
-                    strip_tabs = match.group(1) == "-"
-                    delim = match.group(2) or match.group(3) or match.group(4) or match.group(5)
-                    if delim:
-                        pending.append((delim, strip_tabs))
-                    i = match.end()
-                    continue
+                delim, strip_tabs, end_idx = _parse_heredoc_delim(line, i)
+                if delim:
+                    pending.append((delim, strip_tabs))
+                i = end_idx
+                continue
             i += 1
     return "\n".join(out)
 
@@ -641,8 +696,8 @@ def _resolve_dir_arg(cwd: str, target: str) -> str:
 def _unwrap_prefixes(
     tokens: list[str],
     base_cwd: str,
-    inherited_env: dict[str, str],
-) -> tuple[list[str], str, dict[str, str], bool]:
+    inherited_env: dict[str, str | None],
+) -> tuple[list[str], str, dict[str, str | None], bool]:
     """Strip shell keywords, VAR=val, env, sudo, command, exec, time, nohup, timeout.
 
     Returns (remaining_tokens, effective_cwd, effective_env, is_env_only_assignment).
@@ -650,7 +705,7 @@ def _unwrap_prefixes(
     idx = 0
     n = len(tokens)
     cwd = base_cwd
-    env_map = dict(inherited_env)
+    env_map: dict[str, str | None] = dict(inherited_env)
 
     while idx < n:
         tok = tokens[idx]
@@ -672,6 +727,24 @@ def _unwrap_prefixes(
                 if t == "--":
                     idx += 1
                     break
+                if t in ("-i", "-", "--ignore-environment"):
+                    env_map.clear()
+                    env_map["REPO"] = None
+                    env_map["GH_REPO"] = None
+                    idx += 1
+                    continue
+                if t in ("-u", "--unset") and idx + 1 < n:
+                    env_map[tokens[idx + 1]] = None
+                    idx += 2
+                    continue
+                if t.startswith("--unset="):
+                    env_map[t.split("=", 1)[1]] = None
+                    idx += 1
+                    continue
+                if t.startswith("-u") and len(t) > 2:
+                    env_map[t[2:]] = None
+                    idx += 1
+                    continue
                 if t in ("-C", "--chdir") and idx + 1 < n:
                     cwd = _resolve_dir_arg(cwd, tokens[idx + 1])
                     idx += 2
@@ -880,17 +953,19 @@ def _handle_shell_or_interpreter(
 def collect_invocations(
     command: str,
     initial_cwd: str,
-    initial_env: dict[str, str] | None = None,
+    initial_env: dict[str, str | None] | None = None,
     depth: int = 0,
-) -> list[tuple[list[str], str, dict[str, str]]]:
+) -> list[tuple[list[str], str, dict[str, str | None]]]:
     """Collect (cmd_tokens, effective_cwd, effective_env) invocations from a shell string."""
-    invocations: list[tuple[list[str], str, dict[str, str]]] = []
+    invocations: list[tuple[list[str], str, dict[str, str | None]]] = []
     cwd = initial_cwd
-    shell_env = dict(initial_env or {})
+    shell_env: dict[str, str | None] = dict(initial_env or {})
     cwd_stack: list[str] = []
-    env_stack: list[dict[str, str]] = []
+    env_stack: list[dict[str, str | None]] = []
 
-    for kind, value in _tokenize_stream(command):
+    stream = _tokenize_stream(command)
+    stream_len = len(stream)
+    for idx, (kind, value) in enumerate(stream):
         if kind == "OP":
             if value == "(":
                 cwd_stack.append(cwd)
@@ -902,26 +977,50 @@ def collect_invocations(
                     shell_env = env_stack.pop()
             continue
 
+        # Pipeline stages (| / |&) and backgrounded commands (&) execute in subshells,
+        # so their cd/env/unset mutations must not leak to sibling or subsequent commands.
+        prev_is_pipe = idx > 0 and stream[idx - 1][0] == "OP" and stream[idx - 1][1] in ("|", "|&")
+        next_is_pipe = idx + 1 < stream_len and stream[idx + 1][0] == "OP" and stream[idx + 1][1] in ("|", "|&")
+        next_is_bg = idx + 1 < stream_len and stream[idx + 1] == ("OP", "&")
+        isolated = prev_is_pipe or next_is_pipe or next_is_bg
+
         tokens, seg_cwd, seg_env, env_only = _unwrap_prefixes(value, cwd, shell_env)
         if env_only:
-            shell_env.update(seg_env)
+            if not isolated:
+                shell_env.update(seg_env)
             continue
         if not tokens:
             continue
 
         base = os.path.basename(tokens[0])
         if base in ("export", "declare", "typeset"):
-            for arg in tokens[1:]:
-                if arg.startswith("-"):
-                    continue
-                m = ENV_ASSIGN_RE.match(arg)
-                if m:
-                    shell_env[m.group(1)] = m.group(2)
+            if not isolated:
+                for arg in tokens[1:]:
+                    if arg.startswith("-"):
+                        continue
+                    m = ENV_ASSIGN_RE.match(arg)
+                    if m:
+                        shell_env[m.group(1)] = m.group(2)
+            continue
+
+        if base == "unset":
+            if not isolated:
+                unset_funcs = False
+                for arg in tokens[1:]:
+                    if arg == "--":
+                        continue
+                    if arg.startswith("-"):
+                        if "f" in arg[1:]:
+                            unset_funcs = True
+                        continue
+                    if not unset_funcs:
+                        shell_env[arg] = None
             continue
 
         cd_target = _extract_cd_target(tokens, seg_cwd)
         if cd_target is not None:
-            cwd = cd_target
+            if not isolated:
+                cwd = cd_target
             continue
 
         nested, effective_tokens = _handle_shell_or_interpreter(tokens)
@@ -935,17 +1034,8 @@ def collect_invocations(
     return invocations
 
 
-def extract_explicit_slugs(tokens: list[str], seg_env: dict[str, str]) -> set[str]:
-    slugs: set[str] = set()
-    for var in ("REPO", "GH_REPO"):
-        val = seg_env.get(var)
-        if val is None:
-            val = os.environ.get(var)
-        if val:
-            slug = normalize_slug(val)
-            if slug:
-                slugs.add(slug)
-
+def extract_explicit_slugs(tokens: list[str], seg_env: dict[str, str | None]) -> set[str]:
+    cli_slug: str | None = None
     i = 1
     n = len(tokens)
     while i < n:
@@ -955,30 +1045,49 @@ def extract_explicit_slugs(tokens: list[str], seg_env: dict[str, str]) -> set[st
         if tok in ("--repo", "-R") and i + 1 < n:
             slug = normalize_slug(tokens[i + 1])
             if slug:
-                slugs.add(slug)
+                cli_slug = slug
             i += 2
             continue
         if tok.startswith("--repo="):
             slug = normalize_slug(tok.split("=", 1)[1])
             if slug:
-                slugs.add(slug)
+                cli_slug = slug
         elif tok.startswith("-R="):
             slug = normalize_slug(tok.split("=", 1)[1])
             if slug:
-                slugs.add(slug)
+                cli_slug = slug
         elif tok.startswith("-R") and len(tok) > 2 and "/" in tok:
             slug = normalize_slug(tok[2:])
             if slug:
-                slugs.add(slug)
+                cli_slug = slug
         i += 1
-    return slugs
+
+    # Explicit -R / --repo flags take precedence over environment variables (GH_REPO / REPO).
+    if cli_slug is not None:
+        return {cli_slug}
+
+    exe = os.path.basename(tokens[0]) if tokens else ""
+    var_order = ("GH_REPO", "REPO") if exe == "gh" else ("REPO", "GH_REPO")
+    for var in var_order:
+        if var in seg_env:
+            val = seg_env[var]
+        else:
+            val = os.environ.get(var)
+        if val:
+            slug = normalize_slug(val)
+            if slug:
+                return {slug}
+    return set()
 
 
-def extract_git_c_dirs(tokens: list[str], base_cwd: str) -> list[str]:
+def extract_git_target_dir(tokens: list[str], base_cwd: str) -> str | None:
+    """Resolve chained git -C / --git-dir / --work-tree options to one final effective directory."""
     if not tokens or os.path.basename(tokens[0]) != "git":
-        return []
+        return None
     cur = base_cwd
-    found: list[str] = []
+    saw_c = False
+    git_dir: str | None = None
+    work_tree: str | None = None
     i = 1
     n = len(tokens)
     while i < n:
@@ -987,20 +1096,28 @@ def extract_git_c_dirs(tokens: list[str], base_cwd: str) -> list[str]:
             break
         if tok == "-C" and i + 1 < n:
             cur = _resolve_dir_arg(cur, tokens[i + 1])
-            found.append(cur)
+            saw_c = True
             i += 2
             continue
         if tok.startswith("-C") and len(tok) > 2:
             cur = _resolve_dir_arg(cur, tok[2:])
-            found.append(cur)
+            saw_c = True
             i += 1
             continue
-        if tok in ("--git-dir", "--work-tree") and i + 1 < n:
-            found.append(_resolve_dir_arg(cur, tokens[i + 1]))
+        if tok == "--git-dir" and i + 1 < n:
+            git_dir = _resolve_dir_arg(cur, tokens[i + 1])
             i += 2
             continue
-        if tok.startswith("--git-dir=") or tok.startswith("--work-tree="):
-            found.append(_resolve_dir_arg(cur, tok.split("=", 1)[1]))
+        if tok.startswith("--git-dir="):
+            git_dir = _resolve_dir_arg(cur, tok.split("=", 1)[1])
+            i += 1
+            continue
+        if tok == "--work-tree" and i + 1 < n:
+            work_tree = _resolve_dir_arg(cur, tokens[i + 1])
+            i += 2
+            continue
+        if tok.startswith("--work-tree="):
+            work_tree = _resolve_dir_arg(cur, tok.split("=", 1)[1])
             i += 1
             continue
         if tok in ("-c", "--config-env", "--namespace") and i + 1 < n:
@@ -1010,7 +1127,14 @@ def extract_git_c_dirs(tokens: list[str], base_cwd: str) -> list[str]:
             i += 1
             continue
         break  # reached git subcommand
-    return found
+
+    if git_dir is not None:
+        return git_dir
+    if work_tree is not None:
+        return work_tree
+    if saw_c:
+        return cur
+    return None
 
 
 def _subtokens_match(cmd_tokens: list[str], pat_tokens: list[str]) -> bool:
@@ -1127,19 +1251,20 @@ def find_matching_rules(
         if script_repo and script_repo not in target_repos:
             target_repos.append(script_repo)
 
-        # 3. git -C / --git-dir / --work-tree targeting a guarded repo.
-        for gdir in extract_git_c_dirs(cmd_tokens, seg_cwd):
-            groot = resolver.canonical_repo_root(gdir)
+        # 3. git -C / --git-dir / --work-tree overrides the repo target (final dir only, not cwd).
+        git_target = extract_git_target_dir(cmd_tokens, seg_cwd)
+        if git_target is not None:
+            groot = resolver.canonical_repo_root(git_target)
             if groot in repos and groot not in target_repos:
                 target_repos.append(groot)
-
-        # 4. Effective working directory (linked worktrees resolve to canonical main repo).
-        cwd_root = resolver.canonical_repo_root(seg_cwd)
-        if cwd_root in repos and cwd_root not in target_repos:
-            # If the command explicitly named a remote slug and this repo declares remotes
-            # that do not include it, do not treat the command as targeting this repo via cwd.
-            if not explicit_slugs or not repos[cwd_root]["remotes"] or (repos[cwd_root]["remotes"] & explicit_slugs):
-                target_repos.append(cwd_root)
+        else:
+            # 4. Effective working directory (linked worktrees resolve to canonical main repo).
+            cwd_root = resolver.canonical_repo_root(seg_cwd)
+            if cwd_root in repos and cwd_root not in target_repos:
+                # If the command explicitly named a remote slug and this repo declares remotes
+                # that do not include it, do not treat the command as targeting this repo via cwd.
+                if not explicit_slugs or not repos[cwd_root]["remotes"] or (repos[cwd_root]["remotes"] & explicit_slugs):
+                    target_repos.append(cwd_root)
 
         for repo_root in target_repos:
             for rule in repos[repo_root]["rules"]:
