@@ -904,6 +904,15 @@ run_guard claude "$(claude_payload "my-tool.sh merge --head abc" "$clone_origin"
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "independent clone (origin): worker denied on my-tool.sh merge without REPO=" [ "$status" -eq 2 ]
 
+run_guard claude "$(claude_payload "BRANCH=feature my-tool.sh merge" "$clone_origin" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "independent clone (origin): worker denied on BRANCH=feature my-tool.sh merge" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "BRANCH=feature my-tool.sh merge" "$clone_origin" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "independent clone (origin): repo Anderton allowed on BRANCH=feature my-tool.sh merge" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
 run_guard claude "$(claude_payload "gh pr merge 12" "$clone_origin" "claude-repo-1")" \
   CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
 check "independent clone (origin): repo Anderton allowed on gh pr merge" \
@@ -996,6 +1005,15 @@ run_guard claude "$(claude_payload "my-tool.sh merge --head abc" "$clone_fork" "
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "fork clone: worker denied on my-tool.sh merge via fork parent" [ "$status" -eq 2 ]
 
+run_guard claude "$(claude_payload "BRANCH=feature my-tool.sh merge" "$clone_fork" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "fork clone: worker denied on BRANCH=feature my-tool.sh merge via fork parent" [ "$status" -eq 2 ]
+
+run_guard claude "$(claude_payload "BRANCH=feature my-tool.sh merge" "$clone_fork" "claude-repo-1")" \
+  CLAUDE_PID="$p_repo" CLAUDE_CODE_SESSION_ID="claude-repo-1"
+check "fork clone: repo Anderton allowed on BRANCH=feature my-tool.sh merge" \
+  eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
 run_guard claude "$(claude_payload "./scripts/deploy.sh" "$clone_fork" "claude-worker-1")" \
   CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
 check "fork clone: worker denied on repo-relative ./scripts/deploy.sh via fork parent" [ "$status" -eq 2 ]
@@ -1040,6 +1058,39 @@ run_guard claude "$(claude_payload "git status" "$clone_fork" "claude-worker-1")
 check "fork clone: non-matching command (git status) passes without invoking gh" \
   eval '[ "$status" -eq 0 ] && [ ! -s "$FAKE/gh-calls" ]'
 rm -f "$FAKE/gh-log-enabled" "$FAKE/gh-calls"
+
+# Lazy remote discovery: ordinary non-matching commands (ls, git status) in an independent clone
+# must not spawn git config or git rev-parse --show-toplevel (only matching commands inspect remotes).
+real_git=$(command -v git)
+gitlogbin="$work/gitlogbin"
+mkdir -p "$gitlogbin"
+cat > "$gitlogbin/git" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$FAKE/git-calls"
+exec "$real_git" "\$@"
+EOF
+chmod +x "$gitlogbin/git"
+
+for benign_cmd in "ls" "git status"; do
+  : > "$FAKE/git-calls"
+  run_guard claude "$(claude_payload "$benign_cmd" "$clone_origin" "claude-worker-1")" \
+    PATH="$gitlogbin:$PATH" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+  check "lazy remote discovery: non-matching '$benign_cmd' in independent clone stays at 1 git call (no config or --show-toplevel)" \
+    eval '[ "$status" -eq 0 ] && [ "$(grep -cF "$clone_origin" "$FAKE/git-calls")" -eq 1 ] && ! grep -qE "config|--show-toplevel" "$FAKE/git-calls"'
+done
+
+: > "$FAKE/git-calls"
+run_guard claude "$(claude_payload "./scripts/other.sh" "$clone_origin" "claude-worker-1")" \
+  PATH="$gitlogbin:$PATH" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "lazy remote discovery: non-matching relative script './scripts/other.sh' in independent clone skips git config and --show-toplevel" \
+  eval '[ "$status" -eq 0 ] && ! grep -qE "config|--show-toplevel" "$FAKE/git-calls"'
+
+: > "$FAKE/git-calls"
+run_guard claude "$(claude_payload "git push origin main" "$clone_origin" "claude-worker-1")" \
+  PATH="$gitlogbin:$PATH" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "lazy remote discovery: matching 'git push' in independent clone inspects git config and denies worker" \
+  eval '[ "$status" -eq 2 ] && grep -q "config" "$FAKE/git-calls"'
+rm -f "$FAKE/git-calls"
 
 # 4c.9 Fork explicit slug from unrelated cwd.
 run_guard claude "$(claude_payload "gh pr merge --repo forkuser/example-repo 12" "$work/unrelated" "claude-worker-1")" \

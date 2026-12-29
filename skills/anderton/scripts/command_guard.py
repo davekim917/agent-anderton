@@ -1425,12 +1425,17 @@ def pattern_matches(
             return False
         if not _subtokens_match(cmd_tokens, pattern):
             return False
-        resolved_c0 = os.path.realpath(c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0))
+        abs_c0 = os.path.normpath(c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0))
+        resolved_c0 = os.path.realpath(abs_c0)
         if os.path.isabs(p0):
             return resolved_c0 == os.path.realpath(p0)
         norm_p0 = posixpath.normpath(p0)
         if resolved_c0 == os.path.realpath(os.path.join(repo_root, norm_p0)):
             return True
+        if not norm_p0.startswith(".."):
+            suffix = "/" + norm_p0.lstrip("/")
+            if not abs_c0.endswith(suffix) and not resolved_c0.endswith(suffix):
+                return False
         seen_tops: set[str] = set()
         for candidate_dir in (effective_cwd, os.path.dirname(resolved_c0)):
             top = resolver.toplevel(candidate_dir)
@@ -1505,7 +1510,7 @@ def find_matching_rules(
         if explicit_slugs:
             _append_unique(target_repos, _repos_matching_slugs(explicit_slugs, repos))
 
-        # 2. Direct path-based script invocation targeting a guarded repo (or independent clone).
+        # 2. Direct path-based script invocation targeting a guarded repo.
         script_token = cmd_tokens[0]
         script_dir: str | None = None
         if "/" in script_token:
@@ -1516,8 +1521,6 @@ def find_matching_rules(
         script_repo = _repo_from_script_path(script_token, seg_cwd, repos, resolver)
         if script_repo:
             _append_unique(target_repos, [script_repo])
-        elif script_dir is not None and has_any_remotes and not explicit_slugs:
-            _append_unique(target_repos, _repos_matching_slugs(resolver.remote_slugs(script_dir), repos))
 
         # 3. git -C / --git-dir overrides the repo target (final dir only, not cwd).
         git_target = extract_git_target_dir(cmd_tokens, seg_cwd)
@@ -1525,19 +1528,14 @@ def find_matching_rules(
             groot = resolver.canonical_repo_root(git_target)
             if groot in repos:
                 _append_unique(target_repos, [groot])
-            elif has_any_remotes and not explicit_slugs:
-                _append_unique(target_repos, _repos_matching_slugs(resolver.remote_slugs(git_target), repos))
         else:
-            # 4. Effective working directory (linked worktrees resolve to canonical main repo;
-            # independent clones match via local git remotes when no explicit slug overrides).
+            # 4. Effective working directory (linked worktrees resolve to canonical main repo).
             cwd_root = resolver.canonical_repo_root(seg_cwd)
             if cwd_root in repos:
                 # If the command explicitly named a remote slug and this repo declares remotes
                 # that do not include it, do not treat the command as targeting this repo via cwd.
                 if not explicit_slugs or not repos[cwd_root]["remotes"] or (repos[cwd_root]["remotes"] & explicit_slugs):
                     _append_unique(target_repos, [cwd_root])
-            elif has_any_remotes and not explicit_slugs:
-                _append_unique(target_repos, _repos_matching_slugs(resolver.remote_slugs(seg_cwd), repos))
 
         for repo_root in target_repos:
             cfg = repos[repo_root]
@@ -1559,11 +1557,11 @@ def find_matching_rules(
                     seen.add(key)
                     matches.append((repo_root, rule))
 
-        # 5. Lazy fork-parent fallback: only query gh when a repo declaring remotes has an
-        # unmatched rule pattern that already matches this invocation.
+        # 5. Lazy remote and fork-parent discovery: defer both git config remote_slugs() and gh
+        # fork_parent_slug() until a rule pattern in a repo declaring remotes already matches.
         if not has_any_remotes:
             continue
-        fork_candidates: set[str] | None = None
+        candidate_slugs: set[str] | None = None
         for repo_root, cfg in repos.items():
             if not cfg["remotes"]:
                 continue
@@ -1597,14 +1595,16 @@ def find_matching_rules(
                         resolver,
                         remotes=cfg["remotes"],
                     ):
-                        if fork_candidates is None:
+                        if candidate_slugs is None:
                             if explicit_slugs:
-                                fork_candidates = set(explicit_slugs)
+                                candidate_slugs = set(explicit_slugs)
                             else:
-                                fork_candidates = set(resolver.remote_slugs(git_target or seg_cwd))
+                                candidate_slugs = set(resolver.remote_slugs(git_target or seg_cwd))
                                 if script_dir is not None:
-                                    fork_candidates.update(resolver.remote_slugs(script_dir))
-                        if _has_matching_fork_parent(fork_candidates, cfg["remotes"], resolver):
+                                    candidate_slugs.update(resolver.remote_slugs(script_dir))
+                        if (not explicit_slugs and (cfg["remotes"] & candidate_slugs)) or _has_matching_fork_parent(
+                            candidate_slugs, cfg["remotes"], resolver
+                        ):
                             matched = True
                             break
                 if matched:
