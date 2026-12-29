@@ -189,11 +189,13 @@ if [ -n "$hint_agy" ]; then
   # agy_session_env already walked the process tree above this shell; without a live agy ancestor, fail.
   [ "$provider" = agy ] || caller_verifiable=0
 elif [ -n "$hint_codex" ]; then
-  # Reject if another runtime's env or process tree is active.
-  if [ "$provider" = agy ] || [ -n "${CLAUDE_PID:-}${CLAUDE_CODE_SESSION_ID:-}" ] || registered_ancestor >/dev/null 2>&1; then
+  # Follow session-lib.sh precedence: an established CODEX_THREAD_ID outranks inherited Claude env vars.
+  if [ "$provider" = agy ]; then
     caller_verifiable=0
-  elif [ -n "${CODEX_THREAD_ID:-}" ]; then
-    [ "$CODEX_THREAD_ID" = "$hint_codex" ] || caller_verifiable=0
+  elif [ "$provider" = codex ]; then
+    [ "${CODEX_THREAD_ID:-}" = "$hint_codex" ] || caller_verifiable=0
+  elif [ -n "${CLAUDE_PID:-}${CLAUDE_CODE_SESSION_ID:-}" ] || registered_ancestor >/dev/null 2>&1; then
+    caller_verifiable=0
   else
     # Codex PreToolUse hooks pass session_id in stdin JSON and may not export CODEX_THREAD_ID.
     CODEX_THREAD_ID=$hint_codex

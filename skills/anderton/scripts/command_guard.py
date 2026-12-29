@@ -528,27 +528,106 @@ def _tokenize_stream(command: str) -> list[tuple[str, Any]]:
 
 
 def _shlex_stream(text: str) -> list[tuple[str, Any]]:
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    tokens = list(lexer)
+    """Quote-aware POSIX shell tokenizer preserving whether punctuation was quoted/escaped."""
     items: list[tuple[str, Any]] = []
-    current: list[str] = []
-    for tok in tokens:
-        if tok and all(ch in ";&|()\n" for ch in tok):
-            if current:
-                items.append(("SEG", current))
-                current = []
-            for ch in tok:
-                if ch in ("(", ")"):
-                    items.append(("OP", ch))
-            if "(" not in tok and ")" not in tok:
-                items.append(("OP", tok))
-        else:
-            current.append(tok)
-    if current:
-        items.append(("SEG", current))
+    current_seg: list[str] = []
+    buf: list[str] = []
+    in_word = False
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+
+    def flush_word() -> None:
+        nonlocal in_word
+        if in_word:
+            current_seg.append("".join(buf))
+            buf.clear()
+            in_word = False
+
+    def flush_seg() -> None:
+        flush_word()
+        if current_seg:
+            items.append(("SEG", list(current_seg)))
+            current_seg.clear()
+
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt in ('"', "\\", "$", "`"):
+                    buf.append(nxt)
+                    i += 2
+                    continue
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+
+        # Outside quotes.
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            buf.append(nxt)
+            in_word = True
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            in_word = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            in_word = True
+            i += 1
+            continue
+        if ch == "#" and not in_word:
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch in (" ", "\t", "\r"):
+            flush_word()
+            i += 1
+            continue
+        if ch in (";", "&", "|", "(", ")", "\n"):
+            flush_seg()
+            if ch in ("(", ")", "\n"):
+                items.append(("OP", ch))
+                i += 1
+                continue
+            if i + 1 < n and text[i : i + 2] in ("&&", "||", ";;", ";&", "|&"):
+                items.append(("OP", text[i : i + 2]))
+                i += 2
+                continue
+            items.append(("OP", ch))
+            i += 1
+            continue
+        buf.append(ch)
+        in_word = True
+        i += 1
+
+    if in_single or in_double:
+        raise ValueError("No closing quotation")
+    flush_seg()
     return items
 
 

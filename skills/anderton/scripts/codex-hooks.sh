@@ -60,8 +60,8 @@ features_hooks_setting() {
   ' "$cfg" 2>/dev/null || echo unset
 }
 
-# True when plugin id $2 is explicitly disabled in config.toml.
-plugin_disabled_in_config() {
+# True when plugin id $2 is explicitly enabled in config.toml.
+plugin_enabled_in_config() {
   local cfg=$1 plugin_id=$2
   [ -f "$cfg" ] || return 1
   awk -v id="$plugin_id" '
@@ -73,38 +73,39 @@ plugin_disabled_in_config() {
       in_p = (s == target)
       next
     }
-    in_p && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false([[:space:]]*(#.*)?)$/ { found = 1 }
+    in_p && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)$/ { found = 1 }
+    in_p && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false([[:space:]]*(#.*)?)$/ { found = 0 }
     END { exit !found }
   ' "$cfg" 2>/dev/null
 }
 
-# Extract the command-guard.sh path from a command string if it runs command-guard.sh --runtime codex.
+# Extract the command-guard.sh path from a command string if it runs Anderton's command-guard.sh --runtime codex.
 extract_guard_path() {
   local cmd=$1 path=""
   case $cmd in
-    *"command-guard.sh' --runtime codex")
+    "bash '"*"/skills/anderton/scripts/command-guard.sh' --runtime codex")
       path=${cmd%\' --runtime codex}
-      path=${path##*\'}
+      path=${path#bash \'}
       ;;
-    *'command-guard.sh" --runtime codex')
+    'bash "'*'/skills/anderton/scripts/command-guard.sh" --runtime codex')
       path=${cmd%\" --runtime codex}
-      path=${path##*\"}
+      path=${path#bash \"}
       ;;
-    *"command-guard.sh --runtime codex")
+    "bash "*"/skills/anderton/scripts/command-guard.sh --runtime codex")
       path=${cmd% --runtime codex}
-      path=${path##* }
+      path=${path#bash }
       ;;
     *) return 1 ;;
   esac
   case $path in
-    */command-guard.sh) printf '%s\n' "$path"; return 0 ;;
+    */skills/anderton/scripts/command-guard.sh) printf '%s\n' "$path"; return 0 ;;
     *) return 1 ;;
   esac
 }
 
-# jq filter that matches a PreToolUse handler invoking command-guard.sh --runtime codex.
+# jq filter matching only Anderton's command-guard.sh under skills/anderton/scripts/, never similarly named hooks.
 is_guard_handler_jq='(.type == "command") and ((.command | type) == "string") and
-  (.command | test("command-guard\\.sh[\u0027\"]? --runtime codex$"))'
+  (.command | test("^bash (?:(\u0027[^\u0027\\n]*/skills/anderton/scripts/command-guard\\.sh\u0027)|(\"[^\"\\n]*/skills/anderton/scripts/command-guard\\.sh\")|([^ \\t\u0027\"\\n]*/skills/anderton/scripts/command-guard\\.sh)) --runtime codex$"))'
 
 read_existing_hooks() {
   [ ! -L "$codex_home" ] || die "$codex_home is a symbolic link; codex-hooks will not write through it."
@@ -217,7 +218,7 @@ check() {
       dir=$(dirname "$script_path")
       validate_checkout_guard "$dir"
       found_user=1
-      echo "The Anderton Codex command guard is registered in $file: $script_path."
+      echo "The Anderton Codex command guard is configured in $file: $script_path (runtime dispatch also requires hook trust in Codex)."
     fi
   fi
 
@@ -229,15 +230,15 @@ check() {
     for manifest in "$codex_home"/plugins/cache/*/agent-anderton/*/.codex-plugin/hooks.json; do
       [ -f "$manifest" ] || continue
       plugin_root=$(cd "$(dirname "$manifest")/.." && pwd -P)
-      # Derive marketplace@name from cache/<marketplace>/<plugin>/<version>.
+      # Derive marketplace name from cache/<marketplace>/<plugin>/<version>.
       local mkt_name
       mkt_name=$(basename "$(dirname "$(dirname "$plugin_root")")")
-      if plugin_disabled_in_config "$config" "agent-anderton@$mkt_name"; then
+      if ! plugin_enabled_in_config "$config" "agent-anderton@$mkt_name"; then
         continue
       fi
       if jq -e "[.hooks.PreToolUse[]?.hooks[]? | select($is_guard_handler_jq)] | length > 0" "$manifest" >/dev/null 2>&1; then
         validate_checkout_guard "$plugin_root/skills/anderton/scripts"
-        echo "The Anderton Codex command guard is registered via Codex plugin: $manifest."
+        echo "The Anderton Codex command guard is configured via enabled Codex plugin agent-anderton@$mkt_name: $manifest (runtime dispatch also requires hook trust in Codex)."
         return 0
       fi
     done

@@ -385,7 +385,7 @@ do
   check "cd/chdir tracking from unrelated cwd caught: $cmd" [ "$status" -eq 2 ]
 done
 
-# Harmless quoted text & non-matching subcommands pass untouched.
+# Harmless quoted text, quoted/escaped punctuation, and non-matching subcommands pass untouched.
 for cmd in \
   'echo "scripts/deploy.sh"' \
   'git commit -m "fix gh pr merge"' \
@@ -394,12 +394,37 @@ for cmd in \
   'gh pr view 123' \
   'gh issue create --title pr --body merge' \
   'command -v scripts/deploy.sh' \
-  $'cat <<'\''EOF'\''\nscripts/deploy.sh\ngh pr merge\nEOF'
+  'printf "%s" ";" gh pr merge' \
+  'echo \; ./scripts/deploy.sh' \
+  'echo "a | ./scripts/deploy.sh"'
 do
   run_guard claude "$(claude_payload "$cmd" "$repo" "claude-worker-1")" \
     CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
   check "harmless command passes untouched: $(printf '%s' "$cmd" | head -n 1)" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 done
+
+# Actual multiline heredocs: mentions inside heredoc pass, command after apostrophe heredoc is caught.
+heredoc_harmless=$(cat <<'HDOC'
+cat <<'EOF'
+scripts/deploy.sh
+gh pr merge
+EOF
+HDOC
+)
+run_guard claude "$(claude_payload "$heredoc_harmless" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "multiline heredoc mentioning deploy/merge passes untouched" eval '[ "$status" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+
+heredoc_followed_by_deploy=$(cat <<'HDOC'
+cat <<'EOF'
+don't break parsing
+EOF
+./scripts/deploy.sh
+HDOC
+)
+run_guard claude "$(claude_payload "$heredoc_followed_by_deploy" "$repo" "claude-worker-1")" \
+  CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "deploy after multiline heredoc with apostrophe is caught" [ "$status" -eq 2 ]
 
 # ====================================================================================================
 # 5. Codex runtime: claim matching, exact protocol, argv command list, anti-spoofing
@@ -435,6 +460,18 @@ jq -nc --arg r "$repo" '{
 # Codex repo Anderton allowed via stdin session_id (even without CODEX_THREAD_ID exported).
 run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_repo_tid")"
 check "codex repo Anderton allowed via hook session_id" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
+
+# Codex repo Anderton with inherited Claude env metadata still matches (per session-lib.sh precedence).
+set +e
+out=$(env CODEX_THREAD_ID="$codex_repo_tid" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1" \
+  "$scripts/check-claim.sh" --scope repository --root "$repo" --codex-session "$codex_repo_tid" 2>&1); status=$?
+set -e
+check "codex repo Anderton with inherited Claude env passes check-claim.sh --codex-session" [ "$status" -eq 0 ]
+
+run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_repo_tid")" \
+  CODEX_THREAD_ID="$codex_repo_tid" CLAUDE_PID="$p_worker" CLAUDE_CODE_SESSION_ID="claude-worker-1"
+check "codex repo Anderton with inherited Claude env allowed by command-guard.sh" \
+  eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ -z "$err" ]'
 
 # Codex project Anderton denied on repository scope, allowed on any scope.
 run_guard codex "$(codex_payload "./scripts/deploy.sh" "$repo" "$codex_proj_tid")"
@@ -545,20 +582,28 @@ check "resumed agy (rebound .agyPid/.agyStart with original .sessionId) allowed 
 codex_home_test="$work/codex-hooks-home"
 mkdir -p "$codex_home_test"
 printf '[features]\nhooks = true\n' > "$codex_home_test/config.toml"
-# Seed an unrelated hook so we verify register/remove preserve it.
-jq -nc '{description: "Existing hooks", hooks: {SessionStart: [{hooks: [{type: "command", command: "echo hi", timeout: 5}]}]}}' \
-  > "$codex_home_test/hooks.json"
+# Seed unrelated hooks (including similarly named PreToolUse hooks) so register/remove must preserve them.
+jq -nc '{
+  description: "Existing hooks",
+  hooks: {
+    SessionStart: [{hooks: [{type: "command", command: "echo hi", timeout: 5}]}],
+    PreToolUse: [
+      {hooks: [{type: "command", command: "bash \u0027/tmp/custom-command-guard.sh\u0027 --runtime codex", timeout: 10}]},
+      {hooks: [{type: "command", command: "bash \u0027/tmp/other/command-guard.sh\u0027 --runtime codex", timeout: 10}]}
+    ]
+  }
+}' > "$codex_home_test/hooks.json"
 
 set +e
 out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
 set -e
-check "codex-hooks.sh check fails before registration" [ "$status" -eq 1 ]
+check "codex-hooks.sh check fails before registration (ignoring unrelated similarly named hooks)" [ "$status" -eq 1 ]
 
 set +e
 out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" register 2>&1); status=$?
 set -e
-check "codex-hooks.sh register succeeds and preserves existing SessionStart hook" \
-  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "1" ]'
+check "codex-hooks.sh register succeeds and preserves SessionStart and unrelated similarly named PreToolUse hooks" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "3" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "bash '\''/tmp/custom-command-guard.sh'\'' --runtime codex" ]'
 
 before=$(cksum < "$codex_home_test/hooks.json")
 set +e
@@ -570,7 +615,7 @@ check "codex-hooks.sh register is idempotent" \
 set +e
 out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check --user-only 2>&1); status=$?
 set -e
-check "codex-hooks.sh check --user-only passes after register" eval '[ "$status" -eq 0 ] && contains "command-guard.sh" "$out"'
+check "codex-hooks.sh check --user-only passes after register" eval '[ "$status" -eq 0 ] && contains "command-guard.sh" "$out" && contains "hook trust" "$out"'
 
 printf '[features]\nhooks = false\n' > "$codex_home_test/config.toml"
 set +e
@@ -582,10 +627,10 @@ printf '[features]\nhooks = true\n' > "$codex_home_test/config.toml"
 set +e
 out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" remove 2>&1); status=$?
 set -e
-check "codex-hooks.sh remove drops only command-guard and keeps SessionStart" \
-  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks | has(\"PreToolUse\")" "$codex_home_test/hooks.json")" = "false" ]'
+check "codex-hooks.sh remove drops only Anderton command-guard and keeps SessionStart and unrelated PreToolUse hooks" \
+  eval '[ "$status" -eq 0 ] && [ "$(jq -r ".hooks.SessionStart[0].hooks[0].command" "$codex_home_test/hooks.json")" = "echo hi" ] && [ "$(jq -r ".hooks.PreToolUse | length" "$codex_home_test/hooks.json")" = "2" ] && [ "$(jq -r ".hooks.PreToolUse[0].hooks[0].command" "$codex_home_test/hooks.json")" = "bash '\''/tmp/custom-command-guard.sh'\'' --runtime codex" ]'
 
-# Plugin cache detection in codex-hooks.sh check.
+# Plugin cache detection in codex-hooks.sh check: requires explicit enabled = true in config.toml.
 plugin_cache="$codex_home_test/plugins/cache/agent-anderton/agent-anderton/0.2.0"
 mkdir -p "$plugin_cache/.codex-plugin" "$plugin_cache/skills/anderton"
 cp "$scripts/../../../.codex-plugin/hooks.json" "$plugin_cache/.codex-plugin/hooks.json"
@@ -593,8 +638,14 @@ cp -R "$scripts" "$plugin_cache/skills/anderton/scripts"
 set +e
 out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
 set -e
-check "codex-hooks.sh check accepts enabled Codex plugin cache registration" \
-  eval '[ "$status" -eq 0 ] && contains "via Codex plugin" "$out"'
+check "codex-hooks.sh check refuses cached plugin files when plugin is not enabled in config.toml" [ "$status" -eq 1 ]
+
+printf '\n[plugins."agent-anderton@agent-anderton"]\nenabled = true\n' >> "$codex_home_test/config.toml"
+set +e
+out=$(env CODEX_HOME="$codex_home_test" "$scripts/codex-hooks.sh" check 2>&1); status=$?
+set -e
+check "codex-hooks.sh check accepts enabled Codex plugin registration and notes hook trust" \
+  eval '[ "$status" -eq 0 ] && contains "enabled Codex plugin" "$out" && contains "hook trust" "$out"'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures command-guard check(s) failed"
