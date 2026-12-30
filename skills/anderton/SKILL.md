@@ -184,7 +184,8 @@ What you can't establish is unverified, never fine. The verdict is "safe to exit
    — loaded automatically by the Claude Code and Codex plugins (or via `scripts/codex-hooks.sh register`),
    and registered for agy by `scripts/agy-hooks.sh register`. A missing `guards.json` is a clean
    no-op; malformed JSON or an invalid schema fails closed. Linked worktrees resolve to the
-   canonical repository entry.
+   canonical repository entry, and independent clones or forks match via `remotes` (local git config,
+   with lazy `gh` fork-parent lookup only after a rule pattern matches).
 2. **Keep the picture of your own work.** Know what each session you answer for
    is doing and where its PRs stand (`gh pr list`, and the repository's dashboard,
    if it has one). Your workers often ask the user in their own tab and never tell you, so

@@ -15,6 +15,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,18 @@ KNOWN_VALUE_FLAGS = frozenset({
 
 ENV_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 PYTHON_VER_RE = re.compile(r"^python3\.\d+$")
-SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+SCHEME_REMOTE_RE = re.compile(
+    r"^(?:https?|ssh|git)://(?:[^/@\s]+@)?(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d+)?/(.+)\Z",
+    re.IGNORECASE,
+)
+SCP_REMOTE_RE = re.compile(
+    r"^(?:(?P<user>[^/@:\s]+)@)?(?P<host>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?):/?(?P<path>.+)\Z"
+)
+HOST_PREFIX_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+\Z"
+)
+SCP_DISALLOWED_HOSTS = frozenset({"http", "https", "ssh", "git", "file", "ftp"})
 HEREDOC_DELIM_STOP = frozenset(" \t\r\n;&|()<>")
 
 
@@ -93,20 +105,55 @@ def guards_config_path() -> str:
     return os.path.join(claude_dir, "anderton", "guards.json")
 
 
+def _finalize_slug(text: str) -> str | None:
+    if text.endswith("/"):
+        text = text[:-1]
+    if text.lower().endswith(".git"):
+        text = text[:-4]
+    if not SLUG_RE.match(text):
+        return None
+    owner, repo = text.split("/", 1)
+    if owner in (".", "..") or repo in (".", ".."):
+        return None
+    return text.lower()
+
+
+def normalize_remote_url(raw: str) -> str | None:
+    """Parse an explicit git remote URL (scheme or SCP syntax) into lowercase owner/repo.
+
+    Rejects bare or relative filesystem paths such as 'cache.dir/owner/repo.git'.
+    """
+    text = raw.strip()
+    if not text:
+        return None
+    if "://" in text:
+        match = SCHEME_REMOTE_RE.match(text)
+        if not match:
+            return None
+        return _finalize_slug(match.group(1))
+    if ":" in text:
+        match = SCP_REMOTE_RE.match(text)
+        if not match:
+            return None
+        if match.group("user") is None and match.group("host").lower() in SCP_DISALLOWED_HOSTS:
+            return None
+        return _finalize_slug(match.group("path"))
+    return None
+
+
 def normalize_slug(raw: str) -> str | None:
     text = raw.strip()
     if not text:
         return None
-    for prefix in ("https://github.com/", "http://github.com/", "ssh://git@github.com/", "git@github.com:"):
-        if text.lower().startswith(prefix):
-            text = text[len(prefix):]
-            break
-    if text.lower().endswith(".git"):
-        text = text[:-4]
-    text = text.strip("/")
-    if not SLUG_RE.match(text):
-        return None
-    return text.lower()
+    if "://" in text or ":" in text:
+        return normalize_remote_url(text)
+    if text.endswith("/"):
+        text = text[:-1]
+    if text.count("/") == 2:
+        host, rest = text.split("/", 1)
+        if HOST_PREFIX_RE.match(host):
+            text = rest
+    return _finalize_slug(text)
 
 
 def _strict_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -119,11 +166,17 @@ def _strict_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 class GitResolver:
-    """Memoizes canonical repository roots and worktree toplevels via git rev-parse."""
+    """Memoizes canonical repo roots, worktree toplevels, local remotes, and fork parents."""
+
+    FORK_DISCOVERY_BUDGET_SECONDS = 5.0
 
     def __init__(self) -> None:
         self._root_cache: dict[str, str] = {}
+        self._git_root_cache: dict[str, str | None] = {}
         self._top_cache: dict[str, str | None] = {}
+        self._remotes_cache: dict[str, frozenset[str]] = {}
+        self._fork_parent_cache: dict[str, str | None] = {}
+        self._fork_deadline: float | None = None
 
     def _nearest_existing_dir(self, path: str) -> str | None:
         cur = os.path.realpath(path)
@@ -135,15 +188,22 @@ class GitResolver:
                 return None
             cur = parent
 
+    def _resolve_git_root(self, directory: str) -> str | None:
+        real = os.path.realpath(directory)
+        if real in self._git_root_cache:
+            return self._git_root_cache[real]
+        resolved = self._git_common_root(real) if os.path.isdir(real) else None
+        self._git_root_cache[real] = resolved
+        return resolved
+
     def canonical_repo_root(self, path: str) -> str:
         real = os.path.realpath(path)
         if real in self._root_cache:
             return self._root_cache[real]
-        target = real if os.path.isdir(real) else None
-        if target is None:
+        if not os.path.isdir(real):
             self._root_cache[real] = real
             return real
-        resolved = self._git_common_root(target) or real
+        resolved = self._resolve_git_root(real) or real
         self._root_cache[real] = resolved
         return resolved
 
@@ -177,6 +237,96 @@ class GitResolver:
             pass
         self._top_cache[real] = None
         return None
+
+    def remote_slugs(self, path: str) -> set[str]:
+        real = os.path.realpath(path)
+        target = real if os.path.isdir(real) else self._nearest_existing_dir(real)
+        if target is None:
+            return set()
+        git_root = self._resolve_git_root(target)
+        if git_root is None:
+            return set()
+        cache_key = self.toplevel(target) or git_root
+        if cache_key in self._remotes_cache:
+            return set(self._remotes_cache[cache_key])
+        slugs: set[str] = set()
+        try:
+            proc = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    target,
+                    "config",
+                    "--local",
+                    "--includes",
+                    "--null",
+                    "--get-regexp",
+                    r"^remote\..*\.(url|pushurl|gh-resolved)$",
+                ],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                for entry in proc.stdout.split(b"\0"):
+                    if not entry:
+                        continue
+                    parts = entry.split(b"\n", 1)
+                    if len(parts) != 2:
+                        continue
+                    try:
+                        raw_value = parts[1].decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+                    if parts[0].lower().endswith(b".gh-resolved"):
+                        slug = normalize_slug(raw_value)
+                    else:
+                        slug = normalize_remote_url(raw_value)
+                    if slug is not None:
+                        slugs.add(slug)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        frozen = frozenset(slugs)
+        self._remotes_cache[cache_key] = frozen
+        return set(frozen)
+
+    def fork_parent_slug(self, slug: str) -> str | None:
+        key = normalize_slug(slug)
+        if key is None:
+            return None
+        if key in self._fork_parent_cache:
+            return self._fork_parent_cache[key]
+        now = time.monotonic()
+        if self._fork_deadline is None:
+            self._fork_deadline = now + self.FORK_DISCOVERY_BUDGET_SECONDS
+        remaining = self._fork_deadline - now
+        if remaining <= 0:
+            self._fork_parent_cache[key] = None
+            return None
+        parent: str | None = None
+        try:
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "repo",
+                    "view",
+                    key,
+                    "--json",
+                    "parent",
+                    "-q",
+                    'if .parent then .parent.owner.login + "/" + .parent.name else "" end',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=remaining,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                parent = normalize_slug(proc.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self._fork_parent_cache[key] = parent
+        return parent
 
     def _git_common_root(self, directory: str) -> str | None:
         try:
@@ -1261,12 +1411,26 @@ def _subtokens_match(cmd_tokens: list[str], pat_tokens: list[str]) -> bool:
     return p_idx == len(pat_tokens)
 
 
+def _has_matching_fork_parent(
+    slugs: set[str],
+    target_remotes: set[str],
+    resolver: GitResolver,
+) -> bool:
+    for slug in sorted(slugs):
+        parent = resolver.fork_parent_slug(slug)
+        if parent is not None and parent in target_remotes:
+            return True
+    return False
+
+
 def pattern_matches(
     pattern: list[str],
     cmd_tokens: list[str],
     effective_cwd: str,
     repo_root: str,
     resolver: GitResolver,
+    remotes: set[str] | None = None,
+    allow_fork_parent: bool = False,
 ) -> bool:
     if not pattern or not cmd_tokens:
         return False
@@ -1276,22 +1440,42 @@ def pattern_matches(
     if "/" in p0:
         if "/" not in c0:
             return False
-        resolved_c0 = os.path.realpath(c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0))
-        norm_p0 = posixpath.normpath(p0)
-        candidates: set[str] = set()
-        if os.path.isabs(p0):
-            candidates.add(os.path.realpath(p0))
-        else:
-            candidates.add(os.path.realpath(os.path.join(repo_root, norm_p0)))
-            cwd_top = resolver.toplevel(effective_cwd)
-            if cwd_top and resolver.canonical_repo_root(cwd_top) == repo_root:
-                candidates.add(os.path.realpath(os.path.join(cwd_top, norm_p0)))
-            script_top = resolver.toplevel(os.path.dirname(resolved_c0))
-            if script_top and resolver.canonical_repo_root(script_top) == repo_root:
-                candidates.add(os.path.realpath(os.path.join(script_top, norm_p0)))
-        if resolved_c0 not in candidates:
+        if not _subtokens_match(cmd_tokens, pattern):
             return False
-        return _subtokens_match(cmd_tokens, pattern)
+        raw_joined = c0 if os.path.isabs(c0) else os.path.join(effective_cwd, c0)
+        resolved_c0 = os.path.realpath(raw_joined)
+        if os.path.isabs(p0):
+            return resolved_c0 == os.path.realpath(p0)
+        norm_p0 = posixpath.normpath(p0)
+        if resolved_c0 == os.path.realpath(os.path.join(repo_root, norm_p0)):
+            return True
+        if not norm_p0.startswith(".."):
+            lexical_c0 = os.path.normpath(raw_joined)
+            suffix = "/" + norm_p0.lstrip("/")
+            if not (
+                resolved_c0.endswith(suffix)
+                or lexical_c0.endswith(suffix)
+                or resolved_c0 == norm_p0
+                or lexical_c0 == norm_p0
+            ):
+                return False
+        seen_tops: set[str] = set()
+        for candidate_dir in (effective_cwd, os.path.dirname(resolved_c0)):
+            top = resolver.toplevel(candidate_dir)
+            if not top or top in seen_tops:
+                continue
+            seen_tops.add(top)
+            if resolved_c0 != os.path.realpath(os.path.join(top, norm_p0)):
+                continue
+            if resolver.canonical_repo_root(top) == repo_root:
+                return True
+            if remotes:
+                top_slugs = resolver.remote_slugs(top)
+                if remotes & top_slugs:
+                    return True
+                if allow_fork_parent and _has_matching_fork_parent(top_slugs, remotes, resolver):
+                    return True
+        return False
 
     if os.path.basename(c0) != p0:
         return False
@@ -1319,6 +1503,18 @@ def _repo_from_script_path(
     return best
 
 
+def _repos_matching_slugs(slugs: set[str], repos: dict[str, dict[str, Any]]) -> list[str]:
+    if not slugs:
+        return []
+    return [repo_root for repo_root, cfg in repos.items() if cfg["remotes"] & slugs]
+
+
+def _append_unique(items: list[str], additions: list[str]) -> None:
+    for item in additions:
+        if item not in items:
+            items.append(item)
+
+
 def find_matching_rules(
     command: str,
     initial_cwd: str,
@@ -1327,6 +1523,7 @@ def find_matching_rules(
 ) -> list[tuple[str, dict[str, Any]]]:
     matches: list[tuple[str, dict[str, Any]]] = []
     seen: set[tuple[str, str, str]] = set()
+    has_any_remotes = any(cfg["remotes"] for cfg in repos.values())
 
     for cmd_tokens, seg_cwd, seg_env in collect_invocations(command, initial_cwd):
         explicit_slugs = extract_explicit_slugs(cmd_tokens, seg_env)
@@ -1334,37 +1531,106 @@ def find_matching_rules(
 
         # 1. Explicit remote slugs (--repo, -R, REPO=, GH_REPO=).
         if explicit_slugs:
-            for repo_root, cfg in repos.items():
-                if cfg["remotes"] & explicit_slugs:
-                    if repo_root not in target_repos:
-                        target_repos.append(repo_root)
+            _append_unique(target_repos, _repos_matching_slugs(explicit_slugs, repos))
 
         # 2. Direct path-based script invocation targeting a guarded repo.
-        script_repo = _repo_from_script_path(cmd_tokens[0], seg_cwd, repos, resolver)
-        if script_repo and script_repo not in target_repos:
-            target_repos.append(script_repo)
+        script_token = cmd_tokens[0]
+        script_dir: str | None = None
+        if "/" in script_token:
+            resolved_script = os.path.realpath(
+                script_token if os.path.isabs(script_token) else os.path.join(seg_cwd, script_token)
+            )
+            script_dir = os.path.dirname(resolved_script)
+        script_repo = _repo_from_script_path(script_token, seg_cwd, repos, resolver)
+        if script_repo:
+            _append_unique(target_repos, [script_repo])
 
-        # 3. git -C / --git-dir / --work-tree overrides the repo target (final dir only, not cwd).
+        # 3. git -C / --git-dir overrides the repo target (final dir only, not cwd).
         git_target = extract_git_target_dir(cmd_tokens, seg_cwd)
         if git_target is not None:
             groot = resolver.canonical_repo_root(git_target)
-            if groot in repos and groot not in target_repos:
-                target_repos.append(groot)
+            if groot in repos:
+                _append_unique(target_repos, [groot])
         else:
             # 4. Effective working directory (linked worktrees resolve to canonical main repo).
             cwd_root = resolver.canonical_repo_root(seg_cwd)
-            if cwd_root in repos and cwd_root not in target_repos:
+            if cwd_root in repos:
                 # If the command explicitly named a remote slug and this repo declares remotes
                 # that do not include it, do not treat the command as targeting this repo via cwd.
                 if not explicit_slugs or not repos[cwd_root]["remotes"] or (repos[cwd_root]["remotes"] & explicit_slugs):
-                    target_repos.append(cwd_root)
+                    _append_unique(target_repos, [cwd_root])
 
         for repo_root in target_repos:
-            for rule in repos[repo_root]["rules"]:
+            cfg = repos[repo_root]
+            for rule in cfg["rules"]:
                 key = (repo_root, rule["name"], rule["scope"])
                 if key in seen:
                     continue
-                if any(pattern_matches(pat, cmd_tokens, seg_cwd, repo_root, resolver) for pat in rule["patterns"]):
+                if any(
+                    pattern_matches(
+                        pat,
+                        cmd_tokens,
+                        seg_cwd,
+                        repo_root,
+                        resolver,
+                        remotes=cfg["remotes"],
+                    )
+                    for pat in rule["patterns"]
+                ):
+                    seen.add(key)
+                    matches.append((repo_root, rule))
+
+        # 5. Lazy remote and fork-parent discovery: defer both git config remote_slugs() and gh
+        # fork_parent_slug() until a rule pattern in a repo declaring remotes already matches.
+        if not has_any_remotes:
+            continue
+        candidate_slugs: set[str] | None = None
+        for repo_root, cfg in repos.items():
+            if not cfg["remotes"]:
+                continue
+            already_targeted = repo_root in target_repos
+            for rule in cfg["rules"]:
+                key = (repo_root, rule["name"], rule["scope"])
+                if key in seen:
+                    continue
+                matched = False
+                for pat in rule["patterns"]:
+                    if not pat:
+                        continue
+                    is_repo_relative = "/" in pat[0] and not os.path.isabs(pat[0])
+                    if is_repo_relative:
+                        if pattern_matches(
+                            pat,
+                            cmd_tokens,
+                            seg_cwd,
+                            repo_root,
+                            resolver,
+                            remotes=cfg["remotes"],
+                            allow_fork_parent=True,
+                        ):
+                            matched = True
+                            break
+                    elif not already_targeted and pattern_matches(
+                        pat,
+                        cmd_tokens,
+                        seg_cwd,
+                        repo_root,
+                        resolver,
+                        remotes=cfg["remotes"],
+                    ):
+                        if candidate_slugs is None:
+                            if explicit_slugs:
+                                candidate_slugs = set(explicit_slugs)
+                            else:
+                                candidate_slugs = set(resolver.remote_slugs(git_target or seg_cwd))
+                                if script_dir is not None:
+                                    candidate_slugs.update(resolver.remote_slugs(script_dir))
+                        if (not explicit_slugs and (cfg["remotes"] & candidate_slugs)) or _has_matching_fork_parent(
+                            candidate_slugs, cfg["remotes"], resolver
+                        ):
+                            matched = True
+                            break
+                if matched:
                     seen.add(key)
                     matches.append((repo_root, rule))
 
