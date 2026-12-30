@@ -847,7 +847,7 @@ make_clone "$clone_gh_resolved_host" "https://github.com/alice/renamed-app2.git"
 git -C "$clone_gh_resolved_host" config remote.origin.gh-resolved "github.com/example-org/example-repo"
 make_clone "$clone_gh_resolved_base" "https://github.com/alice/standalone-app.git"
 git -C "$clone_gh_resolved_base" config remote.origin.gh-resolved "base"
-make_clone "$clone_https_cred" "https://user:secret-tok@github.com/Example-Org/Example-Repo.git"
+make_clone "$clone_https_cred" "https://user:secret-tok@git.example.com/Example-Org/Example-Repo.git"
 make_clone "$clone_ssh_port" "ssh://git@github.com:22/example-org/example-repo.git"
 make_clone "$clone_fork" "https://github.com/forkuser/example-repo.git"
 make_clone "$clone_nonfork" "https://github.com/alice/standalone-repo.git"
@@ -870,8 +870,8 @@ valid = [
     ("https://github.com/example-org/example-repo", "example-org/example-repo"),
     ("https://github.com/example-org/example-repo.git", "example-org/example-repo"),
     ("https://github.com/example-org/example-repo/", "example-org/example-repo"),
-    ("https://user:tok@github.com/Example-Org/Example-Repo.git", "example-org/example-repo"),
-    ("http://user@github.com:8080/example-org/example-repo.git", "example-org/example-repo"),
+    ("https://user:tok@git.example.com/Example-Org/Example-Repo.git", "example-org/example-repo"),
+    ("http://user@git.example.com:8080/example-org/example-repo.git", "example-org/example-repo"),
     ("ssh://git@github.com:22/example-org/example-repo.git", "example-org/example-repo"),
     ("ssh://git@ssh.github.com:443/example-org/example-repo.git", "example-org/example-repo"),
     ("git@github.com:example-org/example-repo.git", "example-org/example-repo"),
