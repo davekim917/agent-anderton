@@ -1509,12 +1509,12 @@ edits_to() { # edits_to <description> <expected config.toml>: setup succeeds and
   check "and running it again changes nothing ($1)" \
     eval '[ "$status" -eq 0 ] && contains "already enables hooks" "$out" && [ "$(cat "$setup_config" "$setup_home/hooks.json" | cksum)" = "$before" ]'
 }
-refuses() { # refuses <description> <text>: setup fails with that text and the lines to add, and changes nothing
-  local before why=$2
+refuses() { # refuses <description> <text> [directory listed]: setup fails with that text and the lines to add, and changes nothing
+  local before why=$2 lists=${3:-$setup_dir}
   before=$(cksum < "$setup_config")
   run_setup
   check "codex-hooks.sh setup refuses $1, changing nothing" \
-    eval '[ "$status" -eq 1 ] && contains "$why" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out" &&
+    eval '[ "$status" -eq 1 ] && contains "$why" "$out" && contains "writable_roots = [\"$lists\"]" "$out" &&
       [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ] && [ ! -e "$setup_dir" ]'
 }
 
@@ -1649,18 +1649,33 @@ for ending in / // /. /.//; do
     eval '[ "$status" -eq 1 ] && contains "is a symbolic link" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ]'
 done
 plain_dir=$setup_dir
-for managed in hooks.json config.toml hooks.json/handoff ../codex-setup-home/hooks.json; do
-  run_setup ANDERTON_HANDOFF_DIR="$setup_home/$managed"
-  check "codex-hooks.sh setup refuses the handoff directory $managed in the Codex home, changing nothing" \
+for managed in hooks.json config.toml hooks.json/handoff; do for through in "$setup_home" "$work/linked-setup-home"; do
+  run_setup ANDERTON_HANDOFF_DIR="$through/$managed"
+  check "codex-hooks.sh setup refuses the handoff directory ${through##*/}/$managed, changing nothing" \
     eval '[ "$status" -eq 1 ] && contains "a file setup manages" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ]'
-done
+done; done
 run_setup CODEX_HOME="$work/no-codex-home" ANDERTON_HANDOFF_DIR="$work/no-codex-home/config.toml"
 check "and makes no Codex home for one that would be config.toml" \
   eval '[ "$status" -eq 1 ] && contains "a file setup manages" "$out" && [ ! -e "$work/no-codex-home" ]'
-mkdir "$work/sealed"
-chmod 0500 "$work/sealed"
-setup_dir="$work/sealed/handoff"
-refuses "a handoff directory it cannot make" "could not be created"
+# Paths the system refuses, which realpath alone would accept.
+mkdir "$work/sealed" "$work/linked"
+chmod 0600 "$work/sealed"
+: > "$work/file"
+ln -s "$work/linked" "$work/link-1"
+for n in $(seq 2 41); do ln -s "$work/link-$((n - 1))" "$work/link-$n"; done
+rm -f "$setup_home/hooks.json"
+while IFS='|' read -r name reason leads; do
+  setup_dir="$work/$name"
+  refuses "$name" "since $setup_dir could not be created ($reason)" "$work/$leads"
+done <<'EOF'
+sealed/store|Permission denied|sealed/store
+link-41|Too many levels of symbolic links|linked
+link-41/store|Too many levels of symbolic links|linked/store
+file/store|Not a directory|file/store
+file/.|Not a directory|file
+EOF
+chmod 0700 "$work/sealed"
+check "and makes nothing where they lead" eval '[ -z "$(ls -A "$work/sealed")" ] && [ -z "$(ls -A "$work/linked")" ]'
 setup_dir=$plain_dir
 
 # claim.sh from a Codex thread, with codex-worker.py standing in for the Codex daemon.
@@ -1714,44 +1729,49 @@ unset PYTHONPATH
 check "and a Codex claim says it could not look, with the entry to add" \
   eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "could not be looked up in writable_roots" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out"'
 
-# A ".." after a symbolic link: the kernel, and so the handoff store, goes to the link target's parent.
 mkdir -p "$work/real/deep"
 ln -s "$work/real/deep" "$work/alias"
-setup_dir="$work/alias/../store"
-printf '[features]\nhooks = true\n[sandbox_workspace_write]\nwritable_roots = ["%s"]\n' "$setup_dir" | new_setup_home
-hint_claim
-check "a listed root Codex reads as another directory gets the hint, with the directory the store is in" \
-  eval '[ "$status" -eq 0 ] && contains "is not in writable_roots" "$out" && contains "writable_roots = [\"$work/real/store\"]" "$out"'
-printf '[features]\nhooks = true\n' | new_setup_home
+setup_dir="$work/alias/store"
+printf '[features]\nhooks = true\n' > "$setup_config"
 run_setup
-check "codex-hooks.sh setup lists and makes the directory a symbolic link and .. lead to" \
-  eval '[ "$status" -eq 0 ] && contains "writable_roots = [\"$work/real/store\"]" "$(cat "$setup_config")" && [ -d "$work/real/store" ] && [ ! -e "$work/store" ]'
+check "codex-hooks.sh setup lists the directory a symbolic link leads to, and makes it" \
+  eval '[ "$status" -eq 0 ] && contains "writable_roots = [\"$work/real/deep/store\"]" "$(cat "$setup_config")" && [ -d "$work/real/deep/store" ]'
 hint_claim
-check "and a Codex claim that names it the same way prints no hint" eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
-# The system refuses a ".." after a missing directory or a file, so setup and the claim do too.
-rm -rf "$work/real/store"
-: > "$work/file"
+check "and a Codex claim that names it through the link prints no hint" \
+  eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
+
+# A listed path the system refuses gets the hint, though realpath finds a writable directory there.
+setup_dir="$work/link-41"
+printf '[features]\nhooks = true\n[sandbox_workspace_write]\nwritable_roots = ["%s"]\n' "$work/linked" > "$setup_config"
+hint_claim
+check "a listed handoff directory behind too many symbolic links gets the hint as not writable" \
+  eval '[ "$status" -eq 0 ] && contains "but not writable here" "$out"'
+
+# ".." is refused wherever it leads.
 printf '[features]\nhooks = false\n[sandbox_workspace_write]\nwritable_roots = ["%s", "%s"]\n' "$work/real/store" "$work/store" > "$setup_config"
 rm -f "$setup_home/hooks.json"
 before=$(cksum < "$setup_config")
-while IFS='|' read -r setup_dir why; do
+for dotted in alias/../store file/../store sealed/../store alias/../missing/../store store/..; do
+  setup_dir="$work/$dotted"
+  chmod 0600 "$work/sealed"
   run_setup
-  check "codex-hooks.sh setup refuses ${setup_dir#"$work/"}, changing nothing" \
-    eval '[ "$status" -eq 1 ] && contains "$setup_dir cannot be used ($why)" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] &&
+  chmod 0700 "$work/sealed"
+  check "codex-hooks.sh setup refuses the handoff directory $dotted, changing nothing" \
+    eval '[ "$status" -eq 1 ] && contains "$setup_dir holds \"..\"" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] &&
       [ ! -e "$setup_home/hooks.json" ] && [ ! -e "$work/real/store" ] && [ ! -e "$work/real/missing" ] && [ ! -e "$work/store" ]'
   set +e
   out=$(python3 -B "$scripts/codex_config.py" listed "$setup_config" "$setup_dir" 2>/dev/null); status=$?
   set -e
   check "and its lookup answers that it cannot tell" eval '[ "$status" -eq 2 ] && [ -z "$out" ]'
-  hint_claim
-  check "and a Codex claim stands, with the reason and no entry to add" \
-    eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "$setup_dir cannot be used ($why)" "$out" &&
-      contains "could not be looked up for Codex" "$out" && ! contains "writable_roots = " "$out" && [ ! -e "$work/real/store" ] && [ ! -e "$work/store" ]'
-done <<EOF
-$work/alias/../missing/../store|No such file or directory
-$work/file/../store|Not a directory
-$work/file/store|Not a directory
-EOF
+done
+run_setup CODEX_HOME="$work/alias/../codex" ANDERTON_HANDOFF_DIR="$plain_dir"
+check "codex-hooks.sh setup refuses a Codex home that holds .., making none" \
+  eval '[ "$status" -eq 1 ] && contains "holds \"..\"" "$out" && [ ! -e "$work/real/codex" ] && [ "$(cksum < "$setup_config")" = "$before" ]'
+setup_dir="$work/alias/../store"
+hint_claim
+check "a Codex claim stands with a handoff directory that holds .., with the reason and no entry to add" \
+  eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "$setup_dir holds \"..\"" "$out" &&
+    contains "could not be looked up for Codex" "$out" && ! contains "writable_roots = " "$out"'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures command-guard check(s) failed"

@@ -17,8 +17,6 @@ import sys
 import time
 from urllib.parse import quote
 
-from system_path import resolve
-
 SCHEMA_VERSION = "1"
 VALID_KINDS = ("work", "decision", "job", "script")
 ACTIVE_STATUSES = ("open", "blocked")
@@ -130,8 +128,8 @@ def is_locked_error(error):
 
 def open_rw(db_path):
     os.umask(0o077)
-    db_path = resolve(db_path)
-    os.makedirs(os.path.dirname(db_path), mode=0o700, exist_ok=True)
+    parent = os.path.dirname(os.path.abspath(db_path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     # Fail before opening or mutating WAL state if an existing file cannot be locked down to 0600.
     tighten_permissions(db_path)
     conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1000.0, isolation_level=None)
@@ -155,7 +153,7 @@ def open_rw(db_path):
 
 
 def open_ro(db_path):
-    quoted = quote(resolve(db_path), safe="/")
+    quoted = quote(os.path.abspath(db_path), safe="/")
     conn = sqlite3.connect(
         f"file:{quoted}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000.0, isolation_level=None
     )

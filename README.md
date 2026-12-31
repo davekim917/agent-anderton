@@ -138,7 +138,7 @@ skills/anderton/scripts/codex-hooks.sh setup
 It registers the command guard (below), sets `[features] hooks = true`, and adds the absolute path of
 `~/.local/state/anderton` (or `ANDERTON_HANDOFF_DIR`) to `writable_roots` under `[sandbox_workspace_write]` in that home's
 `config.toml`, keeping its comments and other settings. It needs Python 3.11 or later. When it cannot edit the file safely
-(a symbolic link, invalid TOML, an inline table), it changes nothing and prints the lines to add. A Codex claim prints
+(a symbolic link, invalid TOML, an inline table), or a path holds `..`, it changes nothing and prints the lines to add. A Codex claim prints
 the same entry and command while the directory is unlisted or not writable; `claim.sh` never edits `config.toml`. Codex
 ignores `[sandbox_workspace_write]` when `default_permissions` names a permission profile, so there that profile needs the
 directory. Codex workers open with workspace writes and request Codex's automatic

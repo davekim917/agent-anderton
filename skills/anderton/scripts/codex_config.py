@@ -17,8 +17,6 @@ import stat
 import sys
 import tempfile
 
-from system_path import resolve
-
 try:
     import tomllib
 except ImportError:
@@ -101,15 +99,27 @@ def edited(candidates, wanted):
     return None
 
 
-def setup(config, directory):
+def refusal(path, error):
+    """Why os.makedirs failed on path: it says only that a link to nowhere, or one in a loop, exists."""
+    try:
+        os.stat(path)
+        return "is not a directory"
+    except FileNotFoundError:
+        return "could not be created (%s)" % error.strerror
+    except OSError as reason:
+        return "could not be created (%s)" % reason.strerror
+
+
+def setup(config, named):
     home = os.path.dirname(config)
+    directory = os.path.realpath(named)
     for managed in (config, os.path.join(home, "hooks.json")):
-        managed = os.path.realpath(managed)
-        if os.path.commonpath([managed, directory]) == managed:
-            sys.exit(
-                "codex-hooks: the handoff directory %s is, or is under, %s, a file setup manages. Nothing was changed. "
-                "Set ANDERTON_HANDOFF_DIR to a directory of its own." % (directory, managed)
-            )
+        for follow in (os.path.abspath, os.path.realpath):
+            if os.path.commonpath([follow(managed), follow(named)]) == follow(managed):
+                sys.exit(
+                    "codex-hooks: the handoff directory %s is, or is under, %s, a file setup manages. Nothing was "
+                    "changed. Set ANDERTON_HANDOFF_DIR to a directory of its own." % (named, managed)
+                )
     if tomllib is None:
         fail(config, directory, "can be edited safely only with Python 3.11 or later (tomllib), and python3 is %d.%d."
              % sys.version_info[:2])
@@ -156,18 +166,20 @@ def setup(config, directory):
             fail(config, directory, "sets [sandbox_workspace_write] in a form this cannot edit.")
         done.append("Added %s to [sandbox_workspace_write] writable_roots in %s." % (directory, config))
 
-    # Codex's sandbox can make a directory writable only where there is one, so nothing is written without it.
+    # Codex's sandbox can make a directory writable only where there is one, so nothing is written without it. It is made
+    # by the name given, so a name the system refuses is refused here, whatever realpath made of it.
     umask = os.umask(0o077)
-    needed = home
+    needed = named
     try:
         os.makedirs(needed, exist_ok=True)
-        needed = directory
+        needed = home
         os.makedirs(needed, exist_ok=True)
     except OSError as error:
-        why = "is not a directory" if os.path.exists(needed) else "could not be created (%s)" % error.strerror
-        fail(config, directory, "was not edited, since %s %s." % (needed, why))
+        fail(config, directory, "was not edited, since %s %s." % (needed, refusal(needed, error)))
     finally:
         os.umask(umask)
+    if os.path.realpath(named) != directory:
+        fail(config, directory, "was not edited, since %s led elsewhere once it was made; rerun it." % named)
 
     if done:
         handle, temporary = tempfile.mkstemp(prefix=".config.toml.", dir=home)
@@ -199,18 +211,16 @@ def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("listed", "setup"):
         print(__doc__, file=sys.stderr)
         return 2
-    named = sys.argv[3]
-    try:
-        directory = resolve(named)
-        named = sys.argv[2]
-        # The file itself may be a link, which setup refuses.
-        config = os.path.join(resolve(os.path.dirname(named)), os.path.basename(named))
-    except OSError as error:
-        print("codex-hooks: %s cannot be used (%s). Nothing was changed." % (named, error.strerror), file=sys.stderr)
-        return 1 if sys.argv[1] == "setup" else 2
+    for path in sys.argv[2:]:
+        # Python, SQLite, Codex and the system disagree on where ".." leads after a link, a file or a missing directory.
+        if os.pardir in path.split(os.sep):
+            print('codex-hooks: %s holds "..", which is refused here. Nothing was changed.' % path, file=sys.stderr)
+            return 1 if sys.argv[1] == "setup" else 2
+    config, named = os.path.join(os.getcwd(), sys.argv[2]), sys.argv[3]
+    directory = os.path.realpath(named)
     if sys.argv[1] == "setup":
         try:
-            setup(config, directory)
+            setup(config, named)
         except OSError as error:
             fail(config, directory, "could not be edited (%s)." % error)
         return 0
@@ -220,7 +230,7 @@ def main():
     try:
         if not listed(config, directory):
             return 1
-        return 0 if os.path.isdir(directory) and os.access(directory, os.W_OK | os.X_OK) else 3
+        return 0 if os.path.isdir(named) and os.access(named, os.W_OK | os.X_OK) else 3
     except (OSError, ValueError):
         return 2
 

@@ -443,51 +443,6 @@ check_enoent() {
 }
 assert_ok "ENOENT preserves missing-DB behavior on show, log, export, and status" check_enoent
 
-mkdir -p "$work/linked/real/deep"
-ln -s real/deep "$work/linked/alias"
-dotdot_db="$work/linked/alias/../store/example.db"
-python3 -B "$scripts/handoff.py" init --db="$dotdot_db" --role="Example role" --root="$empty_root" --scope= \
-  --legacy-md="$work/linked/none.md" --claim-id=claim-example >/dev/null 2>&1 && rc_dotdot=0 || rc_dotdot=$?
-dotdot_status=$(python3 -B "$scripts/handoff.py" status --db="$dotdot_db" 2>&1) && rc_dotdot_status=0 || rc_dotdot_status=$?
-check_dotdot() {
-  [ "$rc_dotdot" -eq 0 ] && [ -f "$work/linked/real/store/example.db" ] && [ ! -e "$work/linked/store" ] &&
-    [ "$rc_dotdot_status" -eq 0 ] && printf '%s\n' "$dotdot_status" | grep -qF "Handoff DB: $dotdot_db (0 open, 0 blocked; updated "
-}
-assert_ok "a store under a symbolic link and .. is made and read where they lead" check_dotdot
-
-# The system refuses a ".." after a directory that does not exist, and after a file, so no store is made elsewhere.
-: > "$work/linked/file"
-store_at() { # store_at <db> <command> [args...]: handoff.py on that store; sets out and rc
-  local store=$1 cmd=$2
-  shift 2
-  out=$(python3 -B "$scripts/handoff.py" "$cmd" --db="$store" "$@" 2>&1) && rc=0 || rc=$?
-}
-refused_store() { # refused_store <db> <reason>: init and upsert fail with it
-  store_at "$1" init --role="Example role" --root="$empty_root" --claim-id=claim-example
-  [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -qF "$2" || return 1
-  store_at "$1" upsert --role="Example role" --root="$empty_root" --claim-id=claim-example --id=example-item --kind=decision --title=Example
-  [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -qF "$2"
-}
-gap_db="$work/linked/alias/../missing/../gap-store/example.db"
-check_gap() {
-  refused_store "$gap_db" "No such file or directory" || return 1
-  store_at "$gap_db" status
-  [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qF "(not initialized)" &&
-    [ ! -e "$work/linked/real/gap-store" ] && [ ! -e "$work/linked/real/missing" ] && [ ! -e "$work/linked/gap-store" ]
-}
-assert_ok "a store under a missing directory and .. is refused, made nowhere, and reads as not initialized" check_gap
-file_db="$work/linked/file/../file-store/example.db"
-check_file() {
-  local cmd
-  refused_store "$file_db" "Not a directory" || return 1
-  for cmd in status show log export; do
-    store_at "$file_db" "$cmd"
-    [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -qF "Not a directory" || return 1
-  done
-  [ ! -e "$work/linked/file-store" ]
-}
-assert_ok "a store under a file and .. is refused by every command and made nowhere" check_file
-
 # 9. Killing only the handoff.sh wrapper while handoff.py waits on SQLite keeps the repo lock held until Python exits.
 lock_repo="$work/lock-race-repo"
 mkdir -p "$lock_repo"
