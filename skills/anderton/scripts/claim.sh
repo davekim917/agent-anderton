@@ -592,3 +592,18 @@ elif [ -n "$old_digest" ] && [ -z "$rebind" ]; then
   fi
 fi
 init_handoff_db
+# Codex's sandbox lets commands write the handoff DB only where its config.toml says so, which is the operator's to change.
+if [ "$provider" = codex ] && [ -z "$rebind" ]; then
+  handoff_dir=${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}
+  handoff_why=""
+  if ! handoff_entry=$(python3 -B "$anderton_scripts/codex_config.py" listed "$codex_home/config.toml" "$handoff_dir"); then
+    handoff_why="is not in writable_roots in $codex_home/config.toml, so under Codex's workspace-write sandbox each handoff update needs an approval"
+  elif [ ! -d "$handoff_dir" ] || [ ! -w "$handoff_dir" ]; then
+    handoff_why="is in writable_roots in $codex_home/config.toml but not writable here: Codex reads that file when it starts, so restart it if the entry is newer, or fix the directory's permissions"
+  fi
+  if [ -n "$handoff_why" ]; then
+    echo "The handoff directory $handoff_dir $handoff_why. The entry, next to any writable_roots already there:
+$handoff_entry
+To have it added, the user runs this in their own terminal, then restarts Codex: CODEX_HOME=$(printf '%q' "$codex_home")${ANDERTON_HANDOFF_DIR:+ ANDERTON_HANDOFF_DIR=$(printf '%q' "$ANDERTON_HANDOFF_DIR")} $(printf '%q' "$anderton_scripts/codex-hooks.sh") setup"
+  fi
+fi

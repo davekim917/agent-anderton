@@ -4,11 +4,15 @@
 # usage: codex-hooks.sh register
 #        codex-hooks.sh check [--user-only]
 #        codex-hooks.sh remove
+#        codex-hooks.sh setup
 #
 # Codex loads plugin hooks natively from .codex-plugin/hooks.json when agent-anderton is installed via
 # `codex plugin add`. For checkouts used without plugin install (or alongside an existing ~/.codex/hooks.json),
 # `register` idempotently merges the command-guard PreToolUse entry into ${CODEX_HOME:-$HOME/.codex}/hooks.json
 # without touching any other hook entries. `check` verifies either user hooks.json or an enabled plugin install.
+# `setup` is for the operator to run: `register`, then in config.toml [features] hooks = true and the handoff directory
+# (${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}) in [sandbox_workspace_write] writable_roots. It changes nothing
+# when config.toml is a symbolic link or cannot be edited without touching another setting.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
 
@@ -169,6 +173,22 @@ register() {
   fi
 }
 
+setup() {
+  [ $# -eq 0 ] || die "usage: codex-hooks.sh setup"
+  local handoff_dir=${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}
+  # What register would refuse is refused before config.toml changes.
+  require_jq
+  validate_checkout_guard "$scripts_dir"
+  guard_command "$scripts_dir" >/dev/null
+  read_existing_hooks >/dev/null
+  mkdir -p "$codex_home" || die "could not create $codex_home."
+  python3 -B "$scripts_dir/codex_config.py" setup "$config" "$handoff_dir" || exit 1
+  # Codex's sandbox can make a directory writable only where there is one.
+  (umask 077 && mkdir -p "$handoff_dir") || die "could not create $handoff_dir."
+  register
+  echo "Restart Codex to load these, and approve hook trust when it prompts."
+}
+
 remove_hook() {
   [ $# -eq 0 ] || die "usage: codex-hooks.sh remove"
   require_jq
@@ -258,5 +278,6 @@ case ${1:-} in
   register) shift; register "$@" ;;
   check) shift; check "$@" ;;
   remove) shift; remove_hook "$@" ;;
-  *) echo "usage: codex-hooks.sh register | check [--user-only] | remove" >&2; exit 2 ;;
+  setup) shift; setup "$@" ;;
+  *) echo "usage: codex-hooks.sh register | check [--user-only] | remove | setup" >&2; exit 2 ;;
 esac

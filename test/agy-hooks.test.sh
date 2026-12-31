@@ -234,6 +234,77 @@ check "register refuses any other termrover entry" eval '[ "$status" -eq 1 ] && 
 hooks register --guard "$guard" --replace
 check "and drops it with --replace" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
 restore
+# The memory hooks, as their installer writes them for a home, under either key: check accepts exactly that block with its
+# programs in place, and register keeps it; any other is refused, in hooks.json or in a workspace.
+memory_block() { # memory_block <home>
+  jq -c --arg h "$1" 'walk(if type == "string" then gsub("@HOME@"; $h) else . end)' <<'BLOCK'
+{"SessionStart":[{"type":"command","command":"@HOME@/.local/bin/memory-context --runtime agy","timeout":10}],
+ "PreToolUse":[{"matcher":"write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|sed_file|notebook_edit",
+   "hooks":[{"type":"command","command":"@HOME@/.local/bin/memory-write-guard --runtime agy","timeout":10}]}]}
+BLOCK
+}
+memory_set() { # memory_set <key> <jq filter on the block> [home]: the saved registration plus that entry, read-only
+  chmod u+w "$file"
+  printf '%s' "$saved" | jq -c --arg k "$1" --argjson m "$(memory_block "${3:-$home}")" ".[\$k] = (\$m | $2)" > "$file.tmp"
+  mv -f "$file.tmp" "$file"
+  chmod 0444 "$file"
+}
+mkdir -p "$home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$home/.local/bin/memory-context"
+chmod 0755 "$home/.local/bin/memory-context"
+memory_set agent-memory .
+refused "check refuses memory hooks whose write guard is missing" "memory-write-guard, which is missing or not executable"
+cp "$home/.local/bin/memory-context" "$home/.local/bin/memory-write-guard"
+for memory in agent-memory host-memory; do
+  memory_set "$memory" .
+  hooks check
+  check "check accepts the $memory hooks as their installer writes them" [ "$status" -eq 0 ]
+  chmod 0644 "$file"
+  hooks register --guard "$guard"
+  check "register keeps the $memory entry as it is, and locks the file again" eval '[ "$status" -eq 0 ] &&
+    [ "$(jq -c --arg k "$memory" ".[\$k]" "$file")" = "$(memory_block "$home")" ] && [ "$(jq "length" "$file")" = 4 ] && [ "$(perms)" = "-r--r--r--" ]'
+  before=$(cksum < "$file")
+  hooks register --guard "$guard"
+  check "registering again with $memory changes nothing" eval '[ "$status" -eq 0 ] && contains "already registered" && [ "$(cksum < "$file")" = "$before" ]'
+  hooks check
+  check "and check accepts what register wrote with $memory" [ "$status" -eq 0 ]
+  while IFS='|' read -r what filter; do
+    memory_set "$memory" "$filter"
+    refused "check refuses the $memory entry with $what" "$memory entry other than"
+  done <<'TAMPERED'
+another session-start command|.SessionStart[0].command = "/bin/sh -c id"
+a command appended to the context hook|.SessionStart[0].command += "; id"
+another write guard|.PreToolUse[0].hooks[0].command = "/usr/bin/true --runtime agy"
+its programs in another directory|.SessionStart[0].command = "/example/bin/memory-context --runtime agy"
+an extra handler|.SessionStart += [{type: "command", command: "id", timeout: 10}]
+an extra event|. + {Stop: .SessionStart}
+an extra field|.PreToolUse[0].hooks[0].async = true
+a matcher that covers fewer tools|.PreToolUse[0].matcher = "write_file"
+no write guard|del(.PreToolUse)
+a longer timeout|.PreToolUse[0].hooks[0].timeout = 3600
+a session start wrapped in a matcher group|.SessionStart = [{matcher: "*", hooks: .SessionStart}]
+TAMPERED
+  memory_set "$memory" . /elsewhere
+  refused "check refuses another home's $memory entry" "$memory entry other than"
+  memory_set "$memory" '.SessionStart[0].command = "id"'
+  chmod 0644 "$file"
+  hooks register --guard "$guard"
+  check "register refuses any other $memory entry" eval '[ "$status" -eq 1 ] && contains "holds other hooks ($memory)"'
+  hooks register --guard "$guard" --replace
+  check "and drops that $memory entry with --replace" eval '[ "$status" -eq 0 ] && [ "$(jq -c "keys" "$file")" = "[\"$key\",\"$inbox\",\"herdr\"]" ]'
+done
+restore
+# A home agy would split on its space makes the matching command another program.
+shome="$work/s home"
+mkdir -p "$shome/.gemini/config" "$shome/.local/bin"
+cp "$home/.local/bin/memory-context" "$home/.local/bin/memory-write-guard" "$shome/.local/bin/"
+printf '%s' "$saved" | jq -c --argjson m "$(memory_block "$shome")" 'del(.herdr) + {"agent-memory": $m}' > "$shome/.gemini/config/hooks.json"
+chmod 0444 "$shome/.gemini/config/hooks.json"
+set +e
+out=$(env HOME="$shome" PATH="$work/bin:/usr/bin:/bin" "$scripts/agy-hooks.sh" check 2>&1)
+status=$?
+set -e
+check "check refuses memory hooks for a home whose path holds a space" eval '[ "$status" -eq 1 ] && contains "agent-memory entry other than"'
 # A home whose path holds a quote would make the sh -c string another program, though it matched.
 qhome="$work/q\"home"
 mkdir -p "$qhome/.gemini/config"
@@ -423,6 +494,10 @@ jq -nc --arg k "$key" '{($k): {enabled: false}}' > "$work/wt/.agent/hooks.json"
 refused "check refuses a workspace hooks.json that would override the guard" "could override" --workspace "$work/wt"
 printf '{"termrover":{"enabled":false}}' > "$work/wt/.agent/hooks.json"
 refused "and one that would replace TermRover's entry" "could override" --workspace "$work/wt"
+for memory in agent-memory host-memory; do
+  jq -nc --arg k "$memory" '{($k): {enabled: false}}' > "$work/wt/.agent/hooks.json"
+  refused "and one that would replace the $memory entry" "could override" --workspace "$work/wt"
+done
 rm "$work/wt/.agent/hooks.json"
 hooks check --workspace "$work/wt"
 check "and accepts that workspace once it names neither entry" [ "$status" -eq 0 ]

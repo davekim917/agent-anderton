@@ -128,9 +128,20 @@ The Codex workflow uses the local thread APIs in Codex CLI 0.171.0 and needs
 Python 3. Anderton commands access the control socket, shared registry and worker
 worktrees. If the sandbox blocks that access, approve the specific host command
 through Codex's approval prompt. The launcher leaves your approval and sandbox
-settings alone. The sandbox also blocks the role's handoff file: to let the Anderton update it without an approval each
-time, add the absolute path of `~/.local/state/anderton` to `writable_roots` under `[sandbox_workspace_write]` in that
-home's `config.toml`. Codex workers open with workspace writes and request Codex's automatic
+settings alone. The sandbox also blocks the role's handoff store. To let the Anderton update it without an approval each
+time, run this once per Codex home (with `CODEX_HOME` set for any but `~/.codex`), then restart Codex:
+
+```sh
+skills/anderton/scripts/codex-hooks.sh setup
+```
+
+It registers the command guard (below), sets `[features] hooks = true`, and adds the absolute path of
+`~/.local/state/anderton` (or `ANDERTON_HANDOFF_DIR`) to `writable_roots` under `[sandbox_workspace_write]` in that home's
+`config.toml`, keeping its comments and other settings. It needs Python 3.11 or later. When it cannot edit the file safely
+(a symbolic link, invalid TOML, an inline table), it changes nothing and prints the lines to add. A Codex claim prints
+the same entry and command while the directory is unlisted or not writable; `claim.sh` never edits `config.toml`. Codex
+ignores `[sandbox_workspace_write]` when `default_permissions` names a permission profile, so there that profile needs the
+directory. Codex workers open with workspace writes and request Codex's automatic
 approval reviewer, which approves or denies their escalations. A command your
 managed Codex requirements (`/etc/codex/requirements.toml`) mark `prompt-user`
 still needs you; a Codex Anderton directs the operator to the worker pane for
@@ -311,9 +322,9 @@ normal `gh` login. agy's guard hook, from your bootstrap checkout, gates every t
    `plugins/workflow-agents/hooks/agy-guard.sh` in place, as Claude Code runs the checkout's guard hooks, with a
    3660-second timeout, above the guard supervisor's own deadline. The entry points the guard at the checkout's
    `merge-scope.local.json` and `response-secrets.local.json`, and leaves the dev and lab scopes empty. It keeps
-   herdr's entry, and TermRover's `termrover` entry when it is exactly what TermRover writes for your home, and refuses
-   any other hook unless you pass `--replace`, which drops them. It refuses links, and
-   leaves the file read-only (0444); rerunning it rewrites the file the same way. It also writes the Anderton inbox's
+   herdr's entry, TermRover's `termrover` entry when it is exactly what TermRover writes for your home, and the
+   `agent-memory` or `host-memory` memory hooks when they are exactly the block described below, and refuses any other
+   hook unless you pass `--replace`, which drops them. It refuses links, and leaves the file read-only (0444); rerunning it rewrites the file the same way. It also writes the Anderton inbox's
    `Stop` hook (`watch.sh --agy-stop`) and `PreToolUse` hooks (`watch.sh --agy-timer-gate` on `schedule`, and
    `command-guard.sh --runtime agy` on `run_command`) from the checkout you run it from. agy sessions started
    afterwards load them.
@@ -326,10 +337,13 @@ skills/anderton/scripts/spawn.sh --provider agy --model default --effort high <n
 
 Before it starts agy, `spawn.sh` runs `agy-hooks.sh check`. The check refuses unless all of these hold:
 
-- the registration holds exactly the guard's entry, plus herdr's, TermRover's and the inbox's `Stop` hook when present;
+- the registration holds exactly the guard's entry, plus herdr's, TermRover's, the memory hooks' and the inbox's when present;
   TermRover's must be the block it writes for this home: `PreToolUse` and `PostToolUse` (matcher `*`), `PreInvocation`
   and `Stop`, each running `$HOME/.termrover/termrover-hook agy <event>` inside `/bin/sh -c '…; exit 0'` with a
-  10-second timeout;
+  10-second timeout. An `agent-memory` or `host-memory` entry must run `$HOME/.local/bin/memory-context --runtime agy` on
+  `SessionStart` (a flat list) and `$HOME/.local/bin/memory-write-guard --runtime agy` on `PreToolUse` for agy's
+  file-editing tools, each with a 10-second timeout and both programs in place, so memory hooks installed in another
+  directory are refused;
 - the file is read-only, and one JSON object agy's parser reads (after one leading byte-order mark, which agy drops):
   valid UTF-8, no unpaired surrogate escape, no key twice in one object, integer
   timeouts written as integers (agy refuses `10.0` or `1e1` and then skips the whole file, guard included);
@@ -440,8 +454,8 @@ Hook registration per runtime:
 - **Claude Code**: bundled in `hooks/hooks.json` (`PreToolUse` on `Bash`).
 - **Codex**: bundled in `.codex-plugin/hooks.json` when installed via `codex plugin add agent-anderton@agent-anderton`;
   for checkout-local or user-level registration in `${CODEX_HOME:-$HOME/.codex}/hooks.json`, run
-  `skills/anderton/scripts/codex-hooks.sh register` (verify with `codex-hooks.sh check`). Enable `[features] hooks = true`
-  and approve hook trust in Codex.
+  `skills/anderton/scripts/codex-hooks.sh register` (verify with `codex-hooks.sh check`) and enable `[features] hooks = true`,
+  or run `codex-hooks.sh setup`, which does both and lets Codex write the handoff store. Then approve hook trust in Codex.
 - **agy**: registered under `agent-anderton-agy-inbox` (`PreToolUse` on `run_command`) by
   `skills/anderton/scripts/agy-hooks.sh register --guard /path/to/bootstrap` and verified by
   `skills/anderton/scripts/agy-hooks.sh check --require-command-guard`.

@@ -1484,6 +1484,194 @@ set -e
 check "codex-hooks.sh check accepts enabled Codex plugin registration and notes hook trust" \
   eval '[ "$status" -eq 0 ] && contains "enabled Codex plugin" "$out" && contains "hook trust" "$out"'
 
+# ====================================================================================================
+# 8. codex-hooks.sh setup, and the hint claim.sh prints when it is needed
+# ====================================================================================================
+setup_home="$work/codex-setup-home"
+setup_config="$setup_home/config.toml"
+setup_dir="$work/setup-handoff"
+run_setup() { # run_setup [env pairs...]: sets out and status
+  set +e
+  out=$(env CODEX_HOME="$setup_home" ANDERTON_HANDOFF_DIR="$setup_dir" "$@" "$scripts/codex-hooks.sh" setup 2>&1); status=$?
+  set -e
+}
+new_setup_home() { # new_setup_home: config.toml from stdin in an empty home
+  rm -rf "$setup_home" "$setup_dir"
+  mkdir -p "$setup_home"
+  cat > "$setup_config"
+}
+edits_to() { # edits_to <description> <expected config.toml>: setup succeeds and leaves exactly that, twice over
+  local before want=$2
+  run_setup
+  check "codex-hooks.sh setup $1" eval '[ "$status" -eq 0 ] && [ "$(cat "$setup_config")" = "$want" ]'
+  before=$(cat "$setup_config" "$setup_home/hooks.json" | cksum)
+  run_setup
+  check "and running it again changes nothing ($1)" \
+    eval '[ "$status" -eq 0 ] && contains "already enables hooks" "$out" && [ "$(cat "$setup_config" "$setup_home/hooks.json" | cksum)" = "$before" ]'
+}
+refuses() { # refuses <description> <text>: setup fails with that text and the lines to add, and changes nothing
+  local before why=$2
+  before=$(cksum < "$setup_config")
+  run_setup
+  check "codex-hooks.sh setup refuses $1, changing nothing" \
+    eval '[ "$status" -eq 1 ] && contains "$why" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out" &&
+      [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ] && [ ! -e "$setup_dir" ]'
+}
+
+new_setup_home <<'TOML'
+# my settings
+model = "example-model" # keep
+
+[features]
+hooks = false # off for now
+other = true
+
+[sandbox_workspace_write]
+network_access = true
+writable_roots = [
+    # build cache
+    "/example/cache", # shared
+    '/example/out',
+]
+
+[tui]
+theme = "dark"
+TOML
+chmod 0640 "$setup_config"
+edits_to "enables hooks and adds the handoff directory, keeping comments, tables and existing roots" "# my settings
+model = \"example-model\" # keep
+
+[features]
+hooks = true # off for now
+other = true
+
+[sandbox_workspace_write]
+network_access = true
+writable_roots = [
+    \"$setup_dir\",
+    # build cache
+    \"/example/cache\", # shared
+    '/example/out',
+]
+
+[tui]
+theme = \"dark\""
+# shellcheck disable=SC2012 # the mode string, which ls prints alike on both systems
+check "it keeps the mode of config.toml, makes the handoff directory and registers the guard" \
+  eval '[ "$(ls -l "$setup_config" | cut -c1-10)" = "-rw-r-----" ] && [ -d "$setup_dir" ] &&
+    env CODEX_HOME="$setup_home" "$scripts/codex-hooks.sh" check --user-only >/dev/null 2>&1'
+
+new_setup_home < /dev/null
+rm -f "$setup_config"
+edits_to "writes a config.toml where there is none" "[features]
+hooks = true
+
+[sandbox_workspace_write]
+writable_roots = [\"$setup_dir\"]"
+
+printf '[sandbox_workspace_write]\nwritable_roots = ["/example/cache"]\n[features] # flags' | new_setup_home
+edits_to "adds to a one-line list and to a table that ends the file" "[sandbox_workspace_write]
+writable_roots = [\"$setup_dir\", \"/example/cache\"]
+[features] # flags
+hooks = true"
+
+printf '[features]\nhooks = true\n[sandbox_workspace_write]\nwritable_roots = []\n' | new_setup_home
+edits_to "adds to an empty list" "[features]
+hooks = true
+[sandbox_workspace_write]
+writable_roots = [\"$setup_dir\"]"
+
+new_setup_home <<'TOML'
+notes = """
+[features]
+hooks = false
+writable_roots = []
+"""
+[features]
+hooks = false
+TOML
+edits_to "leaves lookalike lines inside a string alone" "notes = \"\"\"
+[features]
+hooks = false
+writable_roots = []
+\"\"\"
+[features]
+hooks = true
+
+[sandbox_workspace_write]
+writable_roots = [\"$setup_dir\"]"
+
+printf '[features]\nhooks = true\n[sandbox_workspace_write]\nwritable_roots = ["%s"]\n' "$work" | new_setup_home
+run_setup
+check "codex-hooks.sh setup adds nothing when a listed directory already holds the handoff directory" \
+  eval '[ "$status" -eq 0 ] && contains "already enables hooks" "$out"'
+
+printf 'default_permissions = "example"\n' | new_setup_home
+run_setup
+check "codex-hooks.sh setup says when a named permission profile makes Codex ignore writable_roots" \
+  eval '[ "$status" -eq 0 ] && contains "sets default_permissions, and Codex ignores [sandbox_workspace_write]" "$out"'
+
+printf 'sandbox_workspace_write = { writable_roots = ["/example/cache"] }\n[features]\nhooks = true\n' | new_setup_home
+refuses "an inline table it cannot edit" "in a form this cannot edit"
+printf '[features\nhooks = true\n' | new_setup_home
+refuses "a config.toml that is not valid TOML" "is not valid TOML"
+printf '[features]\nhooks = false\n' | new_setup_home
+mv "$setup_config" "$setup_home/real.toml"
+ln -s real.toml "$setup_config"
+refuses "a config.toml that is a symbolic link" "is a symbolic link"
+check "and leaves the link in place" [ -L "$setup_config" ]
+printf '[features]\nhooks = false\n' | new_setup_home
+mkdir -p "$work/no-tomllib"
+printf 'raise ImportError("no tomllib")\n' > "$work/no-tomllib/tomllib.py"
+export PYTHONPATH="$work/no-tomllib"
+refuses "to edit without tomllib" "Python 3.11 or later"
+unset PYTHONPATH
+before=$(cksum < "$setup_config")
+printf '{"hooks":[]}\n' > "$setup_home/hooks.json"
+run_setup
+check "codex-hooks.sh setup refuses a malformed hooks.json before it changes config.toml" \
+  eval '[ "$status" -eq 1 ] && contains "not valid Codex hooks.json" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
+
+# claim.sh from a Codex thread, with codex-worker.py standing in for the Codex daemon.
+hint_scripts="$work/hint/scripts"
+hint_repo="$work/hint/repo"
+mkdir -p "$work/hint" "$hint_repo"
+cp -R "$scripts" "$hint_scripts"
+cat > "$hint_scripts/codex-worker.py" <<'STUB'
+#!/usr/bin/env bash
+case $1 in
+  identity) jq -cn --arg id "$3" --arg dir "$HINT_REPO" '{id: $id, dir: $dir, name: "example-codex"}' ;;
+  claim-state) echo live ;;
+  *) ;;
+esac
+STUB
+git -C "$hint_repo" init -q
+git -C "$hint_repo" -c user.name=Example -c user.email=example@example.invalid commit -q --allow-empty -m seed
+hint_claim() { # hint_claim [claim.sh args...]: sets out and status
+  set +e
+  out=$(cd "$hint_repo" && env CODEX_THREAD_ID=00000000-0000-7000-8000-000000000909 HINT_REPO="$hint_repo" CODEX_HOME="$setup_home" \
+    ANDERTON_HANDOFF_DIR="$setup_dir" "$hint_scripts/claim.sh" "$@" 2>&1); status=$?
+  set -e
+}
+printf '[features]\nhooks = true\n\n[sandbox_workspace_write]\nwritable_roots = ["/example/cache"]\n' | new_setup_home
+before=$(cksum < "$setup_config")
+hint_claim
+check "a Codex claim names the writable_roots entry and codex-hooks.sh setup when the handoff directory is not listed" \
+  eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "$setup_dir is not in writable_roots in $setup_config" "$out" &&
+    contains "[sandbox_workspace_write]
+writable_roots = [\"$setup_dir\"]" "$out" && contains "CODEX_HOME=$setup_home ANDERTON_HANDOFF_DIR=$setup_dir $hint_scripts/codex-hooks.sh setup" "$out"'
+check "and leaves config.toml alone" [ "$(cksum < "$setup_config")" = "$before" ]
+hint_claim --rebind
+check "a rebind does not repeat the hint" eval '[ "$status" -eq 0 ] && ! contains "writable_roots" "$out"'
+run_setup
+hint_claim
+check "after codex-hooks.sh setup a Codex claim prints no hint" eval '[ "$status" -eq 0 ] && ! contains "writable_roots" "$out"'
+chmod 0500 "$setup_dir"
+hint_claim
+check "a listed handoff directory that is not writable gets the hint too" \
+  eval '[ "$status" -eq 0 ] && contains "but not writable here" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out" && contains "codex-hooks.sh setup" "$out"'
+chmod 0700 "$setup_dir"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures command-guard check(s) failed"
   exit 1
