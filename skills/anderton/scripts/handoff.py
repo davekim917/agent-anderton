@@ -128,7 +128,8 @@ def is_locked_error(error):
 
 def open_rw(db_path):
     os.umask(0o077)
-    parent = os.path.dirname(os.path.abspath(db_path))
+    # Not abspath: SQLite follows a symbolic link before a "..", so that is the directory it needs.
+    parent = os.path.dirname(os.path.realpath(db_path))
     os.makedirs(parent, mode=0o700, exist_ok=True)
     # Fail before opening or mutating WAL state if an existing file cannot be locked down to 0600.
     tighten_permissions(db_path)
@@ -153,7 +154,7 @@ def open_rw(db_path):
 
 
 def open_ro(db_path):
-    quoted = quote(os.path.abspath(db_path), safe="/")
+    quoted = quote(os.path.realpath(db_path), safe="/")
     conn = sqlite3.connect(
         f"file:{quoted}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000.0, isolation_level=None
     )

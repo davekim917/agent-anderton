@@ -443,6 +443,18 @@ check_enoent() {
 }
 assert_ok "ENOENT preserves missing-DB behavior on show, log, export, and status" check_enoent
 
+mkdir -p "$work/linked/real/deep"
+ln -s real/deep "$work/linked/alias"
+dotdot_db="$work/linked/alias/../store/example.db"
+python3 -B "$scripts/handoff.py" init --db="$dotdot_db" --role="Example role" --root="$empty_root" --scope= \
+  --legacy-md="$work/linked/none.md" --claim-id=claim-example >/dev/null 2>&1 && rc_dotdot=0 || rc_dotdot=$?
+dotdot_status=$(python3 -B "$scripts/handoff.py" status --db="$dotdot_db" 2>&1) || true
+check_dotdot() {
+  [ "$rc_dotdot" -eq 0 ] && [ -f "$work/linked/real/store/example.db" ] && [ ! -e "$work/linked/store" ] &&
+    ! printf '%s\n' "$dotdot_status" | grep -q "not initialized\|unable to open"
+}
+assert_ok "a store under a symbolic link and .. is made and read where they lead" check_dotdot
+
 # 9. Killing only the handoff.sh wrapper while handoff.py waits on SQLite keeps the repo lock held until Python exits.
 lock_repo="$work/lock-race-repo"
 mkdir -p "$lock_repo"

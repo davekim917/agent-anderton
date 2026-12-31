@@ -2,8 +2,10 @@
 """The two settings an Anderton needs in a Codex home's config.toml: [features] hooks, and its handoff directory in
 [sandbox_workspace_write] writable_roots.
 
-usage: codex_config.py listed <config.toml> <directory>   prints the entry to add; exits 0 when it is there, 1 when not
-       codex_config.py setup <config.toml> <directory>    adds what is missing; codex-hooks.sh setup runs it
+usage: codex_config.py listed <config.toml> <directory>
+         prints the entry to add; exits 0 when it is there, 1 when not, 2 when that cannot be told
+       codex_config.py setup <config.toml> <directory>
+         makes the directory and adds what is missing; codex-hooks.sh setup runs it
 """
 
 import copy
@@ -37,7 +39,8 @@ def covers(root, directory, home):
     """Whether Codex would let a command write in directory because of root, which it reads relative to its home."""
     if root == "~" or root.startswith("~/"):
         root = os.path.expanduser("~") + root[1:]
-    root = os.path.realpath(os.path.join(home, root))
+    # Codex drops a ".." from a root before it follows any symbolic link, so abspath comes first.
+    root = os.path.realpath(os.path.abspath(os.path.join(home, root)))
     return os.path.commonpath([root, os.path.realpath(directory)]) == root
 
 
@@ -52,10 +55,6 @@ def listed(config, directory):
         return False
     with open(config, encoding="utf-8", newline="") as source:
         text = source.read()
-    if tomllib is None:
-        # Only a hint rests on this answer, so without a parser the path in quotes on an uncommented line will do.
-        lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-        return any(quote + directory + quote in line for line in lines for quote in "\"'")
     roots = roots_in(tomllib.loads(text)) or []
     return any(covers(root, directory, os.path.dirname(config)) for root in roots)
 
@@ -146,6 +145,16 @@ def setup(config, directory):
             fail(config, directory, "sets [sandbox_workspace_write] in a form this cannot edit.")
         done.append("Added %s to [sandbox_workspace_write] writable_roots in %s." % (directory, config))
 
+    # Codex's sandbox can make a directory writable only where there is one, so nothing is written without it.
+    umask = os.umask(0o077)
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError as error:
+        why = "is not a directory" if os.path.exists(directory) else "could not be created (%s)" % error.strerror
+        fail(config, directory, "was not edited, since %s %s." % (directory, why))
+    finally:
+        os.umask(umask)
+
     if done:
         handle, temporary = tempfile.mkstemp(prefix=".config.toml.", dir=os.path.dirname(config))
         try:
@@ -176,8 +185,8 @@ def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("listed", "setup"):
         print(__doc__, file=sys.stderr)
         return 2
-    # Not abspath, which would drop a ".." after a symbolic link that the shell follows.
-    config, directory = os.path.join(os.getcwd(), sys.argv[2]), os.path.abspath(sys.argv[3])
+    # Not abspath, which drops a ".." without following the symbolic link before it. The shell and handoff.py follow it.
+    config, directory = os.path.join(os.getcwd(), sys.argv[2]), os.path.realpath(sys.argv[3])
     if sys.argv[1] == "setup":
         try:
             setup(config, directory)
@@ -185,10 +194,12 @@ def main():
             fail(config, directory, "could not be edited (%s)." % error)
         return 0
     print(entry(directory))
+    if tomllib is None:
+        return 2
     try:
         return 0 if listed(config, directory) else 1
     except (OSError, ValueError):
-        return 1
+        return 2
 
 
 if __name__ == "__main__":

@@ -1629,22 +1629,30 @@ export PYTHONPATH="$work/no-tomllib"
 refuses "to edit without tomllib" "Python 3.11 or later"
 unset PYTHONPATH
 before=$(cksum < "$setup_config")
-for malformed in '{"hooks":[]}' '{"hooks":{"PreToolUse":["example"]}}' '{"hooks":{"PreToolUse":[{"hooks":["example"]}]}}'; do
+for malformed in '{"hooks":[]}' '{"hooks":{"PreToolUse":["example"]}}' '{"hooks":{"PreToolUse":[{"hooks":["example"]}]}}' \
+  '{"hooks":{"PreToolUse":[{"hooks":"invalid"}]}}' '{} {}'; do
   printf '%s\n' "$malformed" > "$setup_home/hooks.json"
   run_setup
   check "codex-hooks.sh setup refuses hooks.json holding $malformed before it changes config.toml" \
     eval '[ "$status" -eq 1 ] && contains "not valid Codex hooks.json" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
 done
-rm -f "$setup_home/hooks.json"
+rm -rf "$setup_home/hooks.json" "$setup_dir"
 : > "$setup_dir"
 run_setup
 check "codex-hooks.sh setup refuses a handoff directory that is a file before it changes config.toml" \
   eval '[ "$status" -eq 1 ] && contains "$setup_dir is not a directory" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
 rm -f "$setup_dir"
 ln -s "$setup_home" "$work/linked-setup-home"
-run_setup CODEX_HOME="$work/linked-setup-home/"
-check "codex-hooks.sh setup refuses a Codex home that is a symbolic link, named with a trailing slash" \
-  eval '[ "$status" -eq 1 ] && contains "is a symbolic link" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
+for ending in / // /. /.//; do
+  run_setup CODEX_HOME="$work/linked-setup-home$ending"
+  check "codex-hooks.sh setup refuses a Codex home that is a symbolic link, named with a trailing $ending" \
+    eval '[ "$status" -eq 1 ] && contains "is a symbolic link" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ]'
+done
+plain_dir=$setup_dir
+: > "$work/blocker"
+setup_dir="$work/blocker/handoff"
+refuses "a handoff directory whose parent is a file" "could not be created"
+setup_dir=$plain_dir
 
 # claim.sh from a Codex thread, with codex-worker.py standing in for the Codex daemon.
 hint_scripts="$work/hint/scripts"
@@ -1684,6 +1692,33 @@ hint_claim
 check "a listed handoff directory that is not writable gets the hint too" \
   eval '[ "$status" -eq 0 ] && contains "but not writable here" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out" && contains "codex-hooks.sh setup" "$out"'
 chmod 0700 "$setup_dir"
+
+printf '[features]\nhooks = true\n[example]\nother = "%s"\n' "$setup_dir" | new_setup_home
+mkdir -p "$setup_dir"
+set +e
+env PYTHONPATH="$work/no-tomllib" python3 -B "$scripts/codex_config.py" listed "$setup_config" "$setup_dir" >/dev/null 2>&1; status=$?
+set -e
+check "without tomllib, the handoff directory under another setting does not count as listed" [ "$status" -eq 2 ]
+export PYTHONPATH="$work/no-tomllib"
+hint_claim
+unset PYTHONPATH
+check "and a Codex claim says it could not look, with the entry to add" \
+  eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "could not be looked up in writable_roots" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out"'
+
+# A ".." after a symbolic link: the kernel, and so the handoff store, goes to the link target's parent.
+mkdir -p "$work/real/deep"
+ln -s "$work/real/deep" "$work/alias"
+setup_dir="$work/alias/../store"
+printf '[features]\nhooks = true\n[sandbox_workspace_write]\nwritable_roots = ["%s"]\n' "$setup_dir" | new_setup_home
+hint_claim
+check "a listed root Codex reads as another directory gets the hint, with the directory the store is in" \
+  eval '[ "$status" -eq 0 ] && contains "is not in writable_roots" "$out" && contains "writable_roots = [\"$work/real/store\"]" "$out"'
+printf '[features]\nhooks = true\n' | new_setup_home
+run_setup
+check "codex-hooks.sh setup lists and makes the directory a symbolic link and .. lead to" \
+  eval '[ "$status" -eq 0 ] && contains "writable_roots = [\"$work/real/store\"]" "$(cat "$setup_config")" && [ -d "$work/real/store" ] && [ ! -e "$work/store" ]'
+hint_claim
+check "and a Codex claim that names it the same way prints no hint" eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures command-guard check(s) failed"
