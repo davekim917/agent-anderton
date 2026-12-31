@@ -604,7 +604,9 @@ if [ "$provider" = codex ] && [ -z "$rebind" ]; then
   elif [ "$handoff_listed" = 1 ]; then
     handoff_why="is not in writable_roots in $codex_home/config.toml, so under Codex's workspace-write sandbox each handoff update needs an approval"
   fi
-  if [ -n "$handoff_why" ]; then
+  if [ -z "$handoff_entry" ]; then
+    echo "The handoff directory $handoff_dir could not be looked up for Codex's sandbox, for the reason above. Name one that can be made in ANDERTON_HANDOFF_DIR, then claim again."
+  elif [ -n "$handoff_why" ]; then
     echo "The handoff directory $handoff_dir $handoff_why. The entry, next to any writable_roots already there:
 $handoff_entry
 To have it added, the user runs this in their own terminal, then restarts Codex: CODEX_HOME=$(printf '%q' "$codex_home")${ANDERTON_HANDOFF_DIR:+ ANDERTON_HANDOFF_DIR=$(printf '%q' "$ANDERTON_HANDOFF_DIR")} $(printf '%q' "$anderton_scripts/codex-hooks.sh") setup"

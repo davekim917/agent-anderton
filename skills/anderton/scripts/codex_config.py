@@ -17,6 +17,8 @@ import stat
 import sys
 import tempfile
 
+from system_path import resolve
+
 try:
     import tomllib
 except ImportError:
@@ -197,8 +199,15 @@ def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("listed", "setup"):
         print(__doc__, file=sys.stderr)
         return 2
-    # Not abspath, which drops a ".." without following the symbolic link before it. The shell and handoff.py follow it.
-    config, directory = os.path.join(os.getcwd(), sys.argv[2]), os.path.realpath(sys.argv[3])
+    named = sys.argv[3]
+    try:
+        directory = resolve(named)
+        named = sys.argv[2]
+        # The file itself may be a link, which setup refuses.
+        config = os.path.join(resolve(os.path.dirname(named)), os.path.basename(named))
+    except OSError as error:
+        print("codex-hooks: %s cannot be used (%s). Nothing was changed." % (named, error.strerror), file=sys.stderr)
+        return 1 if sys.argv[1] == "setup" else 2
     if sys.argv[1] == "setup":
         try:
             setup(config, directory)

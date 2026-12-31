@@ -118,6 +118,7 @@ for script in claim.sh check-claim.sh command-guard.sh command_guard.py codex-ho
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"
+[ -f "$root/skills/anderton/scripts/system_path.py" ] || fail "scripts/system_path.py must exist"
 
 # Wake pacing, post-compaction handoff re-read, wave batching, and cross-runtime self-polling timer ban in SKILL.md.
 skill_md="$root/skills/anderton/SKILL.md"

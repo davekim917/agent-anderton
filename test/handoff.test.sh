@@ -455,21 +455,38 @@ check_dotdot() {
 }
 assert_ok "a store under a symbolic link and .. is made and read where they lead" check_dotdot
 
-# The same with a directory before the second ".." that does not exist, which the system refuses to pass through.
-gap_db="$work/linked/alias/../missing/../gap-store/example.db"
-gap() { python3 -B "$scripts/handoff.py" "$1" --db="$gap_db" "${@:2}" 2>&1; }
-gap_before=$(gap status) && rc_gap=0 || rc_gap=$?
-gap upsert --role="Example role" --root="$empty_root" --claim-id=claim-example --id=example-item --kind=decision \
-  --title="Example gap item" >/dev/null || rc_gap=$?
-for gap_cmd in status show log export; do gap "$gap_cmd" > "$work/gap-$gap_cmd.out" || rc_gap=$?; done
-check_gap() {
-  [ "$rc_gap" -eq 0 ] && printf '%s\n' "$gap_before" | grep -qF "(not initialized)" &&
-    [ -f "$work/linked/real/gap-store/example.db" ] && [ ! -e "$work/linked/real/missing" ] && [ ! -e "$work/linked/gap-store" ] &&
-    grep -qF "Handoff DB: $gap_db (1 open, 0 blocked; updated " "$work/gap-status.out" &&
-    grep -qF "Example gap item" "$work/gap-show.out" && grep -qF "example-item" "$work/gap-log.out" &&
-    grep -qF "Example gap item" "$work/gap-export.out"
+# The system refuses a ".." after a directory that does not exist, and after a file, so no store is made elsewhere.
+: > "$work/linked/file"
+store_at() { # store_at <db> <command> [args...]: handoff.py on that store; sets out and rc
+  local store=$1 cmd=$2
+  shift 2
+  out=$(python3 -B "$scripts/handoff.py" "$cmd" --db="$store" "$@" 2>&1) && rc=0 || rc=$?
 }
-assert_ok "status, show, log and export read the store written through a directory that does not exist and .." check_gap
+refused_store() { # refused_store <db> <reason>: init and upsert fail with it
+  store_at "$1" init --role="Example role" --root="$empty_root" --claim-id=claim-example
+  [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -qF "$2" || return 1
+  store_at "$1" upsert --role="Example role" --root="$empty_root" --claim-id=claim-example --id=example-item --kind=decision --title=Example
+  [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -qF "$2"
+}
+gap_db="$work/linked/alias/../missing/../gap-store/example.db"
+check_gap() {
+  refused_store "$gap_db" "No such file or directory" || return 1
+  store_at "$gap_db" status
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qF "(not initialized)" &&
+    [ ! -e "$work/linked/real/gap-store" ] && [ ! -e "$work/linked/real/missing" ] && [ ! -e "$work/linked/gap-store" ]
+}
+assert_ok "a store under a missing directory and .. is refused, made nowhere, and reads as not initialized" check_gap
+file_db="$work/linked/file/../file-store/example.db"
+check_file() {
+  local cmd
+  refused_store "$file_db" "Not a directory" || return 1
+  for cmd in status show log export; do
+    store_at "$file_db" "$cmd"
+    [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -qF "Not a directory" || return 1
+  done
+  [ ! -e "$work/linked/file-store" ]
+}
+assert_ok "a store under a file and .. is refused by every command and made nowhere" check_file
 
 # 9. Killing only the handoff.sh wrapper while handoff.py waits on SQLite keeps the repo lock held until Python exits.
 lock_repo="$work/lock-race-repo"

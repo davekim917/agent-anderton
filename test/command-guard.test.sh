@@ -1657,9 +1657,10 @@ done
 run_setup CODEX_HOME="$work/no-codex-home" ANDERTON_HANDOFF_DIR="$work/no-codex-home/config.toml"
 check "and makes no Codex home for one that would be config.toml" \
   eval '[ "$status" -eq 1 ] && contains "a file setup manages" "$out" && [ ! -e "$work/no-codex-home" ]'
-: > "$work/blocker"
-setup_dir="$work/blocker/handoff"
-refuses "a handoff directory whose parent is a file" "could not be created"
+mkdir "$work/sealed"
+chmod 0500 "$work/sealed"
+setup_dir="$work/sealed/handoff"
+refuses "a handoff directory it cannot make" "could not be created"
 setup_dir=$plain_dir
 
 # claim.sh from a Codex thread, with codex-worker.py standing in for the Codex daemon.
@@ -1727,10 +1728,30 @@ check "codex-hooks.sh setup lists and makes the directory a symbolic link and ..
   eval '[ "$status" -eq 0 ] && contains "writable_roots = [\"$work/real/store\"]" "$(cat "$setup_config")" && [ -d "$work/real/store" ] && [ ! -e "$work/store" ]'
 hint_claim
 check "and a Codex claim that names it the same way prints no hint" eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
-setup_dir="$work/alias/../missing/../store"
-hint_claim
-check "nor one that names it through a directory that does not exist" \
-  eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
+# The system refuses a ".." after a missing directory or a file, so setup and the claim do too.
+rm -rf "$work/real/store"
+: > "$work/file"
+printf '[features]\nhooks = false\n[sandbox_workspace_write]\nwritable_roots = ["%s", "%s"]\n' "$work/real/store" "$work/store" > "$setup_config"
+rm -f "$setup_home/hooks.json"
+before=$(cksum < "$setup_config")
+while IFS='|' read -r setup_dir why; do
+  run_setup
+  check "codex-hooks.sh setup refuses ${setup_dir#"$work/"}, changing nothing" \
+    eval '[ "$status" -eq 1 ] && contains "$setup_dir cannot be used ($why)" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] &&
+      [ ! -e "$setup_home/hooks.json" ] && [ ! -e "$work/real/store" ] && [ ! -e "$work/real/missing" ] && [ ! -e "$work/store" ]'
+  set +e
+  out=$(python3 -B "$scripts/codex_config.py" listed "$setup_config" "$setup_dir" 2>/dev/null); status=$?
+  set -e
+  check "and its lookup answers that it cannot tell" eval '[ "$status" -eq 2 ] && [ -z "$out" ]'
+  hint_claim
+  check "and a Codex claim stands, with the reason and no entry to add" \
+    eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "$setup_dir cannot be used ($why)" "$out" &&
+      contains "could not be looked up for Codex" "$out" && ! contains "writable_roots = " "$out" && [ ! -e "$work/real/store" ] && [ ! -e "$work/store" ]'
+done <<EOF
+$work/alias/../missing/../store|No such file or directory
+$work/file/../store|Not a directory
+$work/file/store|Not a directory
+EOF
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures command-guard check(s) failed"

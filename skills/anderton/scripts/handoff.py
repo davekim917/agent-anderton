@@ -17,6 +17,8 @@ import sys
 import time
 from urllib.parse import quote
 
+from system_path import resolve
+
 SCHEMA_VERSION = "1"
 VALID_KINDS = ("work", "decision", "job", "script")
 ACTIVE_STATUSES = ("open", "blocked")
@@ -66,7 +68,7 @@ def utc_now():
 
 def mtime_utc(path):
     return datetime.datetime.fromtimestamp(
-        os.path.getmtime(os.path.realpath(path)), datetime.timezone.utc
+        os.path.getmtime(path), datetime.timezone.utc
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -91,10 +93,8 @@ def validate_iso_timestamp(value):
 
 
 def path_is_regular_file(path):
-    # Every use of a path here resolves it first: the system refuses a ".." after a directory that does not exist, so
-    # a store made at the resolved path would otherwise read as absent.
     try:
-        st = os.stat(os.path.realpath(path))
+        st = os.stat(path)
     except FileNotFoundError:
         return False
     except OSError as error:
@@ -107,7 +107,6 @@ def path_is_regular_file(path):
 
 
 def tighten_permissions(db_path):
-    db_path = os.path.realpath(db_path)
     for suffix in ("", "-wal", "-shm"):
         target = f"{db_path}{suffix}"
         try:
@@ -131,7 +130,7 @@ def is_locked_error(error):
 
 def open_rw(db_path):
     os.umask(0o077)
-    db_path = os.path.realpath(db_path)
+    db_path = resolve(db_path)
     os.makedirs(os.path.dirname(db_path), mode=0o700, exist_ok=True)
     # Fail before opening or mutating WAL state if an existing file cannot be locked down to 0600.
     tighten_permissions(db_path)
@@ -156,7 +155,7 @@ def open_rw(db_path):
 
 
 def open_ro(db_path):
-    quoted = quote(os.path.realpath(db_path), safe="/")
+    quoted = quote(resolve(db_path), safe="/")
     conn = sqlite3.connect(
         f"file:{quoted}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000.0, isolation_level=None
     )
