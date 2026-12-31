@@ -1675,6 +1675,13 @@ file/store|Not a directory|file/store
 file/.|Not a directory|file
 EOF
 chmod 0700 "$work/sealed"
+for mode in 0500 0600; do
+  chmod "$mode" "$work/sealed"
+  run_setup ANDERTON_HANDOFF_DIR="$work/sealed"
+  check "codex-hooks.sh setup refuses an existing handoff directory of mode $mode, changing nothing" \
+    eval '[ "$status" -eq 1 ] && contains "since $work/sealed is not writable" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ]'
+done
+chmod 0700 "$work/sealed"
 check "and makes nothing where they lead" eval '[ -z "$(ls -A "$work/sealed")" ] && [ -z "$(ls -A "$work/linked")" ]'
 setup_dir=$plain_dir
 

@@ -172,6 +172,8 @@ def setup(config, named):
     needed = named
     try:
         os.makedirs(needed, exist_ok=True)
+        if not os.access(named, os.W_OK | os.X_OK):
+            fail(config, directory, "was not edited, since %s is not writable." % named)
         needed = home
         os.makedirs(needed, exist_ok=True)
     except OSError as error:
