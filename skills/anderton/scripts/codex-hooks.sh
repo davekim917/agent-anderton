@@ -139,8 +139,8 @@ read_existing_hooks() {
     elif has("hooks") and (.hooks | type) != "object" then error("hooks must be an object")
     elif (.hooks // {}) | has("PreToolUse") and (.PreToolUse | type) != "array" then error("hooks.PreToolUse must be an array")
     elif any(.hooks.PreToolUse[]?; type != "object" or
-      (has("hooks") and ((.hooks | type) != "array" or any(.hooks[]; type != "object"))))
-      then error("hooks.PreToolUse must hold objects whose hooks are arrays of objects")
+      (.hooks | type) != "array" or any(.hooks[]; type != "object"))
+      then error("hooks.PreToolUse must hold objects, each with an array of objects under hooks")
     else . end
   ' "$file" 2>/dev/null || die "$file is not valid Codex hooks.json."
 }
@@ -189,13 +189,12 @@ register() {
 setup() {
   [ $# -eq 0 ] || die "usage: codex-hooks.sh setup"
   local handoff_dir=${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}
-  # What register would refuse is refused before config.toml changes; codex_config.py makes the handoff directory before
-  # it writes.
+  # What register would refuse is refused before config.toml changes; codex_config.py makes the Codex home and
+  # the handoff directory before it writes.
   require_jq
   validate_checkout_guard "$scripts_dir"
   guard_command "$scripts_dir" >/dev/null
   read_existing_hooks >/dev/null
-  mkdir -p "$codex_home" || die "could not create $codex_home."
   python3 -B "$scripts_dir/codex_config.py" setup "$config" "$handoff_dir" || exit 1
   register
   echo "Restart Codex to load these, and approve hook trust when it prompts."

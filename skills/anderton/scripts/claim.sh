@@ -597,12 +597,12 @@ if [ "$provider" = codex ] && [ -z "$rebind" ]; then
   handoff_dir=${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}
   handoff_why="" handoff_listed=0
   handoff_entry=$(python3 -B "$anderton_scripts/codex_config.py" listed "$codex_home/config.toml" "$handoff_dir") || handoff_listed=$?
-  if [ "$handoff_listed" -gt 1 ]; then
+  if [ "$handoff_listed" = 3 ]; then
+    handoff_why="is in writable_roots in $codex_home/config.toml but not writable here: Codex reads that file when it starts, so restart it if the entry is newer, or fix the directory's permissions"
+  elif [ "$handoff_listed" -gt 1 ]; then
     handoff_why="could not be looked up in writable_roots in $codex_home/config.toml, which takes Python 3.11 or later and a file that parses; unless it is there, each handoff update under Codex's workspace-write sandbox needs an approval"
   elif [ "$handoff_listed" = 1 ]; then
     handoff_why="is not in writable_roots in $codex_home/config.toml, so under Codex's workspace-write sandbox each handoff update needs an approval"
-  elif [ ! -d "$handoff_dir" ] || [ ! -w "$handoff_dir" ] || [ ! -x "$handoff_dir" ]; then
-    handoff_why="is in writable_roots in $codex_home/config.toml but not writable here: Codex reads that file when it starts, so restart it if the entry is newer, or fix the directory's permissions"
   fi
   if [ -n "$handoff_why" ]; then
     echo "The handoff directory $handoff_dir $handoff_why. The entry, next to any writable_roots already there:

@@ -3,7 +3,8 @@
 [sandbox_workspace_write] writable_roots.
 
 usage: codex_config.py listed <config.toml> <directory>
-         prints the entry to add; exits 0 when it is there, 1 when not, 2 when that cannot be told
+         prints the entry to add; exits 0 when it is there and the directory is writable, 1 when it is not there,
+         2 when that cannot be told, 3 when it is there and the directory is not writable
        codex_config.py setup <config.toml> <directory>
          makes the directory and adds what is missing; codex-hooks.sh setup runs it
 """
@@ -99,6 +100,14 @@ def edited(candidates, wanted):
 
 
 def setup(config, directory):
+    home = os.path.dirname(config)
+    for managed in (config, os.path.join(home, "hooks.json")):
+        managed = os.path.realpath(managed)
+        if os.path.commonpath([managed, directory]) == managed:
+            sys.exit(
+                "codex-hooks: the handoff directory %s is, or is under, %s, a file setup manages. Nothing was changed. "
+                "Set ANDERTON_HANDOFF_DIR to a directory of its own." % (directory, managed)
+            )
     if tomllib is None:
         fail(config, directory, "can be edited safely only with Python 3.11 or later (tomllib), and python3 is %d.%d."
              % sys.version_info[:2])
@@ -137,7 +146,7 @@ def setup(config, directory):
     roots = roots_in(settings)
     if roots is None:
         fail(config, directory, "has a [sandbox_workspace_write] writable_roots that is not a list of paths.")
-    if not any(covers(root, directory, os.path.dirname(config)) for root in roots):
+    if not any(covers(root, directory, home) for root in roots):
         settings = copy.deepcopy(settings)
         settings.setdefault("sandbox_workspace_write", {})["writable_roots"] = [directory] + roots
         text = edited(with_root(text, eol, json.dumps(directory, ensure_ascii=False)), settings)
@@ -147,16 +156,19 @@ def setup(config, directory):
 
     # Codex's sandbox can make a directory writable only where there is one, so nothing is written without it.
     umask = os.umask(0o077)
+    needed = home
     try:
-        os.makedirs(directory, exist_ok=True)
+        os.makedirs(needed, exist_ok=True)
+        needed = directory
+        os.makedirs(needed, exist_ok=True)
     except OSError as error:
-        why = "is not a directory" if os.path.exists(directory) else "could not be created (%s)" % error.strerror
-        fail(config, directory, "was not edited, since %s %s." % (directory, why))
+        why = "is not a directory" if os.path.exists(needed) else "could not be created (%s)" % error.strerror
+        fail(config, directory, "was not edited, since %s %s." % (needed, why))
     finally:
         os.umask(umask)
 
     if done:
-        handle, temporary = tempfile.mkstemp(prefix=".config.toml.", dir=os.path.dirname(config))
+        handle, temporary = tempfile.mkstemp(prefix=".config.toml.", dir=home)
         try:
             with os.fdopen(handle, "wb") as target:
                 target.write(text.encode("utf-8"))
@@ -197,7 +209,9 @@ def main():
     if tomllib is None:
         return 2
     try:
-        return 0 if listed(config, directory) else 1
+        if not listed(config, directory):
+            return 1
+        return 0 if os.path.isdir(directory) and os.access(directory, os.W_OK | os.X_OK) else 3
     except (OSError, ValueError):
         return 2
 

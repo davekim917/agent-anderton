@@ -448,12 +448,28 @@ ln -s real/deep "$work/linked/alias"
 dotdot_db="$work/linked/alias/../store/example.db"
 python3 -B "$scripts/handoff.py" init --db="$dotdot_db" --role="Example role" --root="$empty_root" --scope= \
   --legacy-md="$work/linked/none.md" --claim-id=claim-example >/dev/null 2>&1 && rc_dotdot=0 || rc_dotdot=$?
-dotdot_status=$(python3 -B "$scripts/handoff.py" status --db="$dotdot_db" 2>&1) || true
+dotdot_status=$(python3 -B "$scripts/handoff.py" status --db="$dotdot_db" 2>&1) && rc_dotdot_status=0 || rc_dotdot_status=$?
 check_dotdot() {
   [ "$rc_dotdot" -eq 0 ] && [ -f "$work/linked/real/store/example.db" ] && [ ! -e "$work/linked/store" ] &&
-    ! printf '%s\n' "$dotdot_status" | grep -q "not initialized\|unable to open"
+    [ "$rc_dotdot_status" -eq 0 ] && printf '%s\n' "$dotdot_status" | grep -qF "Handoff DB: $dotdot_db (0 open, 0 blocked; updated "
 }
 assert_ok "a store under a symbolic link and .. is made and read where they lead" check_dotdot
+
+# The same with a directory before the second ".." that does not exist, which the system refuses to pass through.
+gap_db="$work/linked/alias/../missing/../gap-store/example.db"
+gap() { python3 -B "$scripts/handoff.py" "$1" --db="$gap_db" "${@:2}" 2>&1; }
+gap_before=$(gap status) && rc_gap=0 || rc_gap=$?
+gap upsert --role="Example role" --root="$empty_root" --claim-id=claim-example --id=example-item --kind=decision \
+  --title="Example gap item" >/dev/null || rc_gap=$?
+for gap_cmd in status show log export; do gap "$gap_cmd" > "$work/gap-$gap_cmd.out" || rc_gap=$?; done
+check_gap() {
+  [ "$rc_gap" -eq 0 ] && printf '%s\n' "$gap_before" | grep -qF "(not initialized)" &&
+    [ -f "$work/linked/real/gap-store/example.db" ] && [ ! -e "$work/linked/real/missing" ] && [ ! -e "$work/linked/gap-store" ] &&
+    grep -qF "Handoff DB: $gap_db (1 open, 0 blocked; updated " "$work/gap-status.out" &&
+    grep -qF "Example gap item" "$work/gap-show.out" && grep -qF "example-item" "$work/gap-log.out" &&
+    grep -qF "Example gap item" "$work/gap-export.out"
+}
+assert_ok "status, show, log and export read the store written through a directory that does not exist and .." check_gap
 
 # 9. Killing only the handoff.sh wrapper while handoff.py waits on SQLite keeps the repo lock held until Python exits.
 lock_repo="$work/lock-race-repo"

@@ -1630,7 +1630,7 @@ refuses "to edit without tomllib" "Python 3.11 or later"
 unset PYTHONPATH
 before=$(cksum < "$setup_config")
 for malformed in '{"hooks":[]}' '{"hooks":{"PreToolUse":["example"]}}' '{"hooks":{"PreToolUse":[{"hooks":["example"]}]}}' \
-  '{"hooks":{"PreToolUse":[{"hooks":"invalid"}]}}' '{} {}'; do
+  '{"hooks":{"PreToolUse":[{"hooks":"invalid"}]}}' '{"hooks":{"PreToolUse":[{"matcher":"Bash"}]}}' '{} {}'; do
   printf '%s\n' "$malformed" > "$setup_home/hooks.json"
   run_setup
   check "codex-hooks.sh setup refuses hooks.json holding $malformed before it changes config.toml" \
@@ -1649,6 +1649,14 @@ for ending in / // /. /.//; do
     eval '[ "$status" -eq 1 ] && contains "is a symbolic link" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ]'
 done
 plain_dir=$setup_dir
+for managed in hooks.json config.toml hooks.json/handoff ../codex-setup-home/hooks.json; do
+  run_setup ANDERTON_HANDOFF_DIR="$setup_home/$managed"
+  check "codex-hooks.sh setup refuses the handoff directory $managed in the Codex home, changing nothing" \
+    eval '[ "$status" -eq 1 ] && contains "a file setup manages" "$out" && [ "$(cksum < "$setup_config")" = "$before" ] && [ ! -e "$setup_home/hooks.json" ]'
+done
+run_setup CODEX_HOME="$work/no-codex-home" ANDERTON_HANDOFF_DIR="$work/no-codex-home/config.toml"
+check "and makes no Codex home for one that would be config.toml" \
+  eval '[ "$status" -eq 1 ] && contains "a file setup manages" "$out" && [ ! -e "$work/no-codex-home" ]'
 : > "$work/blocker"
 setup_dir="$work/blocker/handoff"
 refuses "a handoff directory whose parent is a file" "could not be created"
@@ -1719,6 +1727,10 @@ check "codex-hooks.sh setup lists and makes the directory a symbolic link and ..
   eval '[ "$status" -eq 0 ] && contains "writable_roots = [\"$work/real/store\"]" "$(cat "$setup_config")" && [ -d "$work/real/store" ] && [ ! -e "$work/store" ]'
 hint_claim
 check "and a Codex claim that names it the same way prints no hint" eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
+setup_dir="$work/alias/../missing/../store"
+hint_claim
+check "nor one that names it through a directory that does not exist" \
+  eval '[ "$status" -eq 0 ] && contains "Run handoff.sh show." "$out" && ! contains "writable_roots" "$out"'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures command-guard check(s) failed"
