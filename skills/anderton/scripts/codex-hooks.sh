@@ -18,6 +18,8 @@ set -euo pipefail
 
 scripts_dir=$(cd "$(dirname "$0")" && pwd -P)
 codex_home="${CODEX_HOME:-$HOME/.codex}"
+# With a trailing slash, -L would test the directory a link points to rather than the link.
+codex_home=${codex_home%/}
 file="$codex_home/hooks.json"
 config="$codex_home/config.toml"
 guard_timeout=15
@@ -128,6 +130,8 @@ read_existing_hooks() {
     if type != "object" then error("top-level value must be an object")
     elif has("hooks") and (.hooks | type) != "object" then error("hooks must be an object")
     elif (.hooks // {}) | has("PreToolUse") and (.PreToolUse | type) != "array" then error("hooks.PreToolUse must be an array")
+    elif any(.hooks.PreToolUse[]?; type != "object" or ((.hooks | type) == "array" and any(.hooks[]; type != "object")))
+      then error("hooks.PreToolUse must hold objects")
     else . end
   ' "$file" 2>/dev/null || die "$file is not valid Codex hooks.json."
 }
@@ -181,6 +185,7 @@ setup() {
   validate_checkout_guard "$scripts_dir"
   guard_command "$scripts_dir" >/dev/null
   read_existing_hooks >/dev/null
+  [ ! -e "$handoff_dir" ] || [ -d "$handoff_dir" ] || die "$handoff_dir is not a directory."
   mkdir -p "$codex_home" || die "could not create $codex_home."
   python3 -B "$scripts_dir/codex_config.py" setup "$config" "$handoff_dir" || exit 1
   # Codex's sandbox can make a directory writable only where there is one.

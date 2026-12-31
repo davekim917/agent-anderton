@@ -35,8 +35,6 @@ def fail(config, directory, reason):
 
 def covers(root, directory, home):
     """Whether Codex would let a command write in directory because of root, which it reads relative to its home."""
-    if not isinstance(root, str):
-        return False
     if root == "~" or root.startswith("~/"):
         root = os.path.expanduser("~") + root[1:]
     root = os.path.realpath(os.path.join(home, root))
@@ -46,15 +44,14 @@ def covers(root, directory, home):
 def roots_in(settings):
     table = settings.get("sandbox_workspace_write", {})
     roots = table.get("writable_roots", []) if isinstance(table, dict) else None
-    return roots if isinstance(roots, list) else None
+    return roots if isinstance(roots, list) and all(isinstance(root, str) for root in roots) else None
 
 
 def listed(config, directory):
-    try:
-        with open(config, encoding="utf-8", newline="") as source:
-            text = source.read()
-    except FileNotFoundError:
+    if not os.path.isfile(config):
         return False
+    with open(config, encoding="utf-8", newline="") as source:
+        text = source.read()
     if tomllib is None:
         # Only a hint rests on this answer, so without a parser the path in quotes on an uncommented line will do.
         lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
@@ -140,7 +137,7 @@ def setup(config, directory):
 
     roots = roots_in(settings)
     if roots is None:
-        fail(config, directory, "has a [sandbox_workspace_write] writable_roots that is not a list.")
+        fail(config, directory, "has a [sandbox_workspace_write] writable_roots that is not a list of paths.")
     if not any(covers(root, directory, os.path.dirname(config)) for root in roots):
         settings = copy.deepcopy(settings)
         settings.setdefault("sandbox_workspace_write", {})["writable_roots"] = [directory] + roots
@@ -179,7 +176,8 @@ def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("listed", "setup"):
         print(__doc__, file=sys.stderr)
         return 2
-    config, directory = os.path.abspath(sys.argv[2]), os.path.abspath(sys.argv[3])
+    # Not abspath, which would drop a ".." after a symbolic link that the shell follows.
+    config, directory = os.path.join(os.getcwd(), sys.argv[2]), os.path.abspath(sys.argv[3])
     if sys.argv[1] == "setup":
         try:
             setup(config, directory)

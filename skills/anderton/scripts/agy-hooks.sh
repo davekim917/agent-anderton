@@ -372,7 +372,7 @@ check() {
       fi
       path="$workspace/$root/hooks.json"
       [ -e "$path" ] || [ -L "$path" ] || continue
-      if [ -L "$path" ] || ! jq -e --arg key "$key" --arg inbox "$inbox_key" 'type == "object" and (has($key) or has($inbox) or has("herdr") or has("termrover") or has("agent-memory") or has("host-memory")) | not' "$path" >/dev/null 2>&1; then
+      if [ -L "$path" ] || ! jq -es --arg key "$key" --arg inbox "$inbox_key" 'length == 1 and (.[0] | type == "object" and (has($key) or has($inbox) or has("herdr") or has("termrover") or has("agent-memory") or has("host-memory") | not))' "$path" >/dev/null 2>&1; then
         die "$path could override the guard's registration (a link, unreadable, or naming $key, $inbox_key, herdr, termrover, agent-memory or host-memory)."
       fi
     done

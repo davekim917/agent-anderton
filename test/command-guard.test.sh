@@ -1613,6 +1613,8 @@ check "codex-hooks.sh setup says when a named permission profile makes Codex ign
 
 printf 'sandbox_workspace_write = { writable_roots = ["/example/cache"] }\n[features]\nhooks = true\n' | new_setup_home
 refuses "an inline table it cannot edit" "in a form this cannot edit"
+printf '[features]\nhooks = true\n[sandbox_workspace_write]\nwritable_roots = [42]\n' | new_setup_home
+refuses "a writable_roots that holds something other than paths" "is not a list of paths"
 printf '[features\nhooks = true\n' | new_setup_home
 refuses "a config.toml that is not valid TOML" "is not valid TOML"
 printf '[features]\nhooks = false\n' | new_setup_home
@@ -1627,10 +1629,22 @@ export PYTHONPATH="$work/no-tomllib"
 refuses "to edit without tomllib" "Python 3.11 or later"
 unset PYTHONPATH
 before=$(cksum < "$setup_config")
-printf '{"hooks":[]}\n' > "$setup_home/hooks.json"
+for malformed in '{"hooks":[]}' '{"hooks":{"PreToolUse":["example"]}}' '{"hooks":{"PreToolUse":[{"hooks":["example"]}]}}'; do
+  printf '%s\n' "$malformed" > "$setup_home/hooks.json"
+  run_setup
+  check "codex-hooks.sh setup refuses hooks.json holding $malformed before it changes config.toml" \
+    eval '[ "$status" -eq 1 ] && contains "not valid Codex hooks.json" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
+done
+rm -f "$setup_home/hooks.json"
+: > "$setup_dir"
 run_setup
-check "codex-hooks.sh setup refuses a malformed hooks.json before it changes config.toml" \
-  eval '[ "$status" -eq 1 ] && contains "not valid Codex hooks.json" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
+check "codex-hooks.sh setup refuses a handoff directory that is a file before it changes config.toml" \
+  eval '[ "$status" -eq 1 ] && contains "$setup_dir is not a directory" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
+rm -f "$setup_dir"
+ln -s "$setup_home" "$work/linked-setup-home"
+run_setup CODEX_HOME="$work/linked-setup-home/"
+check "codex-hooks.sh setup refuses a Codex home that is a symbolic link, named with a trailing slash" \
+  eval '[ "$status" -eq 1 ] && contains "is a symbolic link" "$out" && [ "$(cksum < "$setup_config")" = "$before" ]'
 
 # claim.sh from a Codex thread, with codex-worker.py standing in for the Codex daemon.
 hint_scripts="$work/hint/scripts"
@@ -1658,8 +1672,7 @@ before=$(cksum < "$setup_config")
 hint_claim
 check "a Codex claim names the writable_roots entry and codex-hooks.sh setup when the handoff directory is not listed" \
   eval '[ "$status" -eq 0 ] && contains "claimed by Codex thread" "$out" && contains "$setup_dir is not in writable_roots in $setup_config" "$out" &&
-    contains "[sandbox_workspace_write]
-writable_roots = [\"$setup_dir\"]" "$out" && contains "CODEX_HOME=$setup_home ANDERTON_HANDOFF_DIR=$setup_dir $hint_scripts/codex-hooks.sh setup" "$out"'
+    contains "[sandbox_workspace_write]" "$out" && contains "writable_roots = [\"$setup_dir\"]" "$out" && contains "CODEX_HOME=$setup_home ANDERTON_HANDOFF_DIR=$setup_dir $hint_scripts/codex-hooks.sh setup" "$out"'
 check "and leaves config.toml alone" [ "$(cksum < "$setup_config")" = "$before" ]
 hint_claim --rebind
 check "a rebind does not repeat the hint" eval '[ "$status" -eq 0 ] && ! contains "writable_roots" "$out"'

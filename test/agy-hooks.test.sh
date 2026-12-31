@@ -498,6 +498,8 @@ for memory in agent-memory host-memory; do
   jq -nc --arg k "$memory" '{($k): {enabled: false}}' > "$work/wt/.agent/hooks.json"
   refused "and one that would replace the $memory entry" "could override" --workspace "$work/wt"
 done
+printf '{"agent-memory":{"enabled":false}} {}' > "$work/wt/.agent/hooks.json"
+refused "and one that names an entry in the first of two JSON values" "could override" --workspace "$work/wt"
 rm "$work/wt/.agent/hooks.json"
 hooks check --workspace "$work/wt"
 check "and accepts that workspace once it names neither entry" [ "$status" -eq 0 ]

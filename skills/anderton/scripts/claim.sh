@@ -598,7 +598,7 @@ if [ "$provider" = codex ] && [ -z "$rebind" ]; then
   handoff_why=""
   if ! handoff_entry=$(python3 -B "$anderton_scripts/codex_config.py" listed "$codex_home/config.toml" "$handoff_dir"); then
     handoff_why="is not in writable_roots in $codex_home/config.toml, so under Codex's workspace-write sandbox each handoff update needs an approval"
-  elif [ ! -d "$handoff_dir" ] || [ ! -w "$handoff_dir" ]; then
+  elif [ ! -d "$handoff_dir" ] || [ ! -w "$handoff_dir" ] || [ ! -x "$handoff_dir" ]; then
     handoff_why="is in writable_roots in $codex_home/config.toml but not writable here: Codex reads that file when it starts, so restart it if the entry is newer, or fix the directory's permissions"
   fi
   if [ -n "$handoff_why" ]; then
