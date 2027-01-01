@@ -176,7 +176,7 @@ while read -r url rule; do
   refused "$url is refused by the deny rule $rule" "deny rule '$rule'"
 done <<'URLS'
 https://github.com/example-org/denied-repo.git example-org/denied-repo
-https://user:secret@GitHub.com/Example-Org/Denied-Repo/ example-org/denied-repo
+https://user:test@GitHub.com/Example-Org/Denied-Repo/ example-org/denied-repo
 git@github.com:Example-Org/Denied-Repo.git example-org/denied-repo
 ssh://git@github.com/example-org/denied-repo example-org/denied-repo
 ssh://git@ssh.github.com:443/Other-Org/anything.git other-org/*
