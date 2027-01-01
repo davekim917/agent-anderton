@@ -140,6 +140,7 @@ mkdir -p "$mailbox"
 codex_sid="019a0000-0000-7000-8000-000000000001"
 pending="$CLAUDE_CONFIG_DIR/anderton/$key.$codex_sid.pending"
 reported="$CLAUDE_CONFIG_DIR/anderton/$key.$codex_sid.reported"
+digest_dir="$CLAUDE_CONFIG_DIR/anderton/$key.digest"
 codex_home="$work/codex-home"
 mkdir -p "$codex_home"
 
@@ -186,7 +187,7 @@ run_codex_watch_until() { # run_codex_watch_until <max_tries> <check_fn> [env...
 }
 
 reset_state() {
-  rm -rf "$pending" "$reported" "$CLAUDE_CONFIG_DIR/anderton/$key.blocked" \
+  rm -rf "$pending" "$reported" "$digest_dir" "$CLAUDE_CONFIG_DIR/anderton/$key.blocked" \
     "$CLAUDE_CONFIG_DIR/anderton/$key.$codex_sid.blocked" \
     "$CLAUDE_CONFIG_DIR/anderton/$key.codex-probe" \
     "$CLAUDE_CONFIG_DIR/anderton/$key.finished-probe" \
@@ -744,7 +745,57 @@ printf '=== already-held (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
 printf '=== already-held (waiting on approval)\n' > "$reported"
 put_peer "gate-peer" "GATE-PEER-TEXT"
 run_codex_watch_until 40 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
-assert_ok "(l) already-reported blocked session still prevents starting slow custom probe" check_l_gated
+assert_ok "(l) already-reported blocker with a pending peer defers the custom probe" check_l_gated
+assert_ok "(l) deferring the custom probe delivers the pending peer" grep -qF "GATE-PEER-TEXT" "$pending/message"
+
+for blocker in 'Anderton example-lead (agy hook or agent configuration changed since it claimed the role)' \
+  'example-worker (waiting on approval)'; do
+  reset_state
+  rm -f "$work/gate-probe.ran"
+  write_codex_claim "$(jq -nc --arg c "$work/gate-probe.sh" '{command:$c, every:60}')"
+  printf '=== %s\n' "$blocker" > "$FAKE_BLOCKED_FILE"
+  cp "$FAKE_BLOCKED_FILE" "$reported"
+  run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+  assert_ok "(l) quiet tick with already-reported $blocker runs the custom probe" test -e "$work/gate-probe.ran"
+  assert_ok "(l) the custom probe's output is delivered" grep -qF "GATE-CUSTOM-NEWS" "$pending/message"
+  assert_ok "(l) the blocker is not included in that notice" test ! -s "$pending/blocked"
+  assert_ok "(l) the blocker stays reported" cmp -s "$FAKE_BLOCKED_FILE" "$reported"
+done
+
+reset_state
+rm -f "$work/gate-probe.ran"
+write_codex_claim "$(jq -nc --arg c "$work/gate-probe.sh" '{command:$c, every:60}')"
+printf '=== example-worker (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
+cp "$FAKE_BLOCKED_FILE" "$reported"
+printf 'GATE-FAST-PROBE-NEWS\n' > "$FAKE_FINISHED_OUT"
+run_codex_watch_until 100 pending_ready ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(l) already-reported blocker with fast-probe news defers the custom probe" check_l_gated
+assert_ok "(l) deferring the custom probe delivers the fast-probe news" grep -qF "GATE-FAST-PROBE-NEWS" "$pending/message"
+
+reset_state
+write_codex_claim null
+printf 'GATE-DEFERRED-DIGEST-NEWS\n' > "$FAKE_FINISHED_OUT"
+gate_digest_ready() { [ -s "$digest_dir/since" ] && [ -d "$digest_dir/probes/finished/run" ]; }
+run_codex_watch_until 100 gate_digest_ready ANDERTON_DIGEST_EVERY=300 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(l) routine fast-probe news is deferred into a digest" gate_digest_ready
+rm -f "$FAKE_FINISHED_OUT" "$work/gate-probe.ran" "$work/slow-probe.ran"
+printf '=== example-worker (waiting on approval)\n' > "$FAKE_BLOCKED_FILE"
+cp "$FAKE_BLOCKED_FILE" "$reported"
+
+write_codex_claim "$(jq -nc --arg c "$work/gate-probe.sh" '{command:$c, every:60}')"
+gate_custom_deferred() { [ -d "$digest_dir/probes/custom/run" ]; }
+run_codex_watch_until 100 gate_custom_deferred ANDERTON_DIGEST_EVERY=300 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(l) an already-reported blocker leaves the custom probe runnable before the digest is due" \
+  test -e "$work/gate-probe.ran"
+assert_ok "(l) the custom probe's output joins the waiting digest" \
+  grep -qF "GATE-CUSTOM-NEWS" "$digest_dir/probes/custom/news"
+
+write_codex_claim "$(jq -nc --arg c "$work/slow-probe.sh" '{command:$c, every:60}')"
+rm -f "$CLAUDE_CONFIG_DIR/anderton/$key.probe/last"
+printf '1\n' > "$digest_dir/since"
+run_codex_watch_until 100 pending_ready ANDERTON_DIGEST_EVERY=300 ANDERTON_COALESCE_SEC=0 FAKE_NOTICE_ACK=0 || true
+assert_ok "(l) an overdue digest flushes with an already-reported blocker" grep -qF "GATE-DEFERRED-DIGEST-NEWS" "$pending/message"
+assert_ok "(l) the overdue digest is delivered before starting a slow custom probe" test ! -e "$work/slow-probe.ran"
 
 reset_state
 rm -f "$work/gate-probe.ran"

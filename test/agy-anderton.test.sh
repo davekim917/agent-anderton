@@ -162,13 +162,19 @@ herdr_env=(HERDR_ENV=1 HERDR_WORKSPACE_ID=w9 "HERDR_SOCKET_PATH=$tmp/herdr.sock"
 # stands in for the rest.
 mkdir -p "$tmp/plainbin"
 cp "$(command -v bash)" "$tmp/plainbin/agy"
-start_agy() { # start_agy [conversation]: starts one, holding that conversation open as agy does, by a lock in agy's
-  # presence folder named by its id; sets $agy_pid and $agy_jobs
+start_agy() { # start_agy [conversation [sibling]]: holds the supplied conversations open via their presence locks.
+  # Sets $agy_pid and $agy_jobs.
   agy_jobs=$(mktemp -d "$tmp/agy-jobs.XXXXXX")
   mkfifo "$agy_jobs/fifo"
   "$tmp/plainbin/agy" -c 'if [ -n "$2" ]; then exec 7> "$HOME/.gemini/antigravity-cli/presence/$2.lock"; fi
-    while read -r job < "$1/fifo"; do
-    bash "$job" > "$job.out" 2>&1 < "$job.in"; echo $? > "$job.st"; mv "$job.st" "$job.status"; done' agy "$agy_jobs" "${1:-}" &
+    if [ -n "$3" ]; then exec 8> "$HOME/.gemini/antigravity-cli/presence/$3.lock"; fi
+    exec 9<> "$1/fifo"
+    while IFS= read -r job <&9; do
+      case $job in
+        close-original) exec 7>&-; : > "$1/original-closed" ;;
+        *) bash "$job" > "$job.out" 2>&1 < "$job.in"; echo $? > "$job.st"; mv "$job.st" "$job.status" ;;
+      esac
+    done' agy "$agy_jobs" "${1:-}" "${2:-}" &
   agy_pid=$!
   agy_procs="$agy_procs $agy_pid"
 }
@@ -1404,6 +1410,110 @@ check "stale .watch pointing to another role's watch is never signaled and repla
   [ -n "$w" ] && [ "$w" != "$other_role_watch" ] && kill -0 "$w" 2>/dev/null &&
   [ "$(cat "${reload_record%.json}.watch.gen" 2>/dev/null)" = "$w" ]'
 kill -TERM -- "-$other_role_watch" 2>/dev/null || true
+
+# /swarm workers share the coordinator's agy PID. Herdr may already be reporting a worker when the coordinator claims.
+mkdir "$tmp/swarm-repo"
+cd "$tmp/swarm-repo"
+git init -q
+swarm_repo=$(pwd -P)
+start_agy conv-sample-coord conv-sample-worker
+agent_in w9:p97 agy idle conv-sample-worker "$swarm_repo" "$agy_pid"
+unverified_record=$(bash -c '. "$1/session-lib.sh" && holder_path "$2" unverified' holder "$scripts" "$swarm_repo")
+for tool_conv in conv-unheld ""; do
+  in_agy "$agy_jobs" "${herdr_env[@]}" HERDR_PANE_ID=w9:p97 ANDERTON_AGY_NAME=agy-unverified "ANTIGRAVITY_CONVERSATION_ID=$tool_conv" \
+    -- "$scripts/claim.sh" --project unverified
+  check "a multi-lock claim refuses ${tool_conv:-a missing conversation ID} without writing a claim" eval '
+    [ "$status" -eq 1 ] && [ ! -e "$unverified_record" ] &&
+    contains "this shell does not identify a held conversation, so no role was claimed."'
+done
+
+start_agy conv-coord conv-swarm-1
+swarm_env=("${herdr_env[@]}" HERDR_PANE_ID=w9:p96 ANDERTON_AGY_NAME=agy-swarm ANTIGRAVITY_CONVERSATION_ID=conv-coord)
+agent_in w9:p96 agy idle conv-swarm-1 "$swarm_repo" "$agy_pid"
+in_agy "$agy_jobs" "${swarm_env[@]}" -- "$scripts/claim.sh" --probe 'echo Example coordinator notice.' --digest-every 0
+swarm_record=$(bash -c '. "$1/session-lib.sh" && holder_record "$2" ""' holder "$scripts" "$swarm_repo")
+check "the swarm coordinator's claim records its conversation with both locks already open" eval '[ "$status" -eq 0 ] &&
+  [ "$(jq -r .agyConversation "$swarm_record")" = conv-coord ]'
+in_agy "$agy_jobs" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID= -- "$scripts/claim.sh"
+check "a re-claim without a conversation ID preserves the live coordinator's conversation" eval '
+  [ "$status" -eq 0 ] && [ "$(jq -r .agyConversation "$swarm_record")" = conv-coord ]'
+swarm_pending="${swarm_record%.json}.$(agy_id "$swarm_record").pending"
+check "the coordinator's watch stages a notice" eventually_slow grep -qsF "Example coordinator notice." "$swarm_pending/message"
+
+cp "$swarm_record" "$tmp/swarm-original.json"
+in_agy "$agy_jobs" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1 -- "$scripts/claim.sh"
+check "a swarm worker cannot re-claim the role while the coordinator's lock is open" eval '
+  [ "$status" -eq 3 ] && contains "is held by another conversation in this agy process." &&
+  [ "$(jq -r .agyConversation "$swarm_record")" = conv-coord ] && cmp -s "$tmp/swarm-original.json" "$swarm_record"'
+
+# Claims written by an earlier version can lack the conversation even when both locks are open.
+cp "$swarm_record" "$tmp/swarm-before-legacy.json"
+jq '.agyConversation = null' "$swarm_record" > "$swarm_record.fixture"
+mv "$swarm_record.fixture" "$swarm_record"
+listener_job "$agy_jobs" "$swarm_record" "example-legacy-ack" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1
+eventually_slow [ -e "$bg_job.status" ] || stop_listeners "$swarm_record" "$bg_job"
+check "an unassigned inbox with multiple open locks cannot record an ack or offer a notice" eval '
+  [ -e "$bg_job.status" ] && [ "$(cat "$bg_job.status")" -eq 0 ] &&
+  grep -qF "This conversation does not hold the inbox" "$bg_job.out" &&
+  [ ! -e "$swarm_pending/received-example-legacy-ack" ] &&
+  ! grep -qF "Example coordinator notice." "$bg_job.out"'
+mv "$tmp/swarm-before-legacy.json" "$swarm_record"
+
+listener_job "$agy_jobs" "$swarm_record" "example-empty-id-ack" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=
+eventually_slow [ -e "$bg_job.status" ] || stop_listeners "$swarm_record" "$bg_job"
+check "a listener without a conversation ID cannot acknowledge or offer notices with multiple locks open" eval '
+  [ -e "$bg_job.status" ] && [ "$(cat "$bg_job.status")" -eq 0 ] &&
+  grep -qF "This conversation does not hold the inbox" "$bg_job.out" &&
+  [ "$(jq -r .agyConversation "$swarm_record")" = conv-coord ] &&
+  [ ! -e "$swarm_pending/received-example-empty-id-ack" ] &&
+  ! grep -qF "Example coordinator notice." "$bg_job.out"'
+
+# An ack for a previous notice can arrive while the watch has a new notice waiting.
+listener_job "$agy_jobs" "$swarm_record" "example-previous-notice" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1
+eventually_slow [ -e "$bg_job.status" ] || stop_listeners "$swarm_record" "$bg_job"
+check "a swarm worker's listener cannot acknowledge or offer the coordinator's notices" eval '
+  [ -e "$bg_job.status" ] && [ "$(cat "$bg_job.status")" -eq 0 ] &&
+  grep -qF "This conversation does not hold the inbox" "$bg_job.out" &&
+  [ ! -e "$swarm_pending/received-example-previous-notice" ] &&
+  ! grep -qF "Example coordinator notice." "$bg_job.out"'
+
+listener_job "$agy_jobs" "$swarm_record" "" "${swarm_env[@]}"
+eventually_slow [ -e "$bg_job.status" ] || stop_listeners "$swarm_record" "$bg_job"
+check "the coordinator's listener delivers the notice while herdr reports a worker" eval '
+  [ -e "$bg_job.status" ] && [ "$(cat "$bg_job.status")" -eq 0 ] &&
+  grep -qF "Example coordinator notice." "$bg_job.out" && ! grep -qF "started in an earlier conversation" "$bg_job.out"'
+
+swarm_log="$HOME/.gemini/antigravity-cli/brain/conv-swarm-1/.system_generated/logs/transcript_full.jsonl"
+mkdir -p "$(dirname "$swarm_log")"
+printf '%s\n' '{"step_index":1,"type":"USER_INPUT","created_at":"2026-01-01T00:00:01Z","content":"Example request."}' \
+  '{"step_index":2,"type":"SYSTEM_MESSAGE","content":"Example worker wake."}' > "$swarm_log"
+printf '%s\n' '{"conversationId":"conv-swarm-1","hookEventName":"Stop","executionNum":0}' > "$tmp/swarm-stop.json"
+in_agy "$agy_jobs" --stdin "$tmp/swarm-stop.json" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1 -- "$scripts/watch.sh" --agy-stop
+check "a swarm worker can end its turn without asking for a listener or locking the role's timer" eval '
+  [ "$status" -eq 0 ] && [ "$out" = "{}" ] && [ ! -e "${swarm_record%.json}.oneshot-timer" ] &&
+  [ "$(jq -r .agyConversation "$swarm_record")" = conv-coord ]'
+
+for timer_args in '{"DurationSeconds":60}' '{"CronExpression":"*/5 * * * *"}'; do
+  printf '{"conversationId":"conv-swarm-1","toolCall":{"name":"schedule","args":%s}}\n' "$timer_args" > "$tmp/swarm-timer.json"
+  in_agy "$agy_jobs" --stdin "$tmp/swarm-timer.json" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1 -- "$scripts/watch.sh" --agy-timer-gate
+  check "the role's timer gate skips a swarm worker's $timer_args schedule" eval '[ "$status" -eq 0 ] && [ "$out" = "{}" ]'
+done
+
+# After /clear the original lock closes. The remaining conversation is now the replacement.
+printf '%s\n' close-original > "$agy_jobs/fifo"
+eventually_slow [ -e "$agy_jobs/original-closed" ]
+listener_job "$agy_jobs" "$swarm_record" "" "${swarm_env[@]}"
+eventually_slow [ -e "$bg_job.status" ] || stop_listeners "$swarm_record" "$bg_job"
+check "after /clear the original listener ends without reoffering the unacknowledged notice" eval '
+  [ -e "$bg_job.status" ] && [ "$(cat "$bg_job.status")" -eq 0 ] &&
+  grep -qF "started in an earlier conversation" "$bg_job.out" && ! grep -qF "Example coordinator notice." "$bg_job.out"'
+in_agy "$agy_jobs" --stdin "$tmp/swarm-stop.json" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1 -- "$scripts/watch.sh" --agy-stop
+check "after /clear Stop follows the replacement and asks it to start a listener" eval '
+  [ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r .decision)" = continue ] &&
+  contains "--agy-listen $swarm_record as a background task" && [ "$(jq -r .agyConversation "$swarm_record")" = conv-swarm-1 ]'
+in_agy "$agy_jobs" --stdin "$tmp/swarm-timer.json" "${swarm_env[@]}" ANTIGRAVITY_CONVERSATION_ID=conv-swarm-1 -- "$scripts/watch.sh" --agy-timer-gate
+check "after /clear the replacement is subject to the role's recurring timer gate" eval '
+  [ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r .decision)" = deny ]'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures agy-anderton check(s) failed"

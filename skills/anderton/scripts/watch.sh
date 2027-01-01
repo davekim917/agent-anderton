@@ -26,6 +26,19 @@ fi
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
+# A different conversation in the same agy belongs to a sibling while the claim's own lock is open.
+# Inbox access also requires both conversation IDs when the process has multiple conversations open.
+agy_conversation_conflicts() {
+  local claim_conv
+  claim_conv=$(jq -r '.agyConversation // empty' "$1" 2>/dev/null)
+  if [ "${3:-}" = inbox ] && { [ -z "$claim_conv" ] || [ -z "$2" ]; } &&
+    [[ $(agy_presence_ids "$ANDERTON_AGY_PID" "$(jq -r '.agyHome // empty' "$1" 2>/dev/null)" | sort -u) == *$'\n'* ]]; then
+    return 0
+  fi
+  [ -n "$claim_conv" ] && [ -n "$2" ] && [ "$2" != "$claim_conv" ] &&
+    agy_holds_conversation "$ANDERTON_AGY_PID" "$(jq -r '.agyHome // empty' "$1" 2>/dev/null)" "$claim_conv"
+}
+
 # --agy-listen <claim> [--ack <id>]: an agy Anderton's inbox listener, which that agy runs as one of its own background
 # tasks. It waits for the role's watch to stage a notice, offers it by printing it and ends; agy then hands what it
 # printed to the conversation, waking it if idle, and leaves the input box alone. Its output ends with the command that
@@ -35,7 +48,7 @@ fi
 # least once. Each listener registers in a file of its own (agy_listener_file plus its pid), with its pid, start time
 # and conversation, one per line, and takes no lock.
 agy_listen() {
-  local record=$1 ack=${2:-} key sid claim_id conv pending role id text offer by other n=0
+  local record=$1 ack=${2:-} key sid claim_id conv pending role id text offer by other inbox_refusal n=0
   [ -f "$record" ] && [ "$(record_provider "$record")" = agy ] || { echo "Not an agy Anderton's claim: $record."; return 2; }
   case $ack in *[!A-Za-z0-9-]*) echo "Not a notice id: $ack."; return 2 ;; esac
   role=$(claim_name "$record")
@@ -53,6 +66,11 @@ agy_listen() {
     fi
   fi
   conv=${ANTIGRAVITY_CONVERSATION_ID:-}
+  inbox_refusal="This conversation does not hold the inbox for $role. Do not start this listener again."
+  if agy_conversation_conflicts "$record" "$conv" inbox; then
+    echo "$inbox_refusal"
+    return 0
+  fi
   key=$(basename "$record" .json)
   pending="$holders/$key.$sid.pending"
   if [ -n "$ack" ] && [ -d "$pending" ]; then : > "$pending/received-$ack"; fi
@@ -88,7 +106,13 @@ agy_listen() {
         echo "The inbox listener ended: this agy session no longer holds $role. Do not start it again."
         return 0
       fi
-      if [ -n "$conv" ] && [ -n "${agy_session:-}" ] && [ "$agy_session" != "$conv" ]; then
+      if agy_conversation_conflicts "$record" "$conv" inbox; then
+        echo "$inbox_refusal"
+        return 0
+      fi
+      # While /swarm runs, herdr can report a worker's conversation alongside the claim's still-open one.
+      if [ -n "$conv" ] && [ -n "${agy_session:-}" ] && [ "$agy_session" != "$conv" ] &&
+        ! agy_holds_conversation "$ANDERTON_AGY_PID" "$(jq -r '.agyHome // empty' "$record" 2>/dev/null)" "$conv"; then
         echo "This inbox listener was started in an earlier conversation and has ended. In this conversation, $(agy_listener_start "$record")."
         return 0
       fi
@@ -151,6 +175,7 @@ agy_stop() {
     jq -e --arg pid "$ANDERTON_AGY_PID" --arg pane "${HERDR_PANE_ID:-}" --arg conv "$conv" '
       (.agyPid | tostring) == $pid or (.pane == $pane and .agyConversation == $conv)' "$r" >/dev/null 2>&1 || continue
     caller_matches_claim "$r" || continue
+    agy_conversation_conflicts "$r" "$conv" && continue
     # Its conversation resumed by this agy process: the claim follows it, and a watch starts for it. After /clear, the
     # claim follows the conversation the process has open, which a later resume opens.
     if [ "$(jq -r '.agyPid // empty' "$r")" != "$ANDERTON_AGY_PID" ]; then
@@ -184,7 +209,7 @@ if [ "${1:-}" = --agy-stop ]; then
 fi
 
 # --agy-timer-gate: agy's PreToolUse hook on schedule (registered under agent-anderton-agy-inbox). When this agy
-# session holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules
+# conversation holds an Anderton role whose claim has a --probe, refuses recurring CronExpression schedules
 # unconditionally, and requires an active, unlocked human USER_INPUT turn for one-shot DurationSeconds schedules
 # (refusing missing/unreadable logs, SYSTEM_MESSAGE wakes, and turns locked by Stop). Never prints "allow"; outputs
 # only {} or deny.
@@ -200,6 +225,7 @@ agy_timer_gate() {
     jq -e --arg pid "$ANDERTON_AGY_PID" --arg pane "${HERDR_PANE_ID:-}" --arg conv "$conv" '
       (.agyPid | tostring) == $pid or ($conv != "" and .pane == $pane and .agyConversation == $conv)' "$r" >/dev/null 2>&1 || continue
     caller_matches_claim "$r" || continue
+    agy_conversation_conflicts "$r" "$conv" && continue
     jq -e '(.probe.command // "") != ""' "$r" >/dev/null 2>&1 || return 0
     if [ -n "$cron_expr" ]; then
       jq -nc --arg reason "Anderton self-polling timer blocked: $(claim_name "$r") already has a --probe, so watch.sh wakes you through your inbox listener. Recurring agy schedule timers (CronExpression) are forbidden on a probed role; add any missing source to the zero-token shell probe instead." \
@@ -2673,7 +2699,11 @@ EOF
     if handoff_ready; then break; fi
     run_source "$source"
   done
-  if ! handoff_ready && [ -z "$now" ] && [ -z "$new" ] && ! has_fast_human_block; then
+  # With an already-reported blocker, deliver queued news and due digests before starting a potentially slow custom probe.
+  # Quiet ticks still run the probe even if the blocker persists.
+  if ! handoff_ready && [ -z "$new" ] && ! has_fast_human_block &&
+    { [ -z "$now" ] || { [ "${#peers[@]}" -eq 0 ] && [ "${#batch_probe_sources[@]}" -eq 0 ] &&
+      ! { digest_has_items && digest_is_due "$(date +%s)" "$(digest_every_sec)"; }; }; }; then
     run_source custom
   fi
   revalidate_digest

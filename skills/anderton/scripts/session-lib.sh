@@ -1699,18 +1699,30 @@ agy_lock_ids() {
   done
 }
 
+# Lists the presence-lock conversation ids open in agy process $1, running with home $2.
+agy_presence_ids() {
+  local dir f
+  case ${1:-} in '' | *[!0-9]*) return 0 ;; esac
+  [ -n "$2" ] || return 0
+  dir=$(cd "$2/.gemini/antigravity-cli/presence" 2>/dev/null && pwd -P) || return 0
+  if [ -d "/proc/$$/fd" ]; then
+    for f in /proc/"$1"/fd/*; do readlink "$f" 2>/dev/null || true; done
+  else
+    { lsof -a -p "$1" -Ffn 2>/dev/null || true; } |
+      awk '/^f/ { fd = ($0 ~ /^f[0-9]+$/) } /^n/ && fd { print substr($0, 2) }'
+  fi | agy_lock_ids "$dir"
+}
+
+# True when agy process $1 on home $2 holds the presence lock for conversation $3.
+agy_holds_conversation() {
+  [ -n "$3" ] && grep -Fxq -- "$3" <<< "$(agy_presence_ids "$1" "$2")"
+}
+
 # The conversation agy process $1, running with home $2, has open: the one lock it holds in agy's presence folder, named
 # by the conversation's id. Nothing when it holds none or several, or its open files cannot be read.
 agy_conversation() {
-  local dir ids f
-  dir=$(cd "$2/.gemini/antigravity-cli/presence" 2>/dev/null && pwd -P) || return 0
-  case ${1:-} in '' | *[!0-9]*) return 0 ;; esac
-  if [ -d "/proc/$$/fd" ]; then
-    ids=$(for f in /proc/"$1"/fd/*; do readlink "$f" 2>/dev/null || true; done)
-  else
-    ids=$(lsof -a -p "$1" -Fn 2>/dev/null | sed -n 's/^n//p')
-  fi
-  ids=$(printf '%s\n' "$ids" | agy_lock_ids "$dir" | sort -u)
+  local ids
+  ids=$(agy_presence_ids "$1" "$2" | sort -u)
   if [ -n "$ids" ] && [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" = 1 ]; then printf '%s\n' "$ids"; fi
   return 0
 }

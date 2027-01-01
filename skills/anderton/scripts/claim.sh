@@ -106,8 +106,6 @@ if [ "$provider" = agy ]; then
     exit 1
   fi
   HOME=$agy_home require_registered_agy_copy
-  # The conversation it has open, which a resume in this pane opens again (agy_check).
-  agy_conv=$(agy_conversation "$agy_pid" "$agy_home")
   # agy loads workspace hooks from each directory between its working directory and the top of the checkout.
   agy_cwd=$(proc_cwd "$agy_pid")
   case $agy_cwd in
@@ -165,8 +163,6 @@ if [ -n "$scope" ]; then role="$role, project $scope"; fi
 state=$(holder_path "$root" "$scope")
 mkdir -p "$holders"
 take_repository_lock "$root"
-# Read again under the lock: the holder's own turn end may have recorded a newer conversation while this ran.
-if [ "$provider" = agy ]; then agy_conv=$(agy_conversation "$agy_pid" "$agy_home"); fi
 worker=$(managed_invoker "$root" "$provider" "$sid" "${codex_home:-$pid}" "$codex_dir")
 if [ -n "$worker" ]; then
   echo "This session is managed as worker '$(jq -r .name "$worker")'. Its Anderton must release it before it can claim a role."
@@ -174,6 +170,34 @@ if [ -n "$worker" ]; then
 fi
 
 record=$(holder_record "$root" "$scope")
+# Read the claim and open locks under the repository lock. The holder's turn end can move the claim after /clear.
+if [ "$provider" = agy ]; then
+  agy_open_conversations=$(agy_presence_ids "$agy_pid" "$agy_home" | sort -u)
+  prev_conv=$(jq -r --arg pid "$agy_pid" --arg start "$agy_start" '
+    select(.provider == "agy" and (.agyPid | tostring) == $pid and .agyStart == $start) |
+    .agyConversation // empty' "${record:-/dev/null}" 2>/dev/null || true)
+  tool_conv=${ANTIGRAVITY_CONVERSATION_ID:-}
+  if [ -n "$prev_conv" ] && [[ "$prev_conv" != *$'\n'* ]] &&
+    grep -Fxq -- "$prev_conv" <<< "$agy_open_conversations"; then
+    if [ -n "$tool_conv" ] && [ "$tool_conv" != "$prev_conv" ]; then
+      echo "$role is held by another conversation in this agy process."
+      exit 3
+    fi
+    agy_conv=$prev_conv
+  else
+    case $agy_open_conversations in
+      *$'\n'*)
+        if [ -z "$tool_conv" ] || [[ "$tool_conv" == *$'\n'* ]] ||
+          ! grep -Fxq -- "$tool_conv" <<< "$agy_open_conversations"; then
+          echo "This agy process has multiple conversations open and this shell does not identify a held conversation, so no role was claimed."
+          exit 1
+        fi
+        agy_conv=$tool_conv
+        ;;
+      *) agy_conv=$agy_open_conversations ;;
+    esac
+  fi
+fi
 # One session holding two roles is the one control session doing two jobs again. A Codex thread is one session on
 # whichever account's home it runs.
 while IFS= read -r other; do
