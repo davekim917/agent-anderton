@@ -290,15 +290,23 @@ tell() {
 # that second, for an Anderton that takes the worker over without these bookmarks. The worker's lock alone: the watch may
 # commit under the repository's.
 record_told() {
-  local last
+  local last started
+  started=$(field "$1" startedAt)
   last=$(jq -c --slurpfile r "$1" '$r[0] as $r | select(.started == $r.startedAt and (.at > $r.cloudLastCommentAt
       or (.at == $r.cloudLastCommentAt and .urls != $r.cloudLastCommentUrls)))
     | {cloudLastCommentAt: .at, cloudLastCommentUrls: .urls}' "$2/cloud-report-$(field "$1" name)" 2>/dev/null) || return 0
   [ -n "$last" ] || return 0
+  # Each step checks for itself: the || after this subshell turns set -e off in it. What was read before the lock is asked
+  # again under it, since the worker may have been retired or started anew meanwhile.
   (
-    lock_worker "$1"
-    updated=$(mktemp "$1.XXXXXX")
-    if jq -c --argjson last "$last" '. + $last' "$1" > "$updated" && [ -s "$updated" ]; then mv -f "$updated" "$1"; else rm -f "$updated"; fi
+    lock_worker "$1" || exit 1
+    updated=$(mktemp "$1.XXXXXX") || exit 1
+    if jq -c --argjson last "$last" --arg started "$started" \
+      'select(.startedAt == $started and .cloudLastCommentAt <= $last.cloudLastCommentAt) | . + $last' "$1" > "$updated" && [ -s "$updated" ]; then
+      mv -f "$updated" "$1"
+    else
+      rm -f "$updated"
+    fi
   ) 2>/dev/null || true
 }
 

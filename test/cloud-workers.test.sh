@@ -375,6 +375,38 @@ rm -rf "$CLAUDE_CONFIG_DIR/anderton"/*.cloud-probe
 watch
 check "and an Anderton that takes the workers over, with no bookmarks, hears none of it again" quiet
 
+# The record takes what was told only under the worker's lock, and only while it is still that worker's. mkdir takes the
+# lock: $FAKE/at-lock changes the record just before it does.
+marks="$work/marks" told="$workers/cloud-agy.json"
+mkdir -p "$marks" "$work/lockbin"
+jq -c '{started: .startedAt, at: "2041-01-01T00:00:00Z", urls: ["https://github.com/c/told"]}' "$told" > "$marks/cloud-report-cloud-agy"
+cp "$told" "$work/told-before"
+cat > "$work/lockbin/mkdir" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *cloud-agy.json.lock) . "$FAKE/at-lock" ;; esac
+PATH="${PATH#*:}" exec mkdir "$@"
+STUB
+chmod +x "$work/lockbin/mkdir"
+tell_record() { run env TOLD="$told" PATH="$work/lockbin:$PATH" "$scripts/cloud-worker.sh" told "$marks"; }
+: > "$FAKE/at-lock"
+mkdir "$told.lock"
+tell_record
+check "a record whose lock another operation holds is left as it was, and so is the lock" eval 'cmp -s "$told" "$work/told-before" && [ -d "$told.lock" ]'
+rmdir "$told.lock"
+echo 'jq -c ".startedAt = \"2030-01-01T00:00:00Z\"" "$TOLD" > "$TOLD.new" && mv "$TOLD.new" "$TOLD"' > "$FAKE/at-lock"
+tell_record
+check "one replaced by a new worker of that name before the lock is not given the old one's place" eval '[ "$(field cloud-agy .startedAt)" = 2030-01-01T00:00:00Z ] &&
+  [ "$(field cloud-agy .cloudLastCommentAt)" = "$(jq -r .cloudLastCommentAt "$work/told-before")" ]'
+cp "$work/told-before" "$told"
+echo 'rm -f "$TOLD"' > "$FAKE/at-lock"
+tell_record
+check "one retired before the lock is not made again" eval '[ ! -e "$told" ] && ! ls "$workers" | grep -q "^cloud-agy[.]json"'
+cp "$work/told-before" "$told"
+: > "$FAKE/at-lock"
+tell_record
+check "and undisturbed it takes the place and its comments" [ "$(field cloud-agy '[.cloudLastCommentAt, .cloudLastCommentUrls[]] | join(" ")')" = "2041-01-01T00:00:00Z https://github.com/c/told" ]
+cp "$work/told-before" "$told"
+
 # A report is marked as told only once it was: a sweep whose output went nowhere offers it again.
 for name in cloud-codex cloud-agy cloud-claude; do
   jq -c '.cloudLastCommentAt = "2039-01-01T00:00:00Z" | .cloudLastCommentUrls = []' "$workers/$name.json" > "$work/earlier" && mv "$work/earlier" "$workers/$name.json"
