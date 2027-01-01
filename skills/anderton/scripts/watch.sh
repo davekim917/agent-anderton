@@ -947,6 +947,11 @@ fi
 # A worker finished by its own last report that its Anderton has not closed is told to it once, then each hour it stays.
 printf -v finished_probe 'ANDERTON_WATCH_CLAIM=%q ANDERTON_AGY_WATCH_CLAIM=%q %q --finished-probe' "$record" \
   "${ANDERTON_AGY_WATCH_CLAIM:-}" "$scripts/waiting.sh"
+# The pull-request reports of its cloud workers, one GitHub request per repository each time.
+printf -v cloud_probe 'ANDERTON_WATCH_CLAIM=%q ANDERTON_AGY_WATCH_CLAIM=%q %q sweep' "$record" \
+  "${ANDERTON_AGY_WATCH_CLAIM:-}" "$scripts/cloud-worker.sh"
+cloud_every=${ANDERTON_CLOUD_EVERY:-60}
+case $cloud_every in '' | *[!0-9]*) cloud_every=60 ;; esac
 probe_out_max=6000
 probe_timeout=${ANDERTON_PROBE_TIMEOUT:-120}
 fast_probe_timeout=${ANDERTON_FAST_PROBE_TIMEOUT:-15}
@@ -1827,6 +1832,7 @@ commit_probe() {
     for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
       if [ -e "$f" ]; then mv -f "$f" "$probe_dir/bookmarks/" || return 1; fi
     done
+    case $probe_dir in *.cloud-probe) "$scripts/cloud-worker.sh" told "$probe_dir/bookmarks" >/dev/null 2>&1 || true ;; esac
   fi
   rm -rf "$probe_run" || return 1
   probe_run=""
@@ -2584,6 +2590,10 @@ $(probe_last "$holders/$key.subagent-probe") subagents"
   fi
   fast_order="$fast_order
 $(probe_last "$holders/$key.finished-probe") finished"
+  if grep -qE '"mode"[[:space:]]*:[[:space:]]*"cloud"' "$holders"/workers/*.json 2>/dev/null; then
+    fast_order="$fast_order
+$(probe_last "$holders/$key.cloud-probe") cloud"
+  fi
   sources=()
   while read -r _ source; do sources+=("$source"); done <<EOF
 $(printf '%s\n' "$fast_order" | sort -s -n -k1,1)
@@ -2594,6 +2604,8 @@ EOF
       probe=$subagent_probe every=60 probe_dir="$holders/$key.subagent-probe"
     elif [ "$source" = finished ]; then
       probe=$finished_probe every=60 probe_dir="$holders/$key.finished-probe"
+    elif [ "$source" = cloud ]; then
+      probe=$cloud_probe every=$cloud_every probe_dir="$holders/$key.cloud-probe"
     elif [ "$source" = codex ]; then
       every=${tick%%.*} probe_dir="$holders/$key.codex-probe"
     else

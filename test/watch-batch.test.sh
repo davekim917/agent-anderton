@@ -15,7 +15,8 @@ sleepers=""
 cleanup() {
   for p in $sleepers; do kill "$p" 2>/dev/null || true; done
   chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  # What a watch started can still be writing as it ends.
+  rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work"; }
 }
 trap cleanup EXIT
 

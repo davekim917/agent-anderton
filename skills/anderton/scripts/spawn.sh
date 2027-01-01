@@ -8,18 +8,21 @@
 # "default" runs the runtime's own configured model and passes it no model flag.
 # agy workers start only inside herdr, run the agy on PATH, and only while agy-hooks.sh check passes.
 # Worktrees go under $ANDERTON_WORKTREES, default the folder that holds the repository, as wt-<name>.
+# --cloud runs the agent in its provider's cloud instead, in a herdr tab and no worktree (cloud-worker.sh).
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools spawn.sh
-usage="usage: spawn.sh --model M --effort low|medium|high|xhigh|max [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name: a-z 0-9 -> [brief-file]"
+usage="usage: spawn.sh --model M --effort low|medium|high|xhigh|max [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] [--cloud [--env ID] [--branch NAME] [--codex-account NAME]] <name: a-z 0-9 -> [brief-file]"
+cloud="" cloud_env="" branch="" codex_account=""
 model="" effort="" mode="" speed="" base="" provider="" codex_home="" launched_at="" launch_token="" claude_launch=""
 while [ $# -gt 0 ]; do
   case $1 in
     --bg) echo "spawn.sh: --bg is unsupported: workers open in a tab or window beside this session's herdr or tmux pane." >&2; exit 2 ;;
-    --model | --effort | --mode | --speed | --base | --provider)
+    --cloud) cloud=1; shift ;;
+    --model | --effort | --mode | --speed | --base | --provider | --env | --branch | --codex-account)
       [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
       case $1 in
         --model)
@@ -36,6 +39,10 @@ while [ $# -gt 0 ]; do
           esac
           ;;
         --base) base=$2 ;;
+        --env | --branch | --codex-account)
+          [ -n "$2" ] || { echo "$usage" >&2; exit 2; }
+          case $1 in --env) cloud_env=$2 ;; --branch) branch=$2 ;; *) codex_account=$2 ;; esac
+          ;;
         --provider)
           case $2 in
             claude | codex | agy) provider=$2 ;;
@@ -59,6 +66,14 @@ case $effort in
   low | medium | high | xhigh | max) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+if [ -z "$cloud" ] && [ -n "$cloud_env$branch$codex_account" ]; then
+  echo "spawn.sh: --env, --branch and --codex-account go with --cloud." >&2
+  exit 2
+fi
+if [ -n "$cloud" ] && [ -n "$mode$speed" ]; then
+  echo "spawn.sh: a cloud worker runs under its provider's cloud settings. Omit --mode and --speed." >&2
+  exit 2
+fi
 root=$(invoking_root)
 caller_provider=$(invoking_provider)
 role=$(caller_claim "$root")
@@ -110,6 +125,31 @@ case $provider in
   claude | codex | agy) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+if [ -n "$cloud" ]; then
+  if [ "$provider" != codex ] && [ -n "$codex_account" ]; then
+    echo "spawn.sh: --codex-account goes with --provider codex." >&2
+    exit 2
+  fi
+  if [ -z "$role" ]; then
+    echo "Only the Anderton holding this repository or project can start a cloud worker." >&2
+    exit 1
+  fi
+  if [ "$launcher" != herdr ]; then
+    echo "Cloud workers start only inside herdr, whose tab carries their status and directions." >&2
+    exit 2
+  fi
+  # Before anything else of this spawn: no cloud CLI runs for a repository the plan refuses.
+  plan=$("$anderton_scripts/cloud-worker.sh" plan "$root" "$provider" "$cloud_env" "$codex_account" "$base")
+  base=$(printf '%s' "$plan" | jq -r .base)
+  cloud_env=$(printf '%s' "$plan" | jq -r .env)
+  codex_home=$(printf '%s' "$plan" | jq -r .codexHome)
+  cloud_repo=$(printf '%s' "$plan" | jq -r .repo)
+  branch=${branch:-anderton/$name}
+  if ! git check-ref-format --branch "$branch" >/dev/null 2>&1 || [ "$branch" = "$base" ]; then
+    echo "spawn.sh: '$branch' can't be this worker's branch." >&2
+    exit 2
+  fi
+fi
 if [ "$provider" != codex ] && [ -n "$speed" ]; then
   echo "Only Codex workers support --speed. Omit --speed for $provider workers." >&2
   exit 2
@@ -158,6 +198,8 @@ model_flag=$model
 # An agy model id names its effort, and agy rejects --effort beside one, so the level given is not applied then.
 effort_applied=$effort effort_said="at $effort effort"
 if [ "$provider" = agy ] && [ -n "$model_flag" ]; then effort_applied="" effort_said="with the effort its id names"; fi
+# codex --cloud has no effort option outside codex exec.
+if [ "$provider" = codex ] && [ -n "$cloud" ]; then effort_applied="" effort_said="at Codex Cloud's own effort, which --effort cannot set"; fi
 if [ "$provider" = agy ]; then
   if [ "$launcher" != herdr ]; then
     echo "agy workers start only inside herdr, whose pane carries their status and directions." >&2
@@ -183,7 +225,12 @@ if [ "$provider" = codex ] && [ -n "$mode" ]; then
   exit 2
 fi
 if [ -n "${2:-}" ]; then brief=$(cat "$2"); else brief=$(cat); fi
-if [ "$provider" = codex ]; then
+if [ "$provider" = codex ] && [ -n "$cloud" ]; then
+  if ! command -v codex >/dev/null 2>&1; then
+    echo "spawn.sh needs the codex CLI on PATH for a Codex worker." >&2
+    exit 1
+  fi
+elif [ "$provider" = codex ]; then
   if ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
     echo "Codex workers need a Git worktree." >&2
     exit 2
@@ -241,7 +288,9 @@ fi
 # worker runs in that session's mode, which its transcript records on each prompt. A Codex or agy Anderton directs
 # its Claude workers through their Stop hook and pane, not those messages: they start in the mode --mode names, else
 # the one Claude picks from its settings, and Claude itself keeps them out of bypassPermissions mode.
-if [ "$provider" = claude ] && [ "$caller_provider" != claude ]; then
+if [ -n "$cloud" ]; then
+  :
+elif [ "$provider" = claude ] && [ "$caller_provider" != claude ]; then
   case $mode in
     '' | auto | default | manual | acceptEdits | plan) ;;
     *) echo "Claude workers under a $caller_provider Anderton use auto, default, acceptEdits or plan permission mode." >&2; exit 2 ;;
@@ -253,22 +302,40 @@ elif [ "$provider" = claude ] && [ -z "$mode" ]; then
     break
   done
 fi
-if [ "$provider" = claude ] && [ -z "$mode" ] && [ "$caller_provider" = claude ]; then
+if [ "$provider" = claude ] && [ -z "$cloud$mode" ] && [ "$caller_provider" = claude ]; then
   echo "Cannot read this session's permission mode from its transcript; pass --mode." >&2
   exit 1
 fi
 
 mkdir -p "$holders/workers"
 record="$holders/workers/$name.json"
-# Creating the record exclusively reserves the name, so two spawns of one name cannot both pass the checks below.
-if ! (set -C && : > "$record") 2>/dev/null; then
-  echo "A worker named '$name' was started before and not retired: run retire.sh $name first." >&2
+# Reserves the name by creating the record exclusively, and for a cloud worker its branch with it, by which reports are
+# told apart: looked up and written under one lock, named by the GitHub repository since clones of it share its branches.
+reserve() {
+  if [ -z "$cloud" ]; then (set -C && : > "$record") 2>/dev/null || return 3; return 0; fi
+  (
+    take_repository_lock "$cloud_repo"
+    # shellcheck disable=SC2016 # jq expands the filter variables.
+    taken=$(jq_files -r --arg repo "$cloud_repo" --arg branch "$branch" 'select(.repo == $repo and .branch == $branch) | .name' -- "$holders"/workers/*.json)
+    if [ -n "$taken" ]; then
+      echo "spawn.sh: cloud worker '$taken' works on branch $branch of $cloud_repo. Pass another --branch, or retire it first." >&2
+      exit 1
+    fi
+    reservation=$(jq -nc --arg name "$name" --arg repo "$cloud_repo" --arg branch "$branch" '{name: $name, repo: $repo, branch: $branch}') || exit 1
+    (set -C && printf '%s\n' "$reservation" > "$record") 2>/dev/null || exit 3
+  )
+}
+reserved_status=0
+reserve || reserved_status=$?
+if [ "$reserved_status" != 0 ]; then
+  [ "$reserved_status" != 3 ] || echo "A worker named '$name' was started before and not retired: run retire.sh $name first." >&2
   exit 1
 fi
 reserved=1
 trap '[ -z "$reserved" ] || rm -f "$record"' EXIT
 agy_instance="" agy_launch_pid="" agy_launch_start="" agy_config="${record%.json}.agy-config"
 brief_file="${record%.json}.brief"
+launch_file="${record%.json}.launch" cloud_fields=null
 if command -v claude >/dev/null 2>&1 &&
   claude agents --json 2>/dev/null | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null; then
   echo "A live session is already named '$name'; pick another name." >&2
@@ -277,7 +344,12 @@ fi
 
 dir=$root
 worktree=false
-if git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
+if [ -n "$cloud" ]; then
+  cloud_fields=$(jq -nc --arg repo "$cloud_repo" --arg branch "$branch" --arg env "$cloud_env" --arg account "$(printf '%s' "$plan" | jq -r .account)" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{mode: "cloud", repo: $repo, branch: $branch,
+      cloudEnv: (if $env == "" then null else $env end), cloudSessionId: null, cloudUrl: null, cloudLastCommentAt: $at}
+      + if $account == "" then {} else {cloudAccount: $account} end')
+elif git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
   if [ -z "$base" ]; then
     for ref in "$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)" origin/main origin/master HEAD; do
       if [ -n "$ref" ] && git -C "$root" rev-parse -q --verify "$ref^{commit}" >/dev/null; then
@@ -306,7 +378,28 @@ if [ "$provider" != claude ] || [ "$caller_provider" != claude ]; then
   report_instructions="- Put each milestone in your final reply. Anderton reads those replies"
   report_footer="  Skip acknowledgements, \"still waiting\" or \"holding\", restated instructions, and repeated reports. Each report wakes \"$me\"."
 fi
-brief="$brief
+subagent_rule="- Give every sub-agent you start an explicit effort that fits its task (low for lookups and mechanical edits). Prefer a one-shot sub-agent that returns its result over a named one you keep alive and message for days. /orchestrate, if installed, does both."
+if [ -n "$cloud" ]; then
+  # Led by a line of its own: the Claude CLI would read a brief that starts with a dash as an option.
+  brief="Anderton cloud worker $name: $cloud_repo, branch $branch
+
+$brief
+
+---
+You are a cloud worker the Anderton session \"$me\" started for the task above. You run in your provider's cloud, so nothing on that Anderton's machine is in reach, and nobody reads this session.
+- Work in $cloud_repo. If your workspace is not a checkout of it, clone https://github.com/$cloud_repo first. Create branch $branch from origin/$base, push it to that repository, not to a fork, and open a pull request against $base.
+- Wait for the pull request's CI, and fix what fails.
+- Report each milestone as a new top-level comment on that pull request, and nowhere else. The comment starts with its kind:
+  RESULT: a milestone done (PR ready, task finished), with what you verified. Its last lines
+    list what you found and leave open, under \"Open:\", or say \"Open: none\".
+  QUESTION: a decision you need, with your recommendation. The answer arrives as a message in this session.
+  BLOCKED: what stops you and what would unblock it.
+  For a question or a block before there is work to show, open the pull request as a draft first; an empty commit will do.
+  Skip acknowledgements, restated instructions and repeated reports. Each report wakes \"$me\".
+$subagent_rule
+- Do not merge, deploy, or message anyone outside that pull request unless the task says to; \"$me\" owns those."
+else
+  brief="$brief
 
 ---
 You are a worker the Anderton session \"$me\" started for the task above, in $dir.
@@ -317,8 +410,9 @@ $report_instructions only when it changes what they do, one message per mileston
   BLOCKED: what stops you and what would unblock it.
   ANSWER: a reply to something \"$me\" asked you.
 $report_footer
-- Give every sub-agent you start an explicit effort that fits its task (low for lookups and mechanical edits). Prefer a one-shot sub-agent that returns its result over a named one you keep alive and message for days. /orchestrate, if installed, does both.
+$subagent_rule
 - Do not merge, deploy, restart a service, or message anyone off this machine unless the task says to; \"$me\" owns those."
+fi
 
 agy_pid_in() { # agy_pid_in <pane>: the agy process herdr shows there, or nothing
   herdr pane process-info --pane "$1" 2>/dev/null |
@@ -343,6 +437,36 @@ brief_begun() {
   done
 }
 
+# Starts the Claude cloud session from the worker's tab and records it, then attaches the tab to it. Claude Code creates
+# one only from a terminal, prints its id and exits. The brief goes by file, since a typed command line cannot hold it.
+start_claude_cloud() {
+  local arg command end screen session=""
+  command="exec claude --cloud \"\$brief\""
+  for arg; do command="$command $(printf '%q' "$arg")"; done
+  # shellcheck disable=SC2016 # the tab's shell expands it
+  (umask 077 && printf '%s' "$brief" > "$brief_file" &&
+    printf 'brief=$(cat %q) && rm -f %q %q && %s\n' "$brief_file" "$brief_file" "$launch_file" "$command" > "$launch_file") ||
+    failed "Could not write the brief to $brief_file."
+  end=$((SECONDS + ${ANDERTON_START_WAIT:-90}))
+  herdr pane run "$pane" "bash $(printf '%q' "$launch_file")" >/dev/null 2>&1 || true
+  until [ -n "$session" ]; do
+    screen=$(herdr pane read "$pane" --source recent-unwrapped --lines 200 2>/dev/null) || screen=""
+    session=$(printf '%s\n' "$screen" | sed -nE 's/^.*claude --teleport ((session|cse)_[A-Za-z0-9]+)[[:space:]]*$/\1/p' | tail -n 1)
+    [ -z "$session" ] || break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "Claude Code has not said it created the cloud session of '$name':
+$(printf '%s\n' "$screen" | tail -n 20)
+Its tab '$label' ($tab) and record are kept, since it may still start one. Look there, then run retire.sh $name and start it again." >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  cloud_fields=$(printf '%s' "$cloud_fields" | jq -c --arg id "$session" '. + {cloudSessionId: $id, cloudUrl: "https://claude.ai/code/\($id)"}')
+  write_record
+  herdr agent start "$name" --kind claude --pane "$pane" --timeout 120000 -- --cloud "$session" >/dev/null 2>&1 ||
+    echo "spawn.sh: warning: '$name' runs in the cloud, but its tab did not attach to it. Attach it there with: claude --cloud $session" >&2
+}
+
 write_record() {
   if (write_launch_record); then reserved=""; else return 1; fi
 }
@@ -358,7 +482,7 @@ write_launch_record() {
     --arg spawner_scope "$role_scope" --arg spawner_claim "$role_claim" --arg role "$role" --arg claude_launch "$claude_launch" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg provider "$provider" --arg codex "$codex_home" --arg launched "$launched_at" --arg token "$launch_token" \
     --arg agy_instance "$agy_instance" --arg agy_launch_pid "$agy_launch_pid" --arg agy_launch_start "$agy_launch_start" \
-    --arg model "$model" --arg effort "$effort_applied" --slurpfile previous "$record" '
+    --arg model "$model" --arg effort "$effort_applied" --argjson cloud "$cloud_fields" --slurpfile previous "$record" '
       ($previous[0] // {}) + {name: $name, launcher: $launcher, id: ($previous[0].id // $id), tab: $tab, socket: $socket, server: $server, dir: $dir, root: $root,
       base: $base, worktree: $worktree, spawner: $spawner, spawnerSession: $spawner_session, label: $label, startedAt: ($previous[0].startedAt // $at),
       model: $model, effort: (if $effort == "" then null else $effort end)}
@@ -371,7 +495,10 @@ write_launch_record() {
           + if $launched != "" then {codexLaunchedAt: ($launched | tonumber)} else {} end else {} end
       + if $provider == "agy" then {provider: $provider} + if $agy_instance != "" then {agyInstance: ($previous[0].agyInstance // $agy_instance)} else {} end
           + if $agy_launch_start != "" then {agyLaunchPid: ($agy_launch_pid | tonumber), agyLaunchStart: $agy_launch_start} else {} end
-        else {} end' > "$updated" || return 1
+        else {} end
+      # No dir and no local session, which other scripts would look for on this machine.
+      | if $cloud == null then . else del(.dir, .claudeLaunchId, .reportTransport, .codexHome, .codexLaunchToken, .codexLaunchedAt)
+          + {provider: $provider} + $cloud end' > "$updated" || return 1
   mv -f "$updated" "$record"
 }
 
@@ -387,7 +514,7 @@ failed() {
     echo "Kept $dir and its worker record because Git could not safely remove it ($work)." >&2
     exit 1
   fi
-  rm -f "$record" "$agy_config" "$brief_file"
+  rm -f "$record" "$agy_config" "$brief_file" "$launch_file"
   exit 1
 }
 
@@ -401,7 +528,28 @@ fi
 config_env="CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR:-}"
 provider_name="Claude Code"
 id="" tab="" pane="" socket="" server=""
-if [ "$provider" = codex ]; then
+if [ -n "$cloud" ]; then
+  set --
+  if [ -n "$model_flag" ]; then set -- "$@" --model "$model_flag"; fi
+  case $provider in
+    claude)
+      set -- "$@" --effort "$effort" --ref "$base" -n "$name"
+      [ "$cloud_env" = universal-default ] || set -- "$@" --environment "$cloud_env"
+      ;;
+    codex)
+      provider_name=Codex
+      [ -z "$codex_home" ] || config_env="CODEX_HOME=$codex_home"
+      set -- --cloud "$@"
+      [ -z "$cloud_env" ] || set -- "$@" --env "$cloud_env"
+      ;;
+    agy)
+      provider_name=agy
+      [ -n "$model_flag" ] || set -- "$@" --effort "$effort"
+      agy_settings=$(agy_session_settings "$dir") || failed "$agy_settings"
+      set -- --remote-agent --project "$cloud_env" "$@" --settings "$agy_settings"
+      ;;
+  esac
+elif [ "$provider" = codex ]; then
   provider_name=Codex
   # The account helper checks the hooks a session would run, which come from the directory it opens in: the worker's
   # own worktree, so it is chosen only once that exists.
@@ -488,10 +636,13 @@ if [ "$launcher" = herdr ]; then
   # A startup prompt (folder trust, a new permission mode) leaves the agent blocked: show it, then undo.
   # The brief goes to the pane, whose id herdr never reuses, not to the name, which the user can rename and reuse.
   # What agy loads hooks and agents from, as it stands when agy starts: waiting.sh reports any change from it.
-  if [ "$provider" = agy ]; then
+  if [ "$provider" = agy ] && [ -z "$cloud" ]; then
     agy_config_state "$dir" > "$agy_config" || failed "Could not read what agy loads hooks from."
   fi
-  if out=$(herdr agent start "$name" --kind "$provider" --pane "$pane" --timeout 120000 -- "$@" 2>&1); then
+  if [ -n "$cloud" ] && [ "$provider" = claude ]; then
+    start_claude_cloud "$@"
+    started=0
+  elif out=$(herdr agent start "$name" --kind "$provider" --pane "$pane" --timeout 120000 -- "$@" 2>&1); then
     started=0
   else
     started=1
@@ -533,9 +684,9 @@ if [ "$launcher" = herdr ]; then
     if [ -n "$agy_launch_pid" ]; then agy_launch_start=$(proc_start "$agy_launch_pid"); fi
     if [ -n "$agy_launch_start" ]; then write_record; fi
   fi
-  if [ "$started" -ne 0 ] || ! out=$(herdr agent prompt "$pane" "$brief" 2>&1); then
+  if [ "$started" -ne 0 ] || { [ "$cloud:$provider" != 1:claude ] && ! out=$(herdr agent prompt "$pane" "$brief" 2>&1); }; then
     screen=$(herdr agent read "$pane" 2>/dev/null | tail -n 20 || true)
-    if [ "$provider" = codex ]; then
+    if [ "$provider" = codex ] && [ -z "$cloud" ]; then
       echo "Codex worker '$name' could not take the brief: $out
 $screen
 The tab and worktree were kept. Inspect the tab. If it received the launch brief, register it; otherwise close the tab, retire the worker and retry once the startup issue is resolved." >&2
@@ -551,7 +702,7 @@ It is not confirmed stopped, so $dir and its record are kept: close tab $tab, th
     failed "$provider_name in herdr tab '$name' did not take the brief: $out
 $screen"
   fi
-  if [ "$provider" = claude ] && ! brief_begun; then
+  if [ "$provider" = claude ] && [ -z "$cloud" ] && ! brief_begun; then
     echo "Worker '$name' is open in herdr tab '$label' ($tab) but has not begun its brief, so it is not working:
 $(herdr agent read "$pane" 2>/dev/null | tail -n 20 || true)
 The tab, $dir and its record are kept. If the brief is in its input box, press Enter there; otherwise run retire.sh $name and start it again." >&2
@@ -568,7 +719,8 @@ The tab, $dir and its record are kept. If the brief is in its input box, press E
     done
     if [ -n "$agy_launch_start" ] && [ "$(agy_pid_in "$pane")" != "$agy_launch_pid" ]; then agy_instance=""; fi
     write_record
-    present=$(grep -v '	absent$' "$agy_config" | cut -f1 | grep -F "$dir/" || true)
+    present=""
+    [ -n "$cloud" ] || present=$(grep -v '	absent$' "$agy_config" | cut -f1 | grep -F "$dir/" || true)
     if [ -n "$present" ]; then
       echo "agy loads hooks, plugins or agents from this worktree as it started; the watch reports changes only from here:
 $present" >&2
@@ -631,6 +783,34 @@ else
     echo "Worker '$name' has not registered yet: it may be waiting at a startup prompt in its window." >&2
 fi
 
+if [ -n "$cloud" ]; then
+  if [ "$provider" != claude ]; then
+    # The process that is this worker, which retire.sh closes and worker.sh types into, and no other put in its pane.
+    cloud_pid=$(herdr pane process-info --pane "$pane" 2>/dev/null | jq -r --arg flag "$1" \
+      'first(.result.process_info.foreground_processes[]? | select(.argv | type == "array" and index($flag) != null) | .pid) // empty' 2>/dev/null) || cloud_pid=""
+    cloud_start=""
+    [ -z "$cloud_pid" ] || cloud_start=$(proc_start "$cloud_pid")
+    if [ -n "$cloud_start" ]; then
+      cloud_fields=$(printf '%s' "$cloud_fields" | jq -c --argjson pid "$cloud_pid" --arg start "$cloud_start" '. + {cloudPid: $pid, cloudPidStart: $start}')
+      write_record
+    else
+      echo "spawn.sh: warning: herdr does not say which process runs '$name', so worker.sh can't type into its tab and retire.sh can't close it. Use the tab itself." >&2
+    fi
+  fi
+  emit_event "$role_claim" "$role_scope" start "worker=$name"
+  if [ "$provider" = agy ]; then
+    # agy opens this machine's default remote project, and says so only here, when it does not know the one named.
+    shown=$(herdr pane read "$pane" --source visible 2>/dev/null |
+      jq -rR 'capture("^\\? for shortcuts.* remote · (?<project>[^·]*[^· ]) +·").project' | tail -n 1) || shown=""
+    shown=${shown%% (*}
+    if [ -n "$shown" ] && [ "$shown" != "$cloud_env" ]; then
+      echo "spawn.sh: warning: agy shows the remote project '$shown', not '$cloud_env', so '$name' may lack that project's repository access and secrets." >&2
+    fi
+  fi
+  url=$(jq -r '.cloudUrl // empty' "$record")
+  echo "Started cloud worker '$name' on $provider for $cloud_repo, in $where, on model $model $effort_said. It works on branch $branch from $base and reports to '$me' in comments on its pull request.${url:+ Session: $url}"
+  exit 0
+fi
 if [ "$provider" = codex ]; then
   tries=$(( ${ANDERTON_START_WAIT:-30} * 2 ))
   while [ "$tries" -gt 0 ]; do

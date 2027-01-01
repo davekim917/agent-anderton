@@ -452,6 +452,12 @@ repeat the built-in ids beside the new ones; a runtime it leaves out keeps the b
 list. For agy, a named model id fixes its own effort and `spawn.sh` drops `--effort`: pick an
 allowed id that encodes the effort you chose, or `default` with that effort. Say your pick of model and effort in one line so the user can overrule it.
 
+**A cloud worker** (`--cloud`) runs in its provider's cloud, with a tab here and no worktree. Use it for work the
+repository alone can settle, when the user asks or their instructions allow it; the README's "Cloud workers" has its
+config. Work that needs this machine, its secrets or its services stays local. Never work around a refusal by its `deny`
+list. It reports in comments on its pull request, which your watch reads; direct it with `scripts/worker.sh message` and
+retire it like any worker. Its pull request gets the same review as any other.
+
 After starting a worker:
 - It messages you only with a `RESULT:`, `QUESTION:`, `BLOCKED:` or `ANSWER:`, one per
   milestone; a hook holds anything else, and holds the same from a session holding no role

@@ -53,6 +53,9 @@ if [ ! -f "$record" ] || ! worker_belongs "$record" "$root" "$role"; then
   echo "No worker '$name' owned by this Anderton." >&2
   exit 1
 fi
+if cloud_worker "$record"; then
+  exec "$anderton_scripts/cloud-worker.sh" "$action" "$record" ${3+"$3"}
+fi
 if [ "$(record_provider "$record")" = codex ]; then
   exec "$anderton_scripts/codex-workers.sh" "$@"
 fi

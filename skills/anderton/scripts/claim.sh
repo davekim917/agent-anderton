@@ -406,7 +406,7 @@ if [ -n "$followed" ]; then
   told="" left=""
   # shellcheck disable=SC2016 # jq expands the filter variables.
   theirs=$(jq_files -r --arg root "$root" --arg claim "$claim_id" --arg sid "$dsid" 'select(.root == $root and
-    (if .spawnerClaimId then .spawnerClaimId == $claim else .spawnerSession == $sid end)) | "\(.provider // "claude")\t\(input_filename)"' \
+    (if .spawnerClaimId then .spawnerClaimId == $claim else .spawnerSession == $sid end)) | "\(if .mode == "cloud" then .mode else .provider // "claude" end)\t\(input_filename)"' \
     -- "$holders"/workers/*.json)
   while IFS=$'\t' read -r w_provider w; do
     [ -n "$w" ] || continue

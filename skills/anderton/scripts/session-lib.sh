@@ -796,8 +796,13 @@ worker_belongs() {
     [ -n "$3" ] && [ "$(answering_claim "$1" "$2")" = "$3" ]
 }
 
+# A worker whose agent runs in its provider's cloud: nothing of it but a tab is on this machine (cloud-worker.sh).
+cloud_worker() {
+  jq -e '.mode == "cloud"' "$1" >/dev/null 2>&1
+}
+
 uses_claude_transcript() {
-  jq -e --arg owner "$2" '(.provider // "claude") == "claude" and
+  jq -e --arg owner "$2" '(.provider // "claude") == "claude" and .mode != "cloud" and
     ($owner != "claude" or .reportTransport == "transcript" or (.spawnerProvider // "claude") != "claude")' "$1" >/dev/null 2>&1
 }
 
@@ -2090,6 +2095,7 @@ worker_gone() { # worker_gone <launcher> <socket> <tab> <name> [server] [label]:
 open_item_lines() { sed 's/^\(.\{200\}\).*/\1/; s/^/'"$1"'- /'; } # open_item_lines <indent>
 worker_open_items() {
   local result
+  if cloud_worker "$1"; then "$anderton_scripts/cloud-worker.sh" open-items "$1" 2>/dev/null; return; fi
   case $(record_provider "$1") in
     claude) result=$("$anderton_scripts/claude-worker.py" finished-state "$1" --home "$home" 2>/dev/null) || return 1
       result=$(printf '%s' "$result" | jq -c .open) ;;

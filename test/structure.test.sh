@@ -114,7 +114,7 @@ awk 'NR == 1 { if ($0 != "---") exit; next }
   END { exit (closed && found) ? 0 : 1 }' "$root/skills/anderton/SKILL.md" ||
   fail "SKILL.md frontmatter must set disable-model-invocation: true"
 
-for script in claim.sh check-claim.sh command-guard.sh command_guard.py codex-hooks.sh codex_config.py waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh timer-gate.sh codex-anderton.sh worker.sh agy-worker.sh role-message.sh release.sh agy-hooks.sh agy-anderton.sh owner.sh handoff.sh handoff.py; do
+for script in claim.sh check-claim.sh command-guard.sh command_guard.py codex-hooks.sh codex_config.py waiting.sh spawn.sh retire.sh adopt.sh watch.sh prompt.sh permission-relay.sh report-gate.sh subagent-gate.sh timer-gate.sh codex-anderton.sh worker.sh agy-worker.sh cloud-worker.sh role-message.sh release.sh agy-hooks.sh agy-anderton.sh owner.sh handoff.sh handoff.py; do
   [ -x "$root/skills/anderton/scripts/$script" ] || fail "scripts/$script must exist and be executable"
 done
 [ -f "$root/skills/anderton/scripts/session-lib.sh" ] || fail "scripts/session-lib.sh must exist"

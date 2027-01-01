@@ -51,7 +51,9 @@ same_record() {
 provider=$(jq -r '.provider // "claude"' "$record")
 mixed=""
 if [ "$(invoking_provider)" != claude ] || [ "$(jq -r '.spawnerProvider // "claude"' "$record")" != claude ]; then mixed=1; fi
-if [ "$provider" = codex ] || [ "$provider" = agy ] || [ -n "$mixed" ] ||
+if cloud_worker "$record"; then
+  : # It takes them below, once GitHub has answered.
+elif [ "$provider" = codex ] || [ "$provider" = agy ] || [ -n "$mixed" ] ||
   jq -e '.claudeLaunchId != null' "$record" >/dev/null 2>&1; then
   take_repository_lock "$(invoking_root)"
   lock_worker "$record"
@@ -69,7 +71,7 @@ server=$(jq -r '.server // empty' "$record")
 label=$(jq -r '.label // empty' "$record")
 label=${label:-$name}
 
-if { [ -n "$mixed" ] || [ "$provider" = agy ]; } && ! worker_belongs "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")"; then
+if { [ -n "$mixed" ] || [ "$provider" = agy ] || cloud_worker "$record"; } && ! worker_belongs "$record" "$(invoking_root)" "$(caller_claim "$(invoking_root)")"; then
   echo "This Anderton does not own worker '$name'." >&2
   exit 1
 fi
@@ -91,6 +93,19 @@ open_gate() {
   } >&2
   exit 4
 }
+# A cloud worker has a tab and a record here, and no worktree.
+if cloud_worker "$record"; then
+  open_gate "its last RESULT: could not be read"
+  take_repository_lock "$root"
+  lock_worker "$record"
+  same_record
+  "$anderton_scripts/cloud-worker.sh" close "$record" || exit 1
+  url=$(jq -r '.cloudUrl // empty' "$record")
+  emit_worker_done "$record"
+  rm -f "$record" "${record%.json}.brief" "${record%.json}.launch"
+  echo "Retired '$name'. Its cloud session is not deleted${url:+: $url}.${ended:+ Open items: $ended}"
+  exit 0
+fi
 if [ "$(jq -r '.adopted // false' "$record")" = true ]; then
   open_gate
   if [ "$provider" = codex ]; then
