@@ -154,7 +154,7 @@ if [ -n "$cloud" ]; then
       echo "spawn.sh: --repo-dir '$repo_dir' is not a directory." >&2
       exit 2
     fi
-    target_dir=$(project_root "$repo_dir")
+    target_dir=$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null) || target_dir=$(cd -- "$repo_dir" && pwd -P)
   fi
   # Before anything else of this spawn: no cloud CLI runs for a repository the plan refuses.
   plan=$("$anderton_scripts/cloud-worker.sh" plan "${target_dir:-$root}" "$provider" "$cloud_env" "$codex_account" "$base" "$role_scope" "$repo_dir")

@@ -151,7 +151,7 @@ plan() {
   done <<EOF
 $urls
 EOF
-  for path in "$root" "$(cd -- "$root" && pwd -P)" "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)"; do
+  for path in "$root" "$(cd -- "$root" && pwd -P)" "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" "$(project_root "$root")"; do
     [ -z "$path" ] || names+=("$(printf '%s' "$path" | lower)")
   done
   if [ -n "$scope" ]; then

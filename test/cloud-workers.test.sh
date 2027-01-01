@@ -608,6 +608,23 @@ for name in cross-claude cross-codex cross-agy; do
 done
 check "retiring cross-repo workers leaves the target checkout untouched" eval 'git -C "$other_repo" rev-parse -q --verify HEAD >/dev/null'
 
+# Linked worktree target: --repo-dir preserves the linked worktree toplevel instead of collapsing into the main checkout.
+other_wt="$work/example-checkouts/wt-other-app"
+git -C "$other_repo" worktree add -q --detach "$other_wt" main
+mkdir -p "$other_wt/nested"
+spawn --cloud --provider claude --model opus --effort high --repo-dir "$other_wt/nested" cross-wt
+check "linked-worktree --repo-dir opens tab and records cloudDir at the worktree toplevel, not main checkout" eval '[ "$status" -eq 0 ] &&
+  grep -q "^tab create .*--cwd $other_wt --label cross-wt " "$FAKE/herdr.log" &&
+  [ "$(field cross-wt "[.root, .repo, .cloudDir, has(\"dir\")] | map(tostring) | join(\" \")")" = "$repo example-org/other-app $other_wt false" ]'
+rm -f "$FAKE/claude.cwd" "$FAKE/claude.message"
+run "$scripts/worker.sh" message cross-wt "Follow up in linked worktree."
+check "worker.sh message for linked-worktree Claude runs in the worktree toplevel" eval '[ "$status" -eq 0 ] &&
+  [ "$(cat "$FAKE/claude.message")" = "Follow up in linked worktree." ] &&
+  [ "$(cat "$FAKE/claude.cwd")" = "$other_wt" ]'
+run "$scripts/retire.sh" cross-wt
+check "retire.sh retires linked-worktree worker cleanly" eval '[ "$status" -eq 0 ] && [ ! -e "$workers/cross-wt.json" ]'
+git -C "$other_repo" worktree remove --force "$other_wt"
+
 # deny_guard with --repo-dir: origin URL, folder name, symlink name, renamed repo, toplevel from subdir, and project scope.
 denied_origin="$work/example-checkouts/denied-origin-app"
 git init -q "$denied_origin"
@@ -618,6 +635,8 @@ denied_folder="$work/example-checkouts/my-denied-client-checkout"
 git init -q "$denied_folder"
 git -C "$denied_folder" commit -q --allow-empty -m one
 git -C "$denied_folder" remote add origin https://github.com/example-org/other-app.git
+innocent_wt="$work/example-checkouts/innocent-wt"
+git -C "$denied_folder" worktree add -q --detach "$innocent_wt" HEAD
 
 denied_link="$work/example-checkouts/denied-client-link"
 ln -s "$other_repo" "$denied_link"
@@ -633,11 +652,13 @@ try claude opus --repo-dir "$denied_origin"
 refused "--repo-dir to a denied origin URL is refused from an allowed repo" "deny rule 'example-org/denied-repo'"
 try claude opus --repo-dir "$denied_folder"
 refused "--repo-dir to a denied folder name is refused from an allowed repo" "deny rule '*denied-client*'"
+try claude opus --repo-dir "$innocent_wt"
+refused "--repo-dir to a linked worktree of a denied main checkout is refused even when the worktree folder is allowed" "deny rule '*denied-client*'"
 try claude opus --repo-dir "$denied_link"
 refused "--repo-dir through a symlink matching deny is refused even when its target is allowed" "deny rule '*denied-client*'"
-config '.deny = ["*/denied-client-link"]'
+config '.deny = ["*/example-checkouts/denied-client-link"]'
 try claude opus --repo-dir "../denied-client-link"
-refused "a relative --repo-dir symlink path also matches an anchored folder deny rule" "deny rule '*/denied-client-link'"
+refused "a relative --repo-dir symlink path resolves logically to match parent-anchored deny rule" "deny rule '*/example-checkouts/denied-client-link'"
 check "and gh was not asked for any local --repo-dir denial" [ ! -e "$FAKE/gh.log" ]
 
 config '.deny = ["example-org/renamed-other"]'
