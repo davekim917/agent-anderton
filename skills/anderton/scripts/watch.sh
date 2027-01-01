@@ -1832,6 +1832,7 @@ commit_probe() {
     for f in "$probe_run/stage"/* "$probe_run/stage"/.[!.]*; do
       if [ -e "$f" ]; then mv -f "$f" "$probe_dir/bookmarks/" || return 1; fi
     done
+    case $probe_dir in *.cloud-probe) "$scripts/cloud-worker.sh" told "$probe_dir/bookmarks" >/dev/null 2>&1 || true ;; esac
   fi
   rm -rf "$probe_run" || return 1
   probe_run=""

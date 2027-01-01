@@ -4,7 +4,7 @@
 # nothing in the cloud reaches this machine.
 #   plan <root> <provider> <env> <account> <base>   what spawn.sh may start, as JSON, or why nothing may
 #   status | output | open-items | close <record>, message <record> <text>   for worker.sh and retire.sh
-#   sweep                                           for watch.sh: news from the caller's cloud workers
+#   sweep | told <bookmarks>                        for watch.sh: news from the caller's cloud workers, and its delivery
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/session-lib.sh
@@ -32,8 +32,10 @@ def once(pairs):
     if len({key for key, _ in pairs}) != len(pairs):
         raise ValueError("a key is there twice")
     return dict(pairs)
+def never(name):
+    raise ValueError(name + " is not JSON")
 with open(sys.argv[1], encoding="utf-8") as f:
-    json.load(f, object_pairs_hook=once)' "$envs_file" 2>/dev/null || return 1
+    json.load(f, object_pairs_hook=once, parse_constant=never)' "$envs_file" 2>/dev/null || return 1
   jq -cse '
     def text: type == "string" and test("\\A[^-\\s\\p{Cc}]([^\\p{Cc}]*[^\\s\\p{Cc}])?\\z");
     def map_of(f): type == "object" and all(.[]; f);
@@ -284,18 +286,29 @@ tell() {
   printf '%s\n' "$1"
 }
 
-# Once a report was told (its place committed), the record says so too, for an Anderton that takes the worker over.
+# record_told <record> <bookmarks>: the record says what was last told once its place is committed, with the comments of
+# that second, for an Anderton that takes the worker over without these bookmarks. The worker's lock alone: the watch may
+# commit under the repository's.
 record_told() {
-  local at
-  at=$(jq -r --slurpfile r "$1" 'select(.started == $r[0].startedAt and .at > $r[0].cloudLastCommentAt) | .at' \
-    "$ANDERTON_PROBE_STATE/cloud-report-$(field "$1" name)" 2>/dev/null) || return 0
-  [ -n "$at" ] || return 0
+  local last
+  last=$(jq -c --slurpfile r "$1" '$r[0] as $r | select(.started == $r.startedAt and (.at > $r.cloudLastCommentAt
+      or (.at == $r.cloudLastCommentAt and .urls != $r.cloudLastCommentUrls)))
+    | {cloudLastCommentAt: .at, cloudLastCommentUrls: .urls}' "$2/cloud-report-$(field "$1" name)" 2>/dev/null) || return 0
+  [ -n "$last" ] || return 0
   (
-    take_repository_lock "$(field "$1" root)"
     lock_worker "$1"
     updated=$(mktemp "$1.XXXXXX")
-    if jq -c --arg at "$at" '.cloudLastCommentAt = $at' "$1" > "$updated" && [ -s "$updated" ]; then mv -f "$updated" "$1"; else rm -f "$updated"; fi
+    if jq -c --argjson last "$last" '. + $last' "$1" > "$updated" && [ -s "$updated" ]; then mv -f "$updated" "$1"; else rm -f "$updated"; fi
   ) 2>/dev/null || true
+}
+
+# told <bookmarks>: as the watch commits them, so nothing told is left out of a record between two sweeps.
+told() {
+  local place record
+  for place in "$1"/cloud-report-*; do
+    record="$holders/workers/${place##*/cloud-report-}.json"
+    if [ -f "$place" ] && [ -f "$record" ]; then record_told "$record" "$1"; fi
+  done
 }
 
 # tell_reports <record> <pulls> <index>: each milestone comment after the worker's place, which is staged as it is told.
@@ -312,7 +325,7 @@ tell_reports() {
 $(printf '%s' "$2" | jq -c --argjson i "$3" --argjson seen "$seen" --slurpfile r "$1" '$r[0] as $r
   | def shown: split("\n") | map("  " + .) | join("\n")
       | if utf8bytelength <= 4000 then . else until(utf8bytelength <= 4000; .[0:(length * 0.9 | floor)]) + "\n  (cut: worker.sh output \($r.name) prints it whole)" end;
-  (if $seen.started == $r.startedAt then $seen else {at: $r.cloudLastCommentAt, urls: []} end) as $from
+  (if $seen.started == $r.startedAt then $seen else {at: $r.cloudLastCommentAt, urls: ($r.cloudLastCommentUrls // [])} end) as $from
   | .[$i] as $pull | (($pull // {}).reports // []) as $all
   | $all[] | . as $one | select(.at > $from.at or (.at == $from.at and ($from.urls | index($one.url)) == null))
   | {text: "Cloud worker \($r.name) on \($pull.url):\n\(.body | shown)",
@@ -339,7 +352,7 @@ tell_tab() {
 }
 
 # What the caller's cloud workers have to tell. Each worker's place is staged like any probe's bookmark, so it moves only
-# once the Anderton has been told (watch.sh), starting from the record's cloudLastCommentAt.
+# once the Anderton has been told (watch.sh), starting from what the record says was last told.
 sweep() {
   local records repos repo record found branches group i told=0 failed=""
   records=$("$anderton_scripts/waiting.sh" --cloud-workers)
@@ -360,7 +373,7 @@ sweep() {
     i=0
     for record in "${group[@]}"; do
       if [ -f "$record" ]; then
-        record_told "$record"
+        record_told "$record" "$ANDERTON_PROBE_STATE"
         tell_reports "$record" "$found" "$i"
         tell_tab "$record" "$found" "$i"
       fi
@@ -421,7 +434,7 @@ close() {
 }
 
 case "${1:-}:$#" in
-  plan:6 | sweep:1 | message:3 | status:2 | output:2 | close:2) "$@" ;;
+  plan:6 | sweep:1 | message:3 | status:2 | output:2 | close:2 | told:2) "$@" ;;
   open-items:2) open_items "$2" ;;
-  *) echo "usage: cloud-worker.sh plan <root> <provider> <env> <account> <base> | status|output|open-items|close <record> | message <record> <text> | sweep" >&2; exit 2 ;;
+  *) echo "usage: cloud-worker.sh plan <root> <provider> <env> <account> <base> | status|output|open-items|close <record> | message <record> <text> | sweep | told <bookmarks>" >&2; exit 2 ;;
 esac

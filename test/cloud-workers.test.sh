@@ -58,7 +58,11 @@ STUB
 # claude: as the real one, it makes a new cloud session only without --print, and messages an existing one only with it.
 cat > "$work/bin/claude" <<'STUB'
 #!/usr/bin/env bash
-if [ "$1" = agents ]; then echo '[]'; exit 0; fi
+if [ "$1" = agents ]; then
+  # $FAKE/slow holds a spawn between its reservation and its launch.
+  [ ! -e "$FAKE/slow" ] || sleep 2
+  echo '[]'; exit 0
+fi
 for arg; do printf '<%s>\n' "$arg"; done > "$FAKE/claude.args"
 print=""
 for arg; do [ "$arg" != -p ] || print=1; done
@@ -108,7 +112,7 @@ git config --global user.email t@example.invalid
 git config --global init.defaultBranch main
 git config --global "url.$work/origin.git.insteadOf" https://github.com/example-org/example-app.git
 git init -q --bare "$work/origin.git"
-repo="$work/example-app"
+repo="$work/example-checkouts/example-app"
 git init -q "$repo"
 git -C "$repo" commit -q --allow-empty -m one
 git -C "$repo" remote add origin https://github.com/example-org/example-app.git
@@ -180,9 +184,9 @@ https://github.com/example-org/the-Denied-Client-app *denied-client*
 URLS
 check "and gh was not asked about any of them" [ ! -e "$FAKE/gh.log" ]
 origin_is https://github.com/example-org/example-app.git
-config '.deny = ["*/EXAMPLE-app"]'
+config '.deny = ["*/Example-CHECKOUTS/*"]'
 try codex default
-refused "a deny rule also matches the repository's folder, in any case" "deny rule '*/example-app'"
+refused "a deny rule also matches the repository's folder, in any case" "deny rule '*/example-checkouts/*'"
 config '.deny = ["example-org/new-name"]'
 echo Example-Org/New-Name > "$FAKE/renamed"
 try
@@ -205,6 +209,8 @@ done <<'BAD'
 {"schemaVersion": 1, "deny": [""]}
 {"schemaVersion": 1, "deny": ["example-org/example-app"], "deny": []}
 {"schemaVersion": 01, "deny": []}
+{"schemaVersion": 1, "deny": [], "note": NaN}
+{"schemaVersion": 1, "deny": [], "note": -Infinity}
 {"schemaVersion": 1, "deny": []} {"schemaVersion": 1, "deny": ["other-org/*"]}
 {"schemaVersion": 1, "deny": [], "repos": {"example-org/example-app": "env-example"}}
 BAD
@@ -253,7 +259,7 @@ check "and --branch without --cloud" eval '[ "$status" -eq 2 ] && contains "go w
 # Claude: the session is made from the tab, then the tab attaches to it.
 spawn --cloud --provider claude --model opus --effort high --base origin/main cloud-claude
 check "a Claude cloud worker starts from what is pushed when --base names origin's branch" [ "$status" -eq 0 ]
-check "with no worktree" eval '[ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] && [ ! -e "$work/wt-cloud-claude" ]'
+check "with no worktree" eval '[ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] && [ "$(ls "$work/example-checkouts")" = example-app ]'
 check "a new session from the brief, on that base, with its model and effort" eval '
   [ "$(tail -n 8 "$FAKE/claude.args" | tr "\n" " ")" = "<--model> <opus> <--effort> <high> <--ref> <main> <-n> <cloud-claude> " ] &&
   grep -qxF -- "--Tidy the example module." "$FAKE/claude.args" && grep -qF "open a pull request against main" "$FAKE/claude.args"'
@@ -288,6 +294,20 @@ check "--codex-account picks the other account's home and environment" eval '[ "
   [ "$(tr "\n" " " < "$FAKE/agent.$(pane_of cloud-second)")" = "codex idle --cloud --env env-example2 " ] && tail -n 20 "$FAKE/herdr.log" | grep -q "CODEX_HOME=$work/codex-two"'
 spawn --cloud --provider codex --model default --effort high --base origin/main --branch anderton/cloud-second cloud-third
 check "a branch another cloud worker reports on is refused" eval '[ "$status" -eq 1 ] && contains "works on branch anderton/cloud-second" && [ ! -e "$workers/cloud-third.json" ]'
+touch "$FAKE/slow"
+for name in race-one race-two; do
+  (spawn --cloud --provider codex --model default --effort high --base origin/main --branch topic/race "$name"; printf '%s\n' "$status $out" > "$work/$name.out") &
+  racers="${racers:-} $!"
+done
+# shellcheck disable=SC2086 # one pid per word
+wait $racers
+rm "$FAKE/slow"
+out=$(cat "$work/race-one.out" "$work/race-two.out")
+check "of two spawns at once on one branch, one starts and the other is refused" eval '[ "$(grep -c "^0 Started" <<< "$out")" -eq 1 ] &&
+  [ "$(grep -c "^1 .*works on branch topic/race" <<< "$out")" -eq 1 ] && [ "$(ls "$workers" | grep -c "^race-.*[.]json$")" -eq 1 ]'
+for name in race-one race-two; do
+  [ ! -e "$workers/$name.json" ] || run "$scripts/retire.sh" "$name"
+done
 CODEX_HOME="$work/codex-two" spawn --cloud --provider codex --model default --effort high --base origin/main cloud-active
 check "and without it, the account this session runs on is used" [ "$(field cloud-active .cloudAccount)" = secondary ]
 run "$scripts/retire.sh" cloud-active
@@ -351,12 +371,13 @@ comment 4 "RESULT: many
 $(seq 1 3000)" | pull 9 > "$(on cloud-agy)"
 watch
 check "a later report wakes it again, cut to fit whatever its lines are" eval '[ "$status" -eq 2 ] && contains "RESULT: many" && contains "worker.sh output cloud-agy prints it whole" && [ "${#out}" -lt 6500 ]'
+rm -rf "$CLAUDE_CONFIG_DIR/anderton"/*.cloud-probe
 watch
-check "and its record says what was told, for an Anderton that takes the worker over" [ "$(field cloud-agy .cloudLastCommentAt)" = 2040-01-01T00:04:00Z ]
+check "and an Anderton that takes the workers over, with no bookmarks, hears none of it again" quiet
 
 # A report is marked as told only once it was: a sweep whose output went nowhere offers it again.
 for name in cloud-codex cloud-agy cloud-claude; do
-  jq -c '.cloudLastCommentAt = "2039-01-01T00:00:00Z"' "$workers/$name.json" > "$work/earlier" && mv "$work/earlier" "$workers/$name.json"
+  jq -c '.cloudLastCommentAt = "2039-01-01T00:00:00Z" | .cloudLastCommentUrls = []' "$workers/$name.json" > "$work/earlier" && mv "$work/earlier" "$workers/$name.json"
 done
 mkdir -p "$work/state" "$work/stage"
 sweep() { run env ANDERTON_PROBE_STATE="$work/state" ANDERTON_PROBE_STAGE="$work/stage" "$scripts/cloud-worker.sh" sweep; }

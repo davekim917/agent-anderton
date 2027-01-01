@@ -149,13 +149,6 @@ if [ -n "$cloud" ]; then
     echo "spawn.sh: '$branch' can't be this worker's branch." >&2
     exit 2
   fi
-  # Reports are told apart by branch.
-  # shellcheck disable=SC2016 # jq expands the filter variables.
-  taken=$(jq_files -r --arg repo "$cloud_repo" --arg branch "$branch" 'select(.repo == $repo and .branch == $branch) | .name' -- "$holders"/workers/*.json)
-  if [ -n "$taken" ]; then
-    echo "spawn.sh: cloud worker '$taken' works on branch $branch of $cloud_repo. Pass another --branch, or retire it first." >&2
-    exit 1
-  fi
 fi
 if [ "$provider" != codex ] && [ -n "$speed" ]; then
   echo "Only Codex workers support --speed. Omit --speed for $provider workers." >&2
@@ -316,9 +309,26 @@ fi
 
 mkdir -p "$holders/workers"
 record="$holders/workers/$name.json"
-# Creating the record exclusively reserves the name, so two spawns of one name cannot both pass the checks below.
-if ! (set -C && : > "$record") 2>/dev/null; then
-  echo "A worker named '$name' was started before and not retired: run retire.sh $name first." >&2
+# Reserves the name by creating the record exclusively, and for a cloud worker its branch with it, by which reports are
+# told apart: looked up and written under one lock, named by the GitHub repository since clones of it share its branches.
+reserve() {
+  if [ -z "$cloud" ]; then (set -C && : > "$record") 2>/dev/null || return 3; return 0; fi
+  (
+    take_repository_lock "$cloud_repo"
+    # shellcheck disable=SC2016 # jq expands the filter variables.
+    taken=$(jq_files -r --arg repo "$cloud_repo" --arg branch "$branch" 'select(.repo == $repo and .branch == $branch) | .name' -- "$holders"/workers/*.json)
+    if [ -n "$taken" ]; then
+      echo "spawn.sh: cloud worker '$taken' works on branch $branch of $cloud_repo. Pass another --branch, or retire it first." >&2
+      exit 1
+    fi
+    reservation=$(jq -nc --arg name "$name" --arg repo "$cloud_repo" --arg branch "$branch" '{name: $name, repo: $repo, branch: $branch}') || exit 1
+    (set -C && printf '%s\n' "$reservation" > "$record") 2>/dev/null || exit 3
+  )
+}
+reserved_status=0
+reserve || reserved_status=$?
+if [ "$reserved_status" != 0 ]; then
+  [ "$reserved_status" != 3 ] || echo "A worker named '$name' was started before and not retired: run retire.sh $name first." >&2
   exit 1
 fi
 reserved=1
