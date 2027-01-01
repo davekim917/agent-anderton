@@ -460,6 +460,54 @@ Hook registration per runtime:
   `skills/anderton/scripts/agy-hooks.sh register --guard /path/to/bootstrap` and verified by
   `skills/anderton/scripts/agy-hooks.sh check --require-command-guard`.
 
+### Cloud workers
+
+`spawn.sh --cloud` starts a worker whose agent runs in its provider's cloud (Claude Code on the web, Codex Cloud or an
+agy remote agent). It opens in a herdr tab you can watch and type into, makes no worktree, and builds nothing on your
+machine. Without `--cloud` nothing changes: workers run here. It needs herdr, the `gh` CLI signed in, and
+`~/.claude/anderton/cloud-envs.json` (under `$CLAUDE_CONFIG_DIR` when set):
+
+```json
+{
+  "schemaVersion": 1,
+  "deny": ["example-org/private-app", "*denied-client*", "denied-client/*"],
+  "defaults": {
+    "claude": "universal-default",
+    "agyByOwner": { "example-org": "example-project" }
+  },
+  "codexAccounts": {
+    "primary": { "codexHome": "/path/to/.codex" },
+    "secondary": { "codexHome": "/path/to/.codex-secondary" }
+  },
+  "repos": {
+    "example-org/example-app": { "codex": { "secondary": "example-env-id" }, "agy": "another-project" }
+  }
+}
+```
+
+- **`deny` comes first.** Each rule is a pattern (`*` also matches `/`), compared in any case with `origin`'s URLs, the
+  `owner/repo` they name, the name GitHub has for that repository now, and the repository's folder. A match refuses the
+  spawn before any cloud CLI runs, whatever `--env` says. So does a file that is missing or not of this shape.
+- **The environment** is `--env`, else the repository's entry, else `agyByOwner` for agy, else `defaults`. With none, the
+  spawn is refused, except for Codex, which uses the environment it has for the repository.
+  - Claude takes `universal-default` (the one `/remote-env` sets) or a self-hosted `ccpool_...` id.
+  - Codex takes no `asenvcfg_...` id, which its web settings show: in the file it counts as no entry, and `--env` refuses it.
+  - agy opens this machine's default remote project when it does not know the one named. The spawn warns when agy shows another.
+- **`--codex-account`** names an entry of `codexAccounts`. Without it, the account whose home `CODEX_HOME` names is used, else `primary`.
+- **`--base`** is a branch `origin` has (default: its default branch). One that was never pushed, or whose local branch has
+  commits `origin` lacks, is refused. `--branch` names the worker's branch (default `anderton/<name>`).
+- **Model and effort.** `--mode` and `--speed` are refused. Codex Cloud has no effort option here, so `--effort` does not
+  apply to it, and the spawn says so.
+
+A cloud worker reports in comments on its pull request that start with `RESULT:`, `QUESTION:` or `BLOCKED:`. The watch reads
+them with one GitHub request per repository every `ANDERTON_CLOUD_EVERY` seconds (60), and wakes the Anderton once for
+each. Only comments by the pull request's author or someone with access to the repository count, and never a fork's
+pull request. It also wakes the Anderton when the tab of a Codex or agy worker ends before a `RESULT:`. A Claude session goes
+on without its tab, and `worker.sh message` reaches it there; the others are steered through their tab, while it is idle.
+
+`retire.sh` closes the tab only while it shows that worker, idle, and removes the record. It holds for open items as
+for any worker, but not for messages typed in the tab, which it cannot read. The cloud session itself is not deleted.
+
 ## Questions
 
 **Why full sessions instead of sub-agents?**
@@ -753,7 +801,7 @@ would keep. A Claude worker whose brief is still not in its transcript 5 minutes
 each hour it stays so, for up to a week. `--blocked` leaves these sections out. `--handoff` prints only the caller's role's handoff file and when it last
 changed.
 
-**`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] <name> [brief-file]`**
+**`spawn.sh --model M --effort LEVEL [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] [--cloud [--env ID] [--branch NAME] [--codex-account NAME]] <name> [brief-file]`**
 starts a full Claude Code or Codex worker labelled `<name>` in a new git worktree at
 `$ANDERTON_WORKTREES/wt-<name>` (default: the folder that holds the repository). The base is
 `origin/HEAD`, else `origin/main`, `origin/master` or `HEAD`.

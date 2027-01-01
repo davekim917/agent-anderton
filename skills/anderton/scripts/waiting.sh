@@ -31,6 +31,7 @@ for arg in "$@"; do
     --codex-workers) worker_list=codex ;;
     --transcript-workers) worker_list=transcript ;;
     --agy-workers) worker_list=agy ;;
+    --cloud-workers) worker_list=cloud ;;
     --workers) worker_list=all ;;
     --handoff) handoff=1 ;;
     --finished-probe) finished_probe=1 ;;
@@ -392,13 +393,17 @@ if [ -n "$worker_list" ]; then
   for r in "$holders"/workers/*.json; do
     [ -f "$r" ] || continue
     case $worker_list in
-      codex | agy) [ "$(record_provider "$r")" = "$worker_list" ] || continue ;;
+      cloud) cloud_worker "$r" || continue ;;
+      codex | agy)
+        [ "$(record_provider "$r")" = "$worker_list" ] || continue
+        ! cloud_worker "$r" || continue
+        ;;
       transcript) uses_claude_transcript "$r" "$(invoking_provider)" || continue ;;
     esac
     worker_belongs "$r" "$root" "$mine" || continue
     # The other lists are read as bare record paths by the scripts that call them.
     if [ "$worker_list" = all ]; then
-      jq -r --arg r "$r" '"\($r)\t\(.provider // "claude"), model \(.model // "not recorded"), effort \(.effort // if .provider == "agy" and (.model // "default") != "default" then "named by the model id" else "not recorded" end)"' "$r" 2>/dev/null ||
+      jq -r --arg r "$r" '"\($r)\t\(if .mode == "cloud" then "cloud, \(.provider), \(.repo)@\(.branch)" else .provider // "claude" end), model \(.model // "not recorded"), effort \(.effort // if .provider == "agy" and (.model // "default") != "default" then "named by the model id" elif .mode == "cloud" and .provider == "codex" then "set by Codex Cloud" else "not recorded" end)"' "$r" 2>/dev/null ||
         printf '%s\tunreadable record\n' "$r"
     else
       printf '%s\n' "$r"
@@ -474,7 +479,19 @@ while IFS= read -r r <&8; do
       "$(jq -r '.pane // empty' "$r")" "$name" "${blocked:+${agy_change:+$(printf '\t%s' "$agy_change")}}"
   fi
 done 8<<EOF
-$(jq_files -r 'select(.provider == "agy") | input_filename' -- "$holders"/workers/*.json)
+$(jq_files -r 'select(.provider == "agy" and .mode != "cloud") | input_filename' -- "$holders"/workers/*.json)
+EOF
+# A cloud worker whose tab waits on a person, told as an agy worker's is.
+while IFS= read -r r <&8; do
+  [ -n "$r" ] || continue
+  if [ -z "$all" ] && [ "$(jq -r '.root // empty' "$r" 2>/dev/null)" != "$root" ]; then continue; fi
+  [ -z "$mine" ] || worker_belongs "$r" "$root" "$mine" || continue
+  HERDR_SOCKET_PATH=$(jq -r '.socket // empty' "$r") herdr agent get "$(jq -r '.pane // empty' "$r")" 2>/dev/null |
+    jq -r --arg blocked "$blocked" --slurpfile w "$r" '$w[0] as $w | .result.agent | select(.agent == $w.provider and .agent_status == "blocked")
+      | "=== \($w.name) (cloud \($w.provider), blocked on a person in herdr pane \($w.pane); open it to respond, or read it with worker.sh output \($w.name))"
+        + if $blocked != "" and .state_change_seq then "\t\(.state_change_seq)" else "" end' 2>/dev/null || true
+done 8<<EOF
+$(jq_files -r 'select(.mode == "cloud") | input_filename' -- "$holders"/workers/*.json)
 EOF
 # The same for an agy Anderton's own checkout, against what it loaded when it claimed the role. It is told in its own
 # pane, which the user reads.
