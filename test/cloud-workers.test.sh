@@ -544,7 +544,11 @@ check "missing --repo-dir is refused" eval '[ "$status" -eq 2 ] && contains "is 
 spawn --cloud --provider claude --model opus --effort low --repo-dir "$plain_file" refused-one
 check "non-directory --repo-dir is refused" eval '[ "$status" -eq 2 ] && contains "is not a directory" && [ ! -e "$FAKE/herdr.log" ] && [ -z "$(ls "$workers")" ]'
 spawn --cloud --provider claude --model opus --effort low --repo-dir "$non_git_dir" refused-one
-refused "non-git --repo-dir is refused" "is not a Git repository"
+check "non-git --repo-dir is refused" eval '[ "$status" -eq 2 ] && contains "is not a Git checkout" && [ ! -e "$FAKE/herdr.log" ] && [ ! -e "$FAKE/gh.log" ] && [ -z "$(ls "$workers")" ]'
+spawn --cloud --provider claude --model opus --effort low --repo-dir "$other_repo/.git" refused-one
+check ".git directory --repo-dir is refused before gh runs" eval '[ "$status" -eq 2 ] && contains "is not a Git checkout" && [ ! -e "$FAKE/herdr.log" ] && [ ! -e "$FAKE/gh.log" ] && [ -z "$(ls "$workers")" ]'
+spawn --cloud --provider claude --model opus --effort low --repo-dir "$work/other-origin.git" refused-one
+check "bare repo --repo-dir is refused before gh runs" eval '[ "$status" -eq 2 ] && contains "is not a Git checkout" && [ ! -e "$FAKE/herdr.log" ] && [ ! -e "$FAKE/gh.log" ] && [ -z "$(ls "$workers")" ]'
 
 config '.repos["example-org/other-app"] = {codex: {primary: "asenvcfg_other1", secondary: "env-other2"}, agy: "other-project"}'
 printf '%s\n' ">" "? for shortcuts      remote · other-project (example-host) · Gemini Example · low" > "$FAKE/agy-screen"
