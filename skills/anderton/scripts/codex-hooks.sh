@@ -4,16 +4,29 @@
 # usage: codex-hooks.sh register
 #        codex-hooks.sh check [--user-only]
 #        codex-hooks.sh remove
+#        codex-hooks.sh setup
 #
 # Codex loads plugin hooks natively from .codex-plugin/hooks.json when agent-anderton is installed via
 # `codex plugin add`. For checkouts used without plugin install (or alongside an existing ~/.codex/hooks.json),
 # `register` idempotently merges the command-guard PreToolUse entry into ${CODEX_HOME:-$HOME/.codex}/hooks.json
 # without touching any other hook entries. `check` verifies either user hooks.json or an enabled plugin install.
+# `setup` is for the operator to run: `register`, then in config.toml [features] hooks = true and the handoff directory
+# (${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}) in [sandbox_workspace_write] writable_roots. It changes nothing
+# when config.toml is a symbolic link or cannot be edited without touching another setting.
 # Portable to macOS's bash 3.2 and BSD userland.
 set -euo pipefail
 
 scripts_dir=$(cd "$(dirname "$0")" && pwd -P)
 codex_home="${CODEX_HOME:-$HOME/.codex}"
+# With a trailing "/" or "/.", -L would test the directory a link points to rather than the link.
+while :; do
+  case $codex_home in
+    /) break ;;
+    */) codex_home=${codex_home%/} ;;
+    */.) codex_home=${codex_home%.} ;;
+    *) break ;;
+  esac
+done
 file="$codex_home/hooks.json"
 config="$codex_home/config.toml"
 guard_timeout=15
@@ -120,10 +133,14 @@ read_existing_hooks() {
     return 0
   fi
   [ -f "$file" ] || die "$file is not a regular file."
-  jq -ce '
+  jq -cse '
+    if length != 1 then error("there must be one JSON value") else .[0] end |
     if type != "object" then error("top-level value must be an object")
     elif has("hooks") and (.hooks | type) != "object" then error("hooks must be an object")
     elif (.hooks // {}) | has("PreToolUse") and (.PreToolUse | type) != "array" then error("hooks.PreToolUse must be an array")
+    elif any(.hooks.PreToolUse[]?; type != "object" or
+      (.hooks | type) != "array" or any(.hooks[]; type != "object"))
+      then error("hooks.PreToolUse must hold objects, each with an array of objects under hooks")
     else . end
   ' "$file" 2>/dev/null || die "$file is not valid Codex hooks.json."
 }
@@ -167,6 +184,20 @@ register() {
   if [ "$feat" != true ]; then
     echo "Note: enable hooks in $config ([features] hooks = true) and approve hook trust when Codex prompts."
   fi
+}
+
+setup() {
+  [ $# -eq 0 ] || die "usage: codex-hooks.sh setup"
+  local handoff_dir=${ANDERTON_HANDOFF_DIR:-$HOME/.local/state/anderton}
+  # What register would refuse is refused before config.toml changes; codex_config.py makes the Codex home and
+  # the handoff directory before it writes.
+  require_jq
+  validate_checkout_guard "$scripts_dir"
+  guard_command "$scripts_dir" >/dev/null
+  read_existing_hooks >/dev/null
+  python3 -B "$scripts_dir/codex_config.py" setup "$config" "$handoff_dir" || exit 1
+  register
+  echo "Restart Codex to load these, and approve hook trust when it prompts."
 }
 
 remove_hook() {
@@ -258,5 +289,6 @@ case ${1:-} in
   register) shift; register "$@" ;;
   check) shift; check "$@" ;;
   remove) shift; remove_hook "$@" ;;
-  *) echo "usage: codex-hooks.sh register | check [--user-only] | remove" >&2; exit 2 ;;
+  setup) shift; setup "$@" ;;
+  *) echo "usage: codex-hooks.sh register | check [--user-only] | remove | setup" >&2; exit 2 ;;
 esac

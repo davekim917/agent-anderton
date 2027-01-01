@@ -8,12 +8,13 @@
 #
 # register also registers the Anderton inbox's Stop hook (watch.sh --agy-stop) and PreToolUse hooks
 # (watch.sh --agy-timer-gate on schedule, command-guard.sh --runtime agy on run_command) from this checkout, keeps herdr's
-# antigravity-cli entry as it is, and TermRover's agy notifications when they are exactly what TermRover writes, refuses
-# any other hook unless --replace drops it, and leaves the file read-only (0444): it writes a new file and renames it
-# over the old one, so a read-only file is no obstacle.
-# check passes only for exactly the guard's entry, plus herdr's, TermRover's and the inbox's when they are there, in a
-# read-only regular file, with the guard and bun in place. With --workspace (repeatable) it also refuses a workspace
-# hooks.json in <dir> that names any of those entries, since agy would let it override the global one.
+# antigravity-cli entry as it is, and TermRover's agy notifications and the agent-memory or host-memory hooks when they
+# are exactly what their installers write, refuses any other hook unless --replace drops it, and leaves the file
+# read-only (0444): it writes a new file and renames it over the old one, so a read-only file is no obstacle.
+# check passes only for exactly the guard's entry, plus herdr's, TermRover's, the memory hooks' and the inbox's when they
+# are there, in a read-only regular file, with the guard, bun and any memory hooks' programs in place. With --workspace
+# (repeatable) it also refuses a workspace hooks.json in <dir> that names any of those entries, since agy would let it
+# override the global one.
 # skill registers this checkout's Anderton skill as /anderton: a short skill in ~/.gemini/config/skills/anderton that
 # points agy at this checkout, whose scripts run in place, since the guard refuses any command under ~/.gemini.
 # Portable to macOS's bash 3.2 and BSD userland.
@@ -29,6 +30,8 @@ hook_timeout=3660
 config="$HOME/.gemini/config"
 file="$config/hooks.json"
 herdr_script="$config/hooks/herdr-agent-state.sh"
+# The memory hooks' two programs, where their installer puts them by default.
+memory_bin="$HOME/.local/bin"
 nl='
 '
 # Reads <file> through one descriptor, as agy's parser does, and prints "absent", or whether that open file is writable by
@@ -172,6 +175,30 @@ termrover_exact() { # termrover_exact <hooks>
   printf '%s' "$1" | jq -e --argjson entry "$(termrover_entry)" '.termrover == $entry' >/dev/null
 }
 
+# What the agent-memory hooks register for this home, under that key or host-memory: memory-context when a session starts,
+# memory-write-guard before agy's file-editing tools.
+memory_entry() {
+  jq -nc --arg context "$memory_bin/memory-context --runtime agy" --arg guard "$memory_bin/memory-write-guard --runtime agy" \
+    --arg tools "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|sed_file|notebook_edit" '
+    def handler($command): {type: "command", command: $command, timeout: 10};
+    {SessionStart: [handler($context)], PreToolUse: [{matcher: $tools, hooks: [handler($guard)]}]}'
+}
+# Whether <hooks> holds under <key> exactly memory_entry, for a home whose path needs no quoting in a command.
+memory_exact() { # memory_exact <hooks> <key>
+  case $HOME in /*) ;; *) return 1 ;; esac
+  case $HOME in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+  printf '%s' "$1" | jq -e --arg key "$2" --argjson entry "$(memory_entry)" '.[$key] == $entry' >/dev/null
+}
+# The entries of other tools in <hooks> that are exactly what those tools write, as a JSON list of keys.
+exact_keys() { # exact_keys <hooks>
+  local name keys=""
+  ! termrover_exact "$1" || keys=termrover
+  for name in agent-memory host-memory; do
+    ! memory_exact "$1" "$name" || keys="$keys $name"
+  done
+  jq -nc --arg keys "$keys" '$keys | split(" ") | map(select(. != ""))'
+}
+
 # Dies unless <checkout> is a bootstrap checkout whose agy guard can decide within the hook's timeout.
 guard_ready() { # guard_ready <checkout>
   local hooks="$1/plugins/workflow-agents/hooks" deadline
@@ -198,7 +225,7 @@ current_hooks() {
 }
 
 register() {
-  local guard="" replace="" snapshot hooks others updated tmp termrover outcome
+  local guard="" replace="" snapshot hooks others updated tmp exact outcome
   while [ $# -gt 0 ]; do
     case $1 in
       --guard) [ $# -ge 2 ] || die "--guard needs a bootstrap checkout."; guard=$2; shift 2 ;;
@@ -218,19 +245,18 @@ register() {
   snapshot=$(current_hooks)
   hooks=${snapshot#*"$nl"}
   case $scripts_dir in *[!A-Za-z0-9._/-]*) die "this checkout's scripts ($scripts_dir) may hold only letters, digits, '.', '_', '-' and '/', since agy may split the hook command on spaces." ;; esac
-  termrover=""
-  ! termrover_exact "$hooks" || termrover=1
+  exact=$(exact_keys "$hooks")
   # Counted, not joined: a key named "" joins to nothing.
-  others=$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" --arg termrover "$termrover" \
-    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and (. != "termrover" or $termrover == ""))] |
+  others=$(printf '%s' "$hooks" | jq -r --arg key "$key" --arg inbox "$inbox_key" --argjson exact "$exact" \
+    '[keys[] | select(. != $key and . != $inbox and . != "herdr")] - $exact |
       if length == 0 then "" else map(if test("^[A-Za-z0-9._-]+$") then . else tojson end) | join(", ") end')
   if [ -n "$others" ] && [ -z "$replace" ]; then
     die "$file holds other hooks ($others); check refuses them. Review them, then rerun with --replace, which drops them."
   fi
   updated=$(printf '%s' "$hooks" | jq -c --arg key "$key" --argjson guard "$(guard_entry "$guard")" \
     --arg inbox_key "$inbox_key" --argjson inbox "$(inbox_entry "$scripts_dir")" \
-    --arg termrover "$termrover" \
-    '(if has("herdr") then {herdr: .herdr} else {} end) + (if $termrover != "" then {termrover: .termrover} else {} end) +
+    --argjson exact "$exact" \
+    '. as $hooks | (if has("herdr") then {herdr: .herdr} else {} end) + ($exact | map({(.): $hooks[.]}) | add // {}) +
       {($key): $guard, ($inbox_key): $inbox}')
   if [ "${snapshot%%"$nl"*}" = read-only ] && [ "$hooks" = "$updated" ]; then
     outcome="The agy guard and the Anderton inbox's Stop hook are already registered in $file, read-only."
@@ -255,7 +281,7 @@ register() {
 }
 
 check() {
-  local workspaces=() workspace snapshot hooks command guard root path content require_timer_gate="" require_command_guard=""
+  local workspaces=() workspace snapshot hooks command guard root path content require_timer_gate="" require_command_guard="" name
   while [ $# -gt 0 ]; do
     case $1 in
       --workspace) [ $# -ge 2 ] || die "--workspace needs a directory."; workspaces+=("$2"); shift 2 ;;
@@ -270,11 +296,19 @@ check() {
   # Only the owner's read-only bit set means nothing running as this user rewrites it by accident.
   [ "$(id -u)" = 0 ] || [ "${snapshot%%"$nl"*}" = read-only ] || die "$file is writable; rerun agy-hooks.sh register to make it read-only."
   printf '%s' "$hooks" | jq -e --arg key "$key" --arg inbox "$inbox_key" \
-    '[keys[] | select(. != $key and . != $inbox and . != "herdr" and . != "termrover")] | length == 0' >/dev/null ||
-    die "$file holds hooks other than the guard's and herdr's (and TermRover's); review them, then rerun agy-hooks.sh register --replace."
+    'keys - [$key, $inbox, "herdr", "termrover", "agent-memory", "host-memory"] | length == 0' >/dev/null ||
+    die "$file holds hooks other than the guard's and herdr's (and TermRover's and the memory hooks'); review them, then rerun agy-hooks.sh register --replace."
   if printf '%s' "$hooks" | jq -e 'has("termrover")' >/dev/null && ! termrover_exact "$hooks"; then
     die "$file has a termrover entry other than TermRover writes for $HOME (its agy notifications, each event's command exiting 0); reinstall TermRover's agy notifications, or drop the entry with agy-hooks.sh register --replace."
   fi
+  for name in agent-memory host-memory; do
+    printf '%s' "$hooks" | jq -e --arg name "$name" 'has($name)' >/dev/null || continue
+    memory_exact "$hooks" "$name" ||
+      die "$file has a $name entry other than the memory hooks' for $HOME ($memory_bin/memory-context and memory-write-guard, each with --runtime agy); reinstall them there, or drop the entry with agy-hooks.sh register --replace."
+    for path in "$memory_bin/memory-context" "$memory_bin/memory-write-guard"; do
+      [ -f "$path" ] && [ -x "$path" ] || die "$file runs $path, which is missing or not executable."
+    done
+  done
   command=$(printf '%s' "$hooks" | jq -r --arg key "$key" '.[$key].PreToolUse[0].hooks[0].command // empty')
   guard=$(printf '%s' "$command" | sed -n 's|^/usr/bin/env BOOTSTRAP_MERGE_SCOPE_FILE=\([^ ]*\)/merge-scope\.local\.json .*|\1|p')
   if [ -z "$guard" ] ||
@@ -338,8 +372,8 @@ check() {
       fi
       path="$workspace/$root/hooks.json"
       [ -e "$path" ] || [ -L "$path" ] || continue
-      if [ -L "$path" ] || ! jq -e --arg key "$key" --arg inbox "$inbox_key" 'type == "object" and (has($key) or has($inbox) or has("herdr") or has("termrover")) | not' "$path" >/dev/null 2>&1; then
-        die "$path could override the guard's registration (a link, unreadable, or naming $key, $inbox_key, herdr or termrover)."
+      if [ -L "$path" ] || ! jq -es --arg key "$key" --arg inbox "$inbox_key" 'length == 1 and (.[0] | type == "object" and (has($key) or has($inbox) or has("herdr") or has("termrover") or has("agent-memory") or has("host-memory") | not))' "$path" >/dev/null 2>&1; then
+        die "$path could override the guard's registration (a link, unreadable, or naming $key, $inbox_key, herdr, termrover, agent-memory or host-memory)."
       fi
     done
   done
