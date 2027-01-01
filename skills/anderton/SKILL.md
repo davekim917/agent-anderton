@@ -501,6 +501,10 @@ caller's usage. That decision is yours even when the build is not.
 
 **Before fanning out parallel builders** on a multi-PR project, turn every architectural
 rule you won't negotiate into a CI ratchet. Each PR can look right alone while the total drifts.
+- **Pin one canonical spec in the repository.** Before fan-out, commit a short architecture
+  spec and any shared Wave-0 interfaces or base models on the base branch. Cite the spec's
+  exact path and base commit SHA in every brief instead of paraphrasing the goals. This works
+  for local worktrees and cloud workers, who can't read host scratch files.
 - **Compare against the base commit, and only shrink.** The check compares the named set of
   violations with the trusted base commit's and fails on any new name. Name each violation, two in
   one file included: a count hides a swap or a move. A check that lets a PR approve its own
@@ -512,6 +516,10 @@ rule you won't negotiate into a CI ratchet. Each PR can look right alone while t
   Then a different model family tries to pass the check while breaking the rule's intent:
   forbidden logic moved into an existing file, an inline override. Every bypass becomes a
   fixture the check must reject in CI before the feature builders start.
+- **Checkpoint new interfaces in code.** If a multi-PR or cross-boundary slice introduces a
+  schema, data model, contract or cross-module interface, have the worker open a small draft
+  PR with the actual types, SQL or schema signatures, or file layout, never prose notes.
+  Require Anderton sign-off before building the rest. Skip this for bounded single-PR bug fixes.
 - **Give workers a stop rule.** Each brief lists the locked invariants and says: when the work
   can't fit one, stop with `BLOCKED: contract-exception <invariant>`; never widen a baseline
   or route around a gate to meet a deadline.
