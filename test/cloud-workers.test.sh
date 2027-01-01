@@ -13,7 +13,8 @@ work=$(cd "$work" && pwd -P)
 lead=""
 cleanup() {
   [ -z "$lead" ] || kill "$lead" 2>/dev/null || true
-  rm -rf "$work"
+  # What a watch started can still be writing as it ends.
+  rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work"; }
 }
 trap cleanup EXIT
 export HOME="$work/home" CLAUDE_CONFIG_DIR="$work/claude" ANDERTON_HANDOFF_DIR="$work/handoff" ANDERTON_CODEX_ACCOUNTS="$work/none"

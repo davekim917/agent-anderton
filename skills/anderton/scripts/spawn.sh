@@ -150,6 +150,7 @@ if [ -n "$cloud" ]; then
     exit 2
   fi
   # Reports are told apart by branch.
+  # shellcheck disable=SC2016 # jq expands the filter variables.
   taken=$(jq_files -r --arg repo "$cloud_repo" --arg branch "$branch" 'select(.repo == $repo and .branch == $branch) | .name' -- "$holders"/workers/*.json)
   if [ -n "$taken" ]; then
     echo "spawn.sh: cloud worker '$taken' works on branch $branch of $cloud_repo. Pass another --branch, or retire it first." >&2
