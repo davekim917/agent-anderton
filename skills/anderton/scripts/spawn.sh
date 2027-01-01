@@ -15,14 +15,14 @@ set -euo pipefail
 . "$(dirname "$0")/session-lib.sh"
 
 require_tools spawn.sh
-usage="usage: spawn.sh --model M --effort low|medium|high|xhigh|max [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] [--cloud [--env ID] [--branch NAME] [--codex-account NAME]] <name: a-z 0-9 -> [brief-file]"
-cloud="" cloud_env="" branch="" codex_account=""
+usage="usage: spawn.sh --model M --effort low|medium|high|xhigh|max [--provider claude|codex|agy] [--mode MODE] [--speed standard|fast|ultrafast] [--base REF] [--cloud [--env ID] [--branch NAME] [--codex-account NAME] [--repo-dir PATH]] <name: a-z 0-9 -> [brief-file]"
+cloud="" cloud_env="" branch="" codex_account="" repo_dir=""
 model="" effort="" mode="" speed="" base="" provider="" codex_home="" launched_at="" launch_token="" claude_launch=""
 while [ $# -gt 0 ]; do
   case $1 in
     --bg) echo "spawn.sh: --bg is unsupported: workers open in a tab or window beside this session's herdr or tmux pane." >&2; exit 2 ;;
     --cloud) cloud=1; shift ;;
-    --model | --effort | --mode | --speed | --base | --provider | --env | --branch | --codex-account)
+    --model | --effort | --mode | --speed | --base | --provider | --env | --branch | --codex-account | --repo-dir)
       [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
       case $1 in
         --model)
@@ -39,9 +39,14 @@ while [ $# -gt 0 ]; do
           esac
           ;;
         --base) base=$2 ;;
-        --env | --branch | --codex-account)
+        --env | --branch | --codex-account | --repo-dir)
           [ -n "$2" ] || { echo "$usage" >&2; exit 2; }
-          case $1 in --env) cloud_env=$2 ;; --branch) branch=$2 ;; *) codex_account=$2 ;; esac
+          case $1 in
+            --env) cloud_env=$2 ;;
+            --branch) branch=$2 ;;
+            --codex-account) codex_account=$2 ;;
+            *) repo_dir=$2 ;;
+          esac
           ;;
         --provider)
           case $2 in
@@ -66,8 +71,8 @@ case $effort in
   low | medium | high | xhigh | max) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
-if [ -z "$cloud" ] && [ -n "$cloud_env$branch$codex_account" ]; then
-  echo "spawn.sh: --env, --branch and --codex-account go with --cloud." >&2
+if [ -z "$cloud" ] && [ -n "$cloud_env$branch$codex_account$repo_dir" ]; then
+  echo "spawn.sh: --env, --branch, --codex-account and --repo-dir go with --cloud." >&2
   exit 2
 fi
 if [ -n "$cloud" ] && [ -n "$mode$speed" ]; then
@@ -77,6 +82,11 @@ fi
 root=$(invoking_root)
 caller_provider=$(invoking_provider)
 role=$(caller_claim "$root")
+role_scope="" role_claim=""
+if [ -n "$role" ]; then
+  role_scope=$(jq -r '.scope // empty' "$role")
+  role_claim=$(jq -r '.claimId // empty' "$role")
+fi
 main=$(holder_record "$root")
 # Workers open beside the pane that hosts this session, found from that pane rather than from this shell's variables,
 # which a Codex session's tool shells may lack or inherit from another pane (mux_context).
@@ -125,6 +135,7 @@ case $provider in
   claude | codex | agy) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+target_dir=""
 if [ -n "$cloud" ]; then
   if [ "$provider" != codex ] && [ -n "$codex_account" ]; then
     echo "spawn.sh: --codex-account goes with --provider codex." >&2
@@ -138,8 +149,18 @@ if [ -n "$cloud" ]; then
     echo "Cloud workers start only inside herdr, whose tab carries their status and directions." >&2
     exit 2
   fi
+  if [ -n "$repo_dir" ]; then
+    if [ ! -d "$repo_dir" ]; then
+      echo "spawn.sh: --repo-dir '$repo_dir' is not a directory." >&2
+      exit 2
+    fi
+    if ! target_dir=$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null) || [ -z "$target_dir" ]; then
+      echo "spawn.sh: --repo-dir '$repo_dir' is not a Git checkout." >&2
+      exit 2
+    fi
+  fi
   # Before anything else of this spawn: no cloud CLI runs for a repository the plan refuses.
-  plan=$("$anderton_scripts/cloud-worker.sh" plan "$root" "$provider" "$cloud_env" "$codex_account" "$base")
+  plan=$("$anderton_scripts/cloud-worker.sh" plan "${target_dir:-$root}" "$provider" "$cloud_env" "$codex_account" "$base" "$role_scope" "$repo_dir")
   base=$(printf '%s' "$plan" | jq -r .base)
   cloud_env=$(printf '%s' "$plan" | jq -r .env)
   codex_home=$(printf '%s' "$plan" | jq -r .codexHome)
@@ -264,11 +285,6 @@ fi
 
 sid=$(invoking_session)
 pid=$(invoking_pid)
-role_scope="" role_claim=""
-if [ -n "$role" ]; then
-  role_scope=$(jq -r '.scope // empty' "$role")
-  role_claim=$(jq -r '.claimId // empty' "$role")
-fi
 if [ "$caller_provider" != claude ]; then
   me=$(claim_name "${role:-/dev/null}")
 else
@@ -345,8 +361,9 @@ fi
 dir=$root
 worktree=false
 if [ -n "$cloud" ]; then
+  dir=${target_dir:-$root}
   cloud_fields=$(jq -nc --arg repo "$cloud_repo" --arg branch "$branch" --arg env "$cloud_env" --arg account "$(printf '%s' "$plan" | jq -r .account)" \
-    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{mode: "cloud", repo: $repo, branch: $branch,
+    --arg cloud_dir "$dir" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{mode: "cloud", repo: $repo, branch: $branch, cloudDir: $cloud_dir,
       cloudEnv: (if $env == "" then null else $env end), cloudSessionId: null, cloudUrl: null, cloudLastCommentAt: $at}
       + if $account == "" then {} else {cloudAccount: $account} end')
 elif git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
