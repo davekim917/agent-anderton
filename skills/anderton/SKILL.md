@@ -492,6 +492,26 @@ collect and dispatch them together in one coordinator wave instead of per-messag
 **Before anything is built**, settle the data model, the module boundary and the
 caller's usage. That decision is yours even when the build is not.
 
+**Before fanning out parallel builders** on a multi-PR project, turn every architectural
+rule you won't negotiate into a CI ratchet. Each PR can look right alone while the total drifts.
+- **Compare against the base commit, and only shrink.** The check compares the named set of
+  violations with the trusted base commit's and fails on any new name. Name each violation, two in
+  one file included: a count hides a swap or a move. A check that lets a PR approve its own
+  exception, such as an allowlist line with a reason, gives way under a deadline. Run the
+  checker and read its baseline from the base, and let neither change without a separate
+  review (`CODEOWNERS` with required approval, where the builder can't approve). Rerun it
+  against the target branch's current tip before each merge.
+- **Attack each ratchet first.** A worker builds the ratchets before any feature work starts.
+  Then a different model family tries to pass the check while breaking the rule's intent:
+  forbidden logic moved into an existing file, an inline override. Every bypass becomes a
+  fixture the check must reject in CI before the feature builders start.
+- **Give workers a stop rule.** Each brief lists the locked invariants and says: when the work
+  can't fit one, stop with `BLOCKED: contract-exception <invariant>`; never widen a baseline
+  or route around a gate to meet a deadline.
+- **Audit the total.** Per-PR review proves only local correctness. Track totals on surfaces no
+  ratchet covers, and have an independent reviewer audit the whole repository's structure
+  before launch, or as soon as one of those totals jumps.
+
 Never block on the user for reversible work. Ask only at real gates: merge policy,
 restart, production data, outward messages, public repos, spending. That covers how to
 do work already given, not whether to start new work. A question a session addresses
@@ -521,7 +541,8 @@ highest level that works, in this order:
    that fail to import.
 2. **Make the compiler reject it.** Types that cannot represent the bad state.
 3. **Make CI reject it.** A lint or structural test whose error names the fix. If
-   the pattern is already common, fail only on additions.
+   the pattern is already common, fail only on additions, compared with the base
+   commit (section 3, **Before fanning out parallel builders**).
 4. **Test the behavior** that broke.
 5. **Write a rule** in a skill or CLAUDE.md, last, and only for judgment calls.
 
