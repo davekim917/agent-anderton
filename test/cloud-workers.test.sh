@@ -10,9 +10,10 @@ set -euo pipefail
 scripts="$(cd "$(dirname "$0")/../skills/anderton/scripts" && pwd)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/anderton-cloud.XXXXXX")
 work=$(cd "$work" && pwd -P)
-lead=""
+lead="" proj_lead=""
 cleanup() {
   [ -z "$lead" ] || kill "$lead" 2>/dev/null || true
+  [ -z "$proj_lead" ] || kill "$proj_lead" 2>/dev/null || true
   # What a watch started can still be writing as it ends.
   rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work"; }
 }
@@ -64,6 +65,7 @@ if [ "$1" = agents ]; then
   echo '[]'; exit 0
 fi
 for arg; do printf '<%s>\n' "$arg"; done > "$FAKE/claude.args"
+pwd -P > "$FAKE/claude.cwd"
 print=""
 for arg; do [ "$arg" != -p ] || print=1; done
 case "$print:$*" in
@@ -82,10 +84,22 @@ printf '%s\n' "$1 $2" >> "$FAKE/gh.log"
 case "$1 $2" in
   "repo view") if [ -e "$FAKE/renamed" ]; then cat "$FAKE/renamed"; else echo "$3"; fi ;;
   "api graphql")
-    out='{}'
+    out='{}' gh_owner="" gh_name=""
+    for arg; do
+      case $arg in
+        owner=*) gh_owner=${arg#*=} ;;
+        name=*) gh_name=${arg#*=} ;;
+      esac
+    done
+    [ -z "$gh_owner$gh_name" ] || printf '%s/%s\n' "$gh_owner" "$gh_name" >> "$FAKE/gh.repos"
     for arg; do
       case $arg in b[0-9]*=*)
-        nodes=$(cat "$FAKE/pulls/$(printf '%s' "${arg#*=}" | tr / _)" 2>/dev/null || echo '[]')
+        branch_key=$(printf '%s' "${arg#*=}" | tr / _)
+        if [ -d "$FAKE/pulls/${gh_owner}_${gh_name}" ]; then
+          nodes=$(cat "$FAKE/pulls/${gh_owner}_${gh_name}/$branch_key" 2>/dev/null || echo '[]')
+        else
+          nodes=$(cat "$FAKE/pulls/$branch_key" 2>/dev/null || echo '[]')
+        fi
         out=$(printf '%s' "$out" | jq -c --arg k "${arg%%=*}" --argjson n "$nodes" '.[$k] = {nodes: $n}') ;;
       esac
     done
@@ -500,6 +514,170 @@ check "one whose older comments were not read, with no RESULT: among the others,
 touch "$FAKE/gh-fails"
 run "$scripts/retire.sh" cloud-second
 check "and one whose last report cannot be read is held" eval '[ "$status" -eq 4 ] && contains "could not be read" && [ -e "$workers/cloud-second.json" ]'
+rm "$FAKE/gh-fails"
+# Retire remaining workers from the single-repo section so cross-repo checks start clean.
+run "$scripts/retire.sh" cloud-claude
+run "$scripts/retire.sh" cloud-agy --ended "none"
+agent cloud-second codex idle --cloud
+run "$scripts/retire.sh" cloud-second --ended "none"
+
+# Cross-repo cloud workers (--repo-dir): target another checkout while keeping the worker under the caller's claim.
+git config --global "url.$work/other-origin.git.insteadOf" https://github.com/example-org/other-app.git
+git init -q --bare "$work/other-origin.git"
+other_repo="$work/example-checkouts/other-app"
+git init -q "$other_repo"
+git -C "$other_repo" commit -q --allow-empty -m one
+git -C "$other_repo" remote add origin https://github.com/example-org/other-app.git
+git -C "$other_repo" push -q origin main
+non_git_dir="$work/not-a-git-repo"
+mkdir -p "$non_git_dir"
+plain_file="$work/not-a-dir"
+: > "$plain_file"
+
+rm -f "$FAKE/herdr.log" "$FAKE/claude.args" "$FAKE/gh.log" "$FAKE/gh.repos"
+spawn --model opus --effort low --repo-dir "$other_repo" refused-one
+check "--repo-dir without --cloud is refused" eval '[ "$status" -eq 2 ] && contains "go with --cloud" && [ -z "$(ls "$workers")" ]'
+spawn --cloud --provider claude --model opus --effort low --repo-dir "" refused-one
+check "empty --repo-dir is refused" eval '[ "$status" -eq 2 ] && contains "usage:" && [ -z "$(ls "$workers")" ]'
+spawn --cloud --provider claude --model opus --effort low --repo-dir "$work/does-not-exist" refused-one
+check "missing --repo-dir is refused" eval '[ "$status" -eq 2 ] && contains "is not a directory" && [ ! -e "$FAKE/herdr.log" ] && [ -z "$(ls "$workers")" ]'
+spawn --cloud --provider claude --model opus --effort low --repo-dir "$plain_file" refused-one
+check "non-directory --repo-dir is refused" eval '[ "$status" -eq 2 ] && contains "is not a directory" && [ ! -e "$FAKE/herdr.log" ] && [ -z "$(ls "$workers")" ]'
+spawn --cloud --provider claude --model opus --effort low --repo-dir "$non_git_dir" refused-one
+refused "non-git --repo-dir is refused" "is not a Git repository"
+
+config '.repos["example-org/other-app"] = {codex: {primary: "asenvcfg_other1", secondary: "env-other2"}, agy: "other-project"}'
+printf '%s\n' ">" "? for shortcuts      remote · other-project (example-host) · Gemini Example · low" > "$FAKE/agy-screen"
+
+spawn --cloud --provider claude --model opus --effort high --repo-dir "$other_repo" cross-claude
+check "cross-repo Claude cloud worker spawns from the caller's repo against --repo-dir" eval '[ "$status" -eq 0 ] &&
+  grep -q "^tab create .*--cwd $other_repo --label cross-claude " "$FAKE/herdr.log" &&
+  [ "$(field cross-claude "[.root, .repo, .cloudDir, has(\"dir\")] | map(tostring) | join(\" \")")" = "$repo example-org/other-app $other_repo false" ]'
+
+spawn --cloud --provider codex --model default --effort high --codex-account secondary --repo-dir "$other_repo" cross-codex
+check "cross-repo Codex cloud worker opens its tab in --repo-dir with that account's home" eval '[ "$status" -eq 0 ] &&
+  grep -q "^tab create .*--cwd $other_repo --label cross-codex .*--env CODEX_HOME=$work/codex-two" "$FAKE/herdr.log"'
+check "and starts Codex with the target repo's environment" \
+  [ "$(tr '\n' ' ' < "$FAKE/agent.$(pane_of cross-codex)")" = "codex idle --cloud --env env-other2 " ]
+check "and records caller root, target repo, and cloudDir without dir" \
+  [ "$(field cross-codex '[.root, .repo, .cloudDir, has("dir")] | map(tostring) | join(" ")')" = "$repo example-org/other-app $other_repo false" ]
+
+spawn --cloud --provider agy --model default --effort low --repo-dir "$other_repo" cross-agy
+agy_trusted=$(awk 'found { print; exit } $0 == "--settings" { found = 1 }' "$FAKE/agent.$(pane_of cross-agy)" | jq -r '.trustedWorkspaces[]' 2>/dev/null || true)
+check "cross-repo agy cloud worker opens its tab in --repo-dir in its target project" eval '[ "$status" -eq 0 ] && ! contains "warning: agy shows" &&
+  grep -q "^tab create .*--cwd $other_repo --label cross-agy " "$FAKE/herdr.log" &&
+  grep -qxF -- "other-project" "$FAKE/agent.$(pane_of cross-agy)"'
+check "and trusts --repo-dir in agy settings and records cloudDir" eval '[ "$agy_trusted" = "$other_repo" ] &&
+  [ "$(field cross-agy "[.root, .repo, .cloudDir, has(\"dir\")] | map(tostring) | join(\" \")")" = "$repo example-org/other-app $other_repo false" ]'
+
+run "$scripts/waiting.sh" --workers
+check "waiting.sh --workers lists cross-repo workers under the caller's repo" eval '[ "$status" -eq 0 ] &&
+  contains "cloud, claude, example-org/other-app@anderton/cross-claude" &&
+  contains "cloud, codex, example-org/other-app@anderton/cross-codex" &&
+  contains "cloud, agy, example-org/other-app@anderton/cross-agy"'
+run "$scripts/waiting.sh" --cloud-workers
+check "waiting.sh --cloud-workers lists cross-repo workers" eval '[ "$status" -eq 0 ] &&
+  contains "$workers/cross-claude.json" && contains "$workers/cross-codex.json" && contains "$workers/cross-agy.json"'
+
+mkdir -p "$FAKE/pulls/example-org_other-app"
+comment 1 "RESULT: Cross-repo tidy.
+Open: none" | jq -sc '[{number: 42, url: "https://github.com/example-org/other-app/pull/42", state: "OPEN",
+  isCrossRepository: false, headRefOid: "def", author: {login: "example-dev"},
+  comments: {pageInfo: {hasPreviousPage: false}, nodes: .},
+  commits: {nodes: [{commit: {statusCheckRollup: {state: "SUCCESS"}}}]}}]' > "$FAKE/pulls/example-org_other-app/anderton_cross-claude"
+rm -f "$FAKE/gh.repos" "$work/state"/* "$work/stage"/*
+sweep
+check "cloud-worker.sh sweep polls PRs on example-org/other-app for cross-repo workers" eval '[ "$status" -eq 0 ] &&
+  grep -qx "example-org/other-app" "$FAKE/gh.repos" &&
+  contains "Cloud worker cross-claude on https://github.com/example-org/other-app/pull/42:" &&
+  contains "Cross-repo tidy."'
+
+run "$scripts/worker.sh" status cross-claude
+check "worker.sh status works for a cross-repo worker from the caller's repo" \
+  [ "$(printf '%s' "$out" | jq -r '[.repo, .pullRequest.number, .pullRequest.lastReport.kind] | join(" ")')" = "example-org/other-app 42 RESULT" ]
+
+rm -f "$FAKE/claude.cwd" "$FAKE/claude.message"
+run "$scripts/worker.sh" message cross-claude "Follow up in other-app."
+check "worker.sh message for cross-repo Claude runs in cloudDir" eval '[ "$status" -eq 0 ] &&
+  [ "$(cat "$FAKE/claude.message")" = "Follow up in other-app." ] &&
+  [ "$(cat "$FAKE/claude.cwd")" = "$other_repo" ]'
+
+for name in cross-claude cross-codex cross-agy; do
+  run "$scripts/retire.sh" "$name"
+  check "retire.sh retires cross-repo worker $name from the caller's repo" eval '[ "$status" -eq 0 ] && [ ! -e "$workers/$name.json" ]'
+done
+check "retiring cross-repo workers leaves the target checkout untouched" eval 'git -C "$other_repo" rev-parse -q --verify HEAD >/dev/null'
+
+# deny_guard with --repo-dir: origin URL, folder name, symlink name, renamed repo, toplevel from subdir, and project scope.
+denied_origin="$work/example-checkouts/denied-origin-app"
+git init -q "$denied_origin"
+git -C "$denied_origin" commit -q --allow-empty -m one
+git -C "$denied_origin" remote add origin https://github.com/example-org/denied-repo.git
+
+denied_folder="$work/example-checkouts/my-denied-client-checkout"
+git init -q "$denied_folder"
+git -C "$denied_folder" commit -q --allow-empty -m one
+git -C "$denied_folder" remote add origin https://github.com/example-org/other-app.git
+
+denied_link="$work/example-checkouts/denied-client-link"
+ln -s "$other_repo" "$denied_link"
+
+denied_sub_repo="$work/example-checkouts/denied-sub-repo"
+git init -q "$denied_sub_repo"
+git -C "$denied_sub_repo" commit -q --allow-empty -m one
+git -C "$denied_sub_repo" remote add origin https://github.com/example-org/other-app.git
+mkdir -p "$denied_sub_repo/sub"
+
+rm -f "$FAKE/herdr.log" "$FAKE/claude.args" "$FAKE/gh.log"
+try claude opus --repo-dir "$denied_origin"
+refused "--repo-dir to a denied origin URL is refused from an allowed repo" "deny rule 'example-org/denied-repo'"
+try claude opus --repo-dir "$denied_folder"
+refused "--repo-dir to a denied folder name is refused from an allowed repo" "deny rule '*denied-client*'"
+try claude opus --repo-dir "$denied_link"
+refused "--repo-dir through a symlink matching deny is refused even when its target is allowed" "deny rule '*denied-client*'"
+config '.deny = ["*/denied-client-link"]'
+try claude opus --repo-dir "../denied-client-link"
+refused "a relative --repo-dir symlink path also matches an anchored folder deny rule" "deny rule '*/denied-client-link'"
+check "and gh was not asked for any local --repo-dir denial" [ ! -e "$FAKE/gh.log" ]
+
+config '.deny = ["example-org/renamed-other"]'
+echo Example-Org/Renamed-Other > "$FAKE/renamed"
+try claude opus --repo-dir "$other_repo"
+refused "--repo-dir to a renamed GitHub repo matching deny is refused" "deny rule 'example-org/renamed-other'"
+rm "$FAKE/renamed"
+
+# Regression: cloud-worker.sh plan checks git -C "$root" rev-parse --show-toplevel, not caller's $PWD.
+config '.deny = ["*/denied-sub-repo"]'
+rm -f "$FAKE/gh.log"
+run "$scripts/cloud-worker.sh" plan "$denied_sub_repo/sub" claude "" "" main
+check "cloud-worker.sh plan checks target toplevel (not caller PWD) against deny" eval '[ "$status" -eq 1 ] &&
+  contains "deny rule '\''*/denied-sub-repo'\''" && [ ! -e "$FAKE/gh.log" ]'
+
+# Project Anderton whose scope matches deny is refused from spawning any cloud worker, even against an allowed repo.
+config '.repos["example-org/other-app"] = {codex: {primary: "asenvcfg_other1"}}'
+sleep 3600 >/dev/null 2>&1 &
+proj_lead=$!
+printf '{"pid":%s,"startedAt":%s000,"sessionId":"proj-1","cwd":"%s","name":"proj-lead","status":"idle"}\n' \
+  "$proj_lead" "$(date +%s)" "$repo" > "$CLAUDE_CONFIG_DIR/sessions/$proj_lead.json"
+run_proj() {
+  set +e
+  out=$(cd "$repo" && env CLAUDE_PID="$proj_lead" CLAUDE_CODE_SESSION_ID=proj-1 HERDR_ENV=1 HERDR_WORKSPACE_ID=w1 \
+    HERDR_SOCKET_PATH="$work/herdr.sock" "$@" 2>&1)
+  status=$?
+  set -e
+}
+run_proj "$scripts/claim.sh" --project "workgroup:denied-client/app"
+check "project Anderton with denied-client scope claims its project" [ "$status" -eq 0 ]
+rm -f "$FAKE/herdr.log" "$FAKE/claude.args" "$FAKE/gh.log"
+run_proj "$scripts/spawn.sh" --cloud --provider claude --model opus --effort low --base origin/main denied-scope-one <<'BRIEF'
+Tidy the example module.
+BRIEF
+refused "a project Anderton whose scope matches deny cannot spawn a cloud worker" "deny rule '*denied-client*'"
+run_proj "$scripts/spawn.sh" --cloud --provider claude --model opus --effort low --repo-dir "$other_repo" denied-scope-two <<'BRIEF'
+Tidy the other module.
+BRIEF
+refused "nor with --repo-dir pointing at an allowed repo" "deny rule '*denied-client*'"
+check "and gh was not asked when scope matched deny" [ ! -e "$FAKE/gh.log" ]
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures cloud worker check(s) failed"

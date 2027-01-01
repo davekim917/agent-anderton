@@ -2,7 +2,7 @@
 # Cloud workers (spawn.sh --cloud): a worker whose agent runs in its provider's cloud, with a herdr tab here to watch and
 # steer it, and no worktree. Its record has "mode": "cloud" and no dir. It reports in comments on its pull request, since
 # nothing in the cloud reaches this machine.
-#   plan <root> <provider> <env> <account> <base>   what spawn.sh may start, as JSON, or why nothing may
+#   plan <root> <provider> <env> <account> <base> [scope] [raw-path]   what spawn.sh may start, as JSON, or why nothing may
 #   status | output | open-items | close <record>, message <record> <text>   for worker.sh and retire.sh
 #   sweep | told <bookmarks>                        for watch.sh: news from the caller's cloud workers, and its delivery
 # Portable to macOS's bash 3.2 and BSD userland.
@@ -133,7 +133,7 @@ pushed_base() {
 }
 
 plan() {
-  local root=$1 provider=$2 env=$3 account=$4 base=$5 account_home="" config urls url slug origin="" repo path names=()
+  local root=$1 provider=$2 env=$3 account=$4 base=$5 scope=${6:-} raw_path=${7:-} account_home="" config urls url slug origin="" repo path logical names=()
   export GIT_TERMINAL_PROMPT=0
   if [ ! -e "$envs_file" ] && [ ! -L "$envs_file" ]; then
     refuse "there is no $envs_file, which says which repositories may never go to a cloud and which environment each uses. Write it first (README, Cloud workers)."
@@ -151,9 +151,17 @@ plan() {
   done <<EOF
 $urls
 EOF
-  for path in "$root" "$(cd "$root" && pwd -P)" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; do
+  for path in "$root" "$(cd -- "$root" && pwd -P)" "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)"; do
     [ -z "$path" ] || names+=("$(printf '%s' "$path" | lower)")
   done
+  if [ -n "$scope" ]; then
+    names+=("$(printf '%s' "$scope" | lower)")
+  fi
+  if [ -n "$raw_path" ]; then
+    names+=("$(printf '%s' "$raw_path" | lower)")
+    logical=$(cd -L -- "$raw_path" 2>/dev/null && pwd -L) || logical=""
+    [ -z "$logical" ] || names+=("$(printf '%s' "$logical" | lower)")
+  fi
   deny_guard "${names[@]}"
   [ -n "$origin" ] || refuse "origin of $root is not a github.com repository (owner/repo)."
   command -v gh >/dev/null 2>&1 || refuse "it needs the gh CLI: a cloud worker reports only on its pull request."
@@ -243,11 +251,13 @@ open_items() {
 }
 
 message() {
-  local record=$1 text=$2 name provider session out status=0
+  local record=$1 text=$2 name provider session cwd out status=0
   name=$(field "$record" name) provider=$(field "$record" provider) session=$(field "$record" cloudSessionId)
   if [ "$provider" = claude ]; then
     [ -n "$session" ] || { echo "Cloud worker '$name' has no recorded session, so the direction was not sent. Look in its tab." >&2; return 1; }
-    out=$(cd "$(field "$record" root)" && printf '%s' "$text" | claude -p --cloud "$session" --output-format json) || status=$?
+    cwd=$(field "$record" cloudDir)
+    [ -n "$cwd" ] || cwd=$(field "$record" root)
+    out=$(cd -- "$cwd" && printf '%s' "$text" | claude -p --cloud "$session" --output-format json) || status=$?
     if [ "$status" != 0 ] || ! printf '%s' "$out" | jq -se 'any(.[]; .ok == true)' >/dev/null 2>&1; then
       echo "Claude did not confirm the direction for cloud worker '$name'. Look at $(field "$record" cloudUrl) before sending it again.
 $out" >&2
@@ -444,7 +454,7 @@ close() {
 }
 
 case "${1:-}:$#" in
-  plan:6 | sweep:1 | message:3 | status:2 | output:2 | close:2 | told:2) "$@" ;;
+  plan:6 | plan:7 | plan:8 | sweep:1 | message:3 | status:2 | output:2 | close:2 | told:2) "$@" ;;
   open-items:2) open_items "$2" ;;
-  *) echo "usage: cloud-worker.sh plan <root> <provider> <env> <account> <base> | status|output|open-items|close <record> | message <record> <text> | sweep | told <bookmarks>" >&2; exit 2 ;;
+  *) echo "usage: cloud-worker.sh plan <root> <provider> <env> <account> <base> [scope] [raw-path] | status|output|open-items|close <record> | message <record> <text> | sweep | told <bookmarks>" >&2; exit 2 ;;
 esac

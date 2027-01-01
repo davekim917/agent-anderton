@@ -486,8 +486,13 @@ machine. Without `--cloud` nothing changes: workers run here. It needs herdr, th
 ```
 
 - **`deny` comes first.** Each rule is a pattern (`*` also matches `/`), compared in any case with `origin`'s URLs, the
-  `owner/repo` they name, the name GitHub has for that repository now, and the repository's folder. A match refuses the
-  spawn before any cloud CLI runs, whatever `--env` says. So does a file that is missing or not of this shape.
+  `owner/repo` they name, the name GitHub has for that repository now, the repository's folder (including any raw or
+  symlink path passed to `--repo-dir`), and the calling project Anderton's scope. A match refuses the spawn before any
+  cloud CLI runs, whatever `--env` says. So does a file that is missing or not of this shape.
+- **`--repo-dir <path>`** targets a checkout of another repository instead of the Anderton's own (useful when several
+  Andertons run from one central repository). The target directory is checked against `deny` before and after resolving
+  symlinks and Git root, the cloud tab and Claude follow-ups run in that checkout, and the worker stays owned by the
+  calling Anderton's claim.
 - **The environment** is `--env`, else the repository's entry, else `agyByOwner` for agy, else `defaults`. With none, the
   spawn is refused, except for Codex, which uses the environment it has for the repository.
   - Claude takes `universal-default` (the one `/remote-env` sets) or a self-hosted `ccpool_...` id.
