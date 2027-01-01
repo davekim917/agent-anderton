@@ -406,6 +406,20 @@ cp "$work/told-before" "$told"
 tell_record
 check "and undisturbed it takes the place and its comments" [ "$(field cloud-agy '[.cloudLastCommentAt, .cloudLastCommentUrls[]] | join(" ")')" = "2041-01-01T00:00:00Z https://github.com/c/told" ]
 cp "$work/told-before" "$told"
+# jq takes the record of a worker that is retired right then, listed before the other.
+mkdir -p "$work/jqbin"
+cat > "$work/jqbin/jq" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *cloud-aaa.json*) rm -f "$RETIRED" ;; esac
+PATH="${PATH#*:}" exec jq "$@"
+STUB
+chmod +x "$work/jqbin/jq"
+cp "$told" "$workers/cloud-aaa.json"
+cp "$marks/cloud-report-cloud-agy" "$marks/cloud-report-cloud-aaa"
+run env RETIRED="$workers/cloud-aaa.json" PATH="$work/jqbin:$PATH" "$scripts/cloud-worker.sh" told "$marks"
+check "a worker retired as its place is read does not keep the next one's from its record" eval '[ "$status" -eq 0 ] && [ ! -e "$workers/cloud-aaa.json" ] &&
+  [ "$(field cloud-agy .cloudLastCommentAt)" = 2041-01-01T00:00:00Z ]'
+cp "$work/told-before" "$told"
 
 # A report is marked as told only once it was: a sweep whose output went nowhere offers it again.
 for name in cloud-codex cloud-agy cloud-claude; do

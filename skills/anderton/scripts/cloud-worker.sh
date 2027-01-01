@@ -291,7 +291,9 @@ tell() {
 # commit under the repository's.
 record_told() {
   local last started
-  started=$(field "$1" startedAt)
+  # Its worker may be retired at any moment, which must not end the caller's loop over the others.
+  started=$(field "$1" startedAt 2>/dev/null) || return 0
+  [ -n "$started" ] || return 0
   last=$(jq -c --slurpfile r "$1" '$r[0] as $r | select(.started == $r.startedAt and (.at > $r.cloudLastCommentAt
       or (.at == $r.cloudLastCommentAt and .urls != $r.cloudLastCommentUrls)))
     | {cloudLastCommentAt: .at, cloudLastCommentUrls: .urls}' "$2/cloud-report-$(field "$1" name)" 2>/dev/null) || return 0
@@ -303,7 +305,7 @@ record_told() {
     updated=$(mktemp "$1.XXXXXX") || exit 1
     if jq -c --argjson last "$last" --arg started "$started" \
       'select(.startedAt == $started and .cloudLastCommentAt <= $last.cloudLastCommentAt) | . + $last' "$1" > "$updated" && [ -s "$updated" ]; then
-      mv -f "$updated" "$1"
+      mv -f "$updated" "$1" || rm -f "$updated"
     else
       rm -f "$updated"
     fi
