@@ -339,8 +339,21 @@ try claude opus --base main
 refused "a base with local commits origin lacks is refused" "local branch 'main' has commits origin does not"
 try
 refused "the default one too" "local branch 'main' has commits origin does not"
-spawn --cloud --provider claude --model opus --effort low --mode plan refused-one
-check "--mode, which a cloud does not take, is refused" eval '[ "$status" -eq 2 ] && [ -z "$(ls "$workers")" ]'
+rm -f "$FAKE/gh.log"
+for bad_mode in bypassPermissions manual unknown ""; do
+  spawn --cloud --provider claude --model opus --effort low --mode "$bad_mode" refused-one
+  check "Claude cloud refuses --mode '$bad_mode'" eval '[ "$status" -eq 2 ] && [ ! -e "$FAKE/herdr.log" ] && [ ! -e "$FAKE/claude.args" ] && [ ! -e "$FAKE/gh.log" ] && [ -z "$(ls "$workers")" ]'
+done
+for other_provider in codex agy; do
+  spawn --cloud --provider "$other_provider" --model default --effort low --mode auto refused-one
+  check "$other_provider cloud refuses --mode" eval '[ "$status" -eq 2 ] && contains "Omit --mode." && [ ! -e "$FAKE/herdr.log" ] && [ ! -e "$FAKE/gh.log" ] && [ -z "$(ls "$workers")" ]'
+done
+for any_provider in claude codex agy; do
+  speed_model=default
+  [ "$any_provider" != claude ] || speed_model=opus
+  spawn --cloud --provider "$any_provider" --model "$speed_model" --effort low --speed fast refused-one
+  check "$any_provider cloud refuses --speed" eval '[ "$status" -eq 2 ] && contains "Omit --speed." && [ ! -e "$FAKE/herdr.log" ] && [ ! -e "$FAKE/gh.log" ] && [ -z "$(ls "$workers")" ]'
+done
 spawn --model opus --effort low --branch topic refused-one
 check "and --branch without --cloud" eval '[ "$status" -eq 2 ] && contains "go with --cloud" && [ -z "$(ls "$workers")" ]'
 
@@ -348,14 +361,22 @@ check "and --branch without --cloud" eval '[ "$status" -eq 2 ] && contains "go w
 spawn --cloud --provider claude --model opus --effort high --base origin/main cloud-claude
 check "a Claude cloud worker starts from what is pushed when --base names origin's branch" [ "$status" -eq 0 ]
 check "with no worktree" eval '[ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] && [ "$(ls "$work/example-checkouts")" = example-app ]'
-check "a new session from the brief, on that base, with its model and effort" eval '
-  [ "$(tail -n 8 "$FAKE/claude.args" | tr "\n" " ")" = "<--model> <opus> <--effort> <high> <--ref> <main> <-n> <cloud-claude> " ] &&
+check "a new session from the brief, on that base, with its model, default auto mode and effort" eval '
+  [ "$(tail -n 10 "$FAKE/claude.args" | tr "\n" " ")" = "<--model> <opus> <--permission-mode> <auto> <--effort> <high> <--ref> <main> <-n> <cloud-claude> " ] &&
   grep -qxF -- "--Tidy the example module." "$FAKE/claude.args" && grep -qF "open a pull request against main" "$FAKE/claude.args"'
 check "its tab attached to that session" [ "$(tr '\n' ' ' < "$FAKE/agent.$(pane_of cloud-claude)")" = "claude idle --cloud session_01Example " ]
 check "and its record says where it runs, with nothing that would be looked for on this machine" eval '
   [ "$(field cloud-claude "[.mode, .provider, .repo, .branch, .base, .cloudEnv, .cloudSessionId, .cloudUrl, .worktree, has(\"dir\"), has(\"claudeLaunchId\")] | map(tostring) | join(\" \")")" = \
     "cloud claude example-org/example-app anderton/cloud-claude main universal-default session_01Example https://claude.ai/code/session_01Example false false false" ]'
 check "leaving neither its brief nor its launcher behind" eval '! ls "$workers" | grep -qv "[.]json$"'
+for cloud_mode in auto acceptEdits default plan; do
+  worker_name="cloud-mode-$(printf '%s' "$cloud_mode" | tr '[:upper:]' '[:lower:]')"
+  spawn --cloud --provider claude --model opus --effort low --base origin/main --mode "$cloud_mode" "$worker_name"
+  check "a Claude cloud worker with --mode $cloud_mode passes --permission-mode $cloud_mode" eval '[ "$status" -eq 0 ] &&
+    [ "$(tail -n 10 "$FAKE/claude.args" | tr "\n" " ")" = "<--model> <opus> <--permission-mode> <$cloud_mode> <--effort> <low> <--ref> <main> <-n> <$worker_name> " ]'
+  run "$scripts/retire.sh" "$worker_name"
+  check "and retires cleanly ($worker_name)" eval '[ "$status" -eq 0 ] && [ ! -e "$workers/$worker_name.json" ]'
+done
 touch "$FAKE/start-fails"
 spawn --cloud --provider claude --model opus --effort high --base origin/main --env ccpool_example --branch topic/two cloud-pool
 check "a tab that does not attach leaves the worker running, with how to attach it" eval '[ "$status" -eq 0 ] && contains "claude --cloud session_01Example" &&

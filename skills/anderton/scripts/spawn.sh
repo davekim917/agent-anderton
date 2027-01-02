@@ -31,7 +31,10 @@ while [ $# -gt 0 ]; do
           model=$2
           ;;
         --effort) effort=$2 ;;
-        --mode) mode=$2 ;;
+        --mode)
+          [ -n "$2" ] || { echo "$usage" >&2; exit 2; }
+          mode=$2
+          ;;
         --speed)
           case $2 in
             standard | fast | ultrafast) speed=$2 ;;
@@ -75,8 +78,8 @@ if [ -z "$cloud" ] && [ -n "$cloud_env$branch$codex_account$repo_dir" ]; then
   echo "spawn.sh: --env, --branch, --codex-account and --repo-dir go with --cloud." >&2
   exit 2
 fi
-if [ -n "$cloud" ] && [ -n "$mode$speed" ]; then
-  echo "spawn.sh: a cloud worker runs under its provider's cloud settings. Omit --mode and --speed." >&2
+if [ -n "$cloud" ] && [ -n "$speed" ]; then
+  echo "spawn.sh: a cloud worker runs under its provider's cloud settings. Omit --speed." >&2
   exit 2
 fi
 root=$(invoking_root)
@@ -136,7 +139,21 @@ case $provider in
   *) echo "$usage" >&2; exit 2 ;;
 esac
 target_dir=""
+cloud_mode=""
 if [ -n "$cloud" ]; then
+  if [ "$provider" = claude ]; then
+    cloud_mode=${mode:-auto}
+    case $cloud_mode in
+      auto | acceptEdits | default | plan) ;;
+      *)
+        echo "spawn.sh: Claude cloud workers support --mode auto, acceptEdits, default or plan (not '$cloud_mode')." >&2
+        exit 2
+        ;;
+    esac
+  elif [ -n "$mode" ]; then
+    echo "spawn.sh: $provider cloud workers run under their provider's cloud settings. Omit --mode." >&2
+    exit 2
+  fi
   if [ "$provider" != codex ] && [ -n "$codex_account" ]; then
     echo "spawn.sh: --codex-account goes with --provider codex." >&2
     exit 2
@@ -550,7 +567,7 @@ if [ -n "$cloud" ]; then
   if [ -n "$model_flag" ]; then set -- "$@" --model "$model_flag"; fi
   case $provider in
     claude)
-      set -- "$@" --effort "$effort" --ref "$base" -n "$name"
+      set -- "$@" --permission-mode "$cloud_mode" --effort "$effort" --ref "$base" -n "$name"
       [ "$cloud_env" = universal-default ] || set -- "$@" --environment "$cloud_env"
       ;;
     codex)
