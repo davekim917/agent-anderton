@@ -235,6 +235,9 @@ done <<'BAD'
 {"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": ["work"]}}
 {"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": {"example-org": true}}}
 {"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": {"example-org": null}}}
+{"schemaVersion": 1, "deny": [], "defaults": {"claude": "universal-default", "codexAccountByOwner": {"Example-Org": "secondary", "example-org": "primary"}}}
+{"schemaVersion": 1, "deny": [], "defaults": {"claude": "universal-default", "agyByOwner": {"Example-Org": "example-project", "example-org": "another-project"}}}
+{"schemaVersion": 1, "deny": [], "repos": {"Example-Org/example-app": {"agy": "example-project"}, "example-org/Example-App": {"codexAccount": "primary"}}}
 BAD
 ln -sf "$work/gone.json" "$envs"
 try

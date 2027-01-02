@@ -508,7 +508,8 @@ machine. Without `--cloud` nothing changes: workers run here. It needs herdr, th
   4. the account whose home `CODEX_HOME` names;
   5. `primary`.
 
-  Repositories and owners match in any case, by the name GitHub has now, then by `origin`'s. An account that
+  Repositories and owners match in any case, by the name GitHub has now, then by `origin`'s, so a file in which two keys of
+  `repos`, `agyByOwner` or `codexAccountByOwner` differ only in case is refused. An account that
   `codexAccounts` lacks, or whose `codexHome` is not a directory, is refused, never passed over for the next. Only
   `primary` needs no entry, unless `--codex-account` names it; without one, the tab gets no `CODEX_HOME` from the spawn.
 - **`--base`** is a branch `origin` has (default: its default branch). One that was never pushed, or whose local branch has

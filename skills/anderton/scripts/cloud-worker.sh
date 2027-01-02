@@ -39,14 +39,16 @@ with open(sys.argv[1], encoding="utf-8") as f:
   jq -cse '
     def text: type == "string" and test("\\A[^-\\s\\p{Cc}]([^\\p{Cc}]*[^\\s\\p{Cc}])?\\z");
     def map_of(f): type == "object" and all(.[]; f);
+    # Looked up in any case, so two keys that differ only in case would leave one of them unread.
+    def any_case(f): map_of(f) and (keys | map(ascii_downcase) | length == (unique | length));
     def optional(k; f): (has(k) | not) or (.[k] | f);
     if length == 1 and (.[0] | type == "object" and .schemaVersion == 1
       and (.deny | type == "array" and all(.[]; text and (contains("\\") | not)))
       and optional("defaults"; type == "object" and optional("claude"; text) and optional("codex"; text)
-        and optional("agy"; text) and optional("agyByOwner"; map_of(text))
-        and optional("codexAccountByOwner"; map_of(text)))
+        and optional("agy"; text) and optional("agyByOwner"; any_case(text))
+        and optional("codexAccountByOwner"; any_case(text)))
       and optional("codexAccounts"; map_of(type == "object" and (.codexHome | text and startswith("/"))))
-      and optional("repos"; map_of(type == "object" and optional("claude"; text) and optional("agy"; text)
+      and optional("repos"; any_case(type == "object" and optional("claude"; text) and optional("agy"; text)
         and optional("codexAccount"; text) and optional("codex"; text or map_of(text)))))
     then .[0] else error("bad shape") end' "$envs_file" 2>/dev/null
 }
