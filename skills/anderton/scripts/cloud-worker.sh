@@ -39,14 +39,17 @@ with open(sys.argv[1], encoding="utf-8") as f:
   jq -cse '
     def text: type == "string" and test("\\A[^-\\s\\p{Cc}]([^\\p{Cc}]*[^\\s\\p{Cc}])?\\z");
     def map_of(f): type == "object" and all(.[]; f);
+    # Looked up in any case, so two keys that differ only in case would leave one of them unread.
+    def any_case(f): map_of(f) and (keys | map(ascii_downcase) | length == (unique | length));
     def optional(k; f): (has(k) | not) or (.[k] | f);
     if length == 1 and (.[0] | type == "object" and .schemaVersion == 1
       and (.deny | type == "array" and all(.[]; text and (contains("\\") | not)))
       and optional("defaults"; type == "object" and optional("claude"; text) and optional("codex"; text)
-        and optional("agy"; text) and optional("agyByOwner"; map_of(text)))
+        and optional("agy"; text) and optional("agyByOwner"; any_case(text))
+        and optional("codexAccountByOwner"; any_case(text)))
       and optional("codexAccounts"; map_of(type == "object" and (.codexHome | text and startswith("/"))))
-      and optional("repos"; map_of(type == "object" and optional("claude"; text) and optional("agy"; text)
-        and optional("codex"; text or map_of(text)))))
+      and optional("repos"; any_case(type == "object" and optional("claude"; text) and optional("agy"; text)
+        and optional("codexAccount"; text) and optional("codex"; text or map_of(text)))))
     then .[0] else error("bad shape") end' "$envs_file" 2>/dev/null
 }
 
@@ -64,10 +67,19 @@ $(printf '%s' "$config" | jq -r '.deny[] | ascii_downcase')
 EOF
 }
 
-# Sets account and account_home for a Codex worker: the account asked for, else the one whose home this session runs on,
-# else primary, which needs no entry.
+# Sets account and account_home for a Codex worker: the account asked for, else the repository's own, else its owner's,
+# else the one whose home this session runs on, else primary, which needs no entry unless it was asked for. A repository
+# renamed since it was cloned is looked up by its present name first.
 codex_account() {
-  local n p active="" named=$account
+  local n p active="" asked=$account
+  if [ -z "$account" ]; then
+    account=$(printf '%s' "$config" | jq -r --arg repo "$repo" --arg origin "$origin" '
+      def ci($want): to_entries | map(select((.key | ascii_downcase) == ($want | ascii_downcase)) | .value) | .[0];
+      def owner: split("/")[0];
+      (.repos // {}) as $repos | (.defaults.codexAccountByOwner // {}) as $owners
+      | ($repos | ci($repo)).codexAccount // ($repos | ci($origin)).codexAccount
+        // ($owners | ci($repo | owner)) // ($owners | ci($origin | owner)) // ""')
+  fi
   if [ -z "$account" ] && [ -n "${CODEX_HOME:-}" ] && active=$(cd "$CODEX_HOME" 2>/dev/null && pwd -P); then
     while IFS=$'\t' read -r n p; do
       if [ -n "$p" ] && [ "$(cd "$p" 2>/dev/null && pwd -P)" = "$active" ]; then account=$n; break; fi
@@ -79,7 +91,7 @@ EOF
   account_home=$(printf '%s' "$config" | jq -r --arg a "$account" '(.codexAccounts // {})[$a].codexHome // empty')
   if [ -n "$account_home" ]; then
     [ -d "$account_home" ] || refuse "the codexHome of Codex account '$account' in $envs_file is not a directory."
-  elif [ -n "$named" ]; then
+  elif [ -n "$asked" ] || [ "$account" != primary ]; then
     refuse "$envs_file names no Codex account '$account' under codexAccounts."
   fi
 }
