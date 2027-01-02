@@ -501,8 +501,10 @@ machine. Without `--cloud` nothing changes: workers run here. It needs herdr, th
 - **`--codex-account`** names an entry of `codexAccounts`. Without it, the account whose home `CODEX_HOME` names is used, else `primary`.
 - **`--base`** is a branch `origin` has (default: its default branch). One that was never pushed, or whose local branch has
   commits `origin` lacks, is refused. `--branch` names the worker's branch (default `anderton/<name>`).
-- **Model and effort.** `--mode` and `--speed` are refused. Codex Cloud has no effort option here, so `--effort` does not
-  apply to it, and the spawn says so.
+- **Model and effort.** Claude Cloud workers default to `--permission-mode auto` and accept `--mode auto`,
+  `acceptEdits`, `default` or `plan` (`--mode bypassPermissions` and unknown modes are refused). `--mode` is still
+  refused for Codex and agy cloud workers, and `--speed` is refused for all cloud workers. Codex Cloud has no effort
+  option here, so `--effort` does not apply to it, and the spawn says so.
 
 A cloud worker reports in comments on its pull request that start with `RESULT:`, `QUESTION:` or `BLOCKED:`. The watch reads
 them with one GitHub request per repository every `ANDERTON_CLOUD_EVERY` seconds (60), and wakes the Anderton once for
