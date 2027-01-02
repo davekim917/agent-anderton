@@ -227,6 +227,14 @@ done <<'BAD'
 {"schemaVersion": 1, "deny": [], "note": -Infinity}
 {"schemaVersion": 1, "deny": []} {"schemaVersion": 1, "deny": ["other-org/*"]}
 {"schemaVersion": 1, "deny": [], "repos": {"example-org/example-app": "env-example"}}
+{"schemaVersion": 1, "deny": [], "repos": {"example-org/example-app": {"codexAccount": 1}}}
+{"schemaVersion": 1, "deny": [], "repos": {"example-org/example-app": {"codexAccount": null}}}
+{"schemaVersion": 1, "deny": [], "repos": {"example-org/example-app": {"codexAccount": ""}}}
+{"schemaVersion": 1, "deny": [], "repos": {"example-org/example-app": {"codexAccount": {"primary": "work"}}}}
+{"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": "work"}}
+{"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": ["work"]}}
+{"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": {"example-org": true}}}
+{"schemaVersion": 1, "deny": [], "defaults": {"codexAccountByOwner": {"example-org": null}}}
 BAD
 ln -sf "$work/gone.json" "$envs"
 try
@@ -256,6 +264,69 @@ refused "a repository mapped only for another Codex account is refused" "no Code
 config
 try codex default --codex-account third
 refused "and so is an account the config does not name" "no Codex account 'third'"
+
+# The Codex account: --codex-account, then the repository's, its owner's, the one CODEX_HOME names, then primary.
+mkdir -p "$work/codex-personal"
+accounts() { # accounts [jq filter]: the usual config with a third account and no environments, changed by the filter
+  config '.repos = {} | .codexAccounts.personal = {codexHome: "'"$work"'/codex-personal"} | '"${1:-.}"
+}
+planned() { # planned <description> <account> <home> [--codex-account]: what the plan settles on
+  local want="$2 $3"
+  run "$scripts/cloud-worker.sh" plan "$repo" codex "" "${4:-}" origin/main
+  check "$1" eval '[ "$status" -eq 0 ] && [ "$(printf "%s" "$out" | jq -r "[.account, .codexHome] | join(\" \")")" = "$want" ]'
+}
+owner='.defaults.codexAccountByOwner = {"other-owner": "secondary", "EXAMPLE-Org": "personal"}'
+own='.repos["EXAMPLE-Org/Example-App"] = {codexAccount: "secondary"}'
+accounts
+planned "with no default account and no CODEX_HOME, primary is used" primary "$work/codex-one"
+CODEX_HOME="$work/codex-two" planned "and with CODEX_HOME, its account" secondary "$work/codex-two"
+CODEX_HOME="$work/none" planned "but primary when CODEX_HOME is no account's" primary "$work/codex-one"
+accounts '.defaults.codexAccountByOwner = {"other-owner": "personal"} | .repos["example-org/other-app"] = {codexAccount: "personal"}'
+CODEX_HOME="$work/codex-two" planned "another owner's or repository's default account changes nothing" secondary "$work/codex-two"
+accounts "$owner"
+planned "the owner's default account is used, in any case" personal "$work/codex-personal"
+CODEX_HOME="$work/codex-two" planned "even when CODEX_HOME names another" personal "$work/codex-personal"
+accounts "$owner | $own"
+CODEX_HOME="$work/codex-personal" planned "the repository's own comes before its owner's, in any case" secondary "$work/codex-two"
+CODEX_HOME="$work/codex-two" planned "and --codex-account before both" primary "$work/codex-one" primary
+accounts "$owner"' | .repos["example-org/example-app"] = {agy: "another-project"}'
+planned "a repository's entry without an account leaves it to the owner's" personal "$work/codex-personal"
+accounts "$own"' | .repos["EXAMPLE-Org/Example-App"].codex = {primary: "env-example1", secondary: "env-example2"}'
+planned "the repository's account also decides its environment" secondary "$work/codex-two"
+check "which the plan names" [ "$(printf '%s' "$out" | jq -r .env)" = env-example2 ]
+# Renamed or moved on GitHub since it was cloned: its present name first, then origin's.
+echo New-Owner/New-Name > "$FAKE/renamed"
+accounts "$owner"
+planned "a moved repository falls back to the owner origin names" personal "$work/codex-personal"
+accounts "$owner"' | .defaults.codexAccountByOwner["new-owner"] = "secondary"'
+planned "after its present owner" secondary "$work/codex-two"
+accounts "$own"' | .defaults.codexAccountByOwner = {"new-owner": "personal"}'
+planned "and to the repository origin names, before any owner" secondary "$work/codex-two"
+accounts "$own"' | .repos["new-owner/new-name"] = {codexAccount: "personal"}'
+planned "after its present name" personal "$work/codex-personal"
+rm "$FAKE/renamed"
+# A default account the config lacks is refused, not passed over for the next.
+accounts '.defaults.codexAccountByOwner = {"example-org": "missing"}'
+CODEX_HOME="$work/codex-two" try codex default
+refused "an owner's default account the config does not name is refused" "$envs names no Codex account 'missing'"
+accounts "$owner"' | .repos["example-org/example-app"] = {codexAccount: "missing"}'
+CODEX_HOME="$work/codex-two" try codex default
+refused "and so is a repository's" "$envs names no Codex account 'missing'"
+planned "unless --codex-account names another" secondary "$work/codex-two" secondary
+accounts "$owner"' | .codexAccounts.personal.codexHome = "'"$work"'/gone"'
+try codex default
+refused "a default account whose home is gone is refused" "the codexHome of Codex account 'personal' in $envs is not a directory"
+for from in '.defaults.codexAccountByOwner = {"example-org": "primary"}' '.repos["example-org/example-app"] = {codexAccount: "primary"}'; do
+  accounts "$from | del(.codexAccounts.primary)"
+  CODEX_HOME="$work/codex-two" planned "primary needs no entry as a default account: $from" primary ""
+  accounts "$from | del(.codexAccounts)"
+  planned "nor any codexAccounts" primary ""
+done
+accounts 'del(.codexAccounts.primary)'
+planned "nor when nothing names it" primary ""
+try codex default --codex-account primary
+refused "but --codex-account primary does" "no Codex account 'primary'"
+config
 
 git -C "$repo" branch -q only-here
 try claude opus --base only-here
@@ -325,6 +396,13 @@ done
 CODEX_HOME="$work/codex-two" spawn --cloud --provider codex --model default --effort high --base origin/main cloud-active
 check "and without it, the account this session runs on is used" [ "$(field cloud-active .cloudAccount)" = secondary ]
 run "$scripts/retire.sh" cloud-active
+config '.defaults.codexAccountByOwner = {"example-org": "secondary"}'
+CODEX_HOME="$work/codex-one" spawn --cloud --provider codex --model default --effort high --base origin/main cloud-owner
+check "the owner's default account gives the tab its home, whatever CODEX_HOME is" eval '[ "$status" -eq 0 ] &&
+  [ "$(field cloud-owner .cloudAccount)" = secondary ] &&
+  grep -q "^tab create .*--label cloud-owner .*--env CODEX_HOME=$work/codex-two" "$FAKE/herdr.log"'
+run "$scripts/retire.sh" cloud-owner
+config
 
 # agy: the project comes from the repository's owner.
 spawn --cloud --provider agy --model default --effort low --base origin/main cloud-agy

@@ -473,14 +473,17 @@ machine. Without `--cloud` nothing changes: workers run here. It needs herdr, th
   "deny": ["example-org/private-app", "*denied-client*", "denied-client/*"],
   "defaults": {
     "claude": "universal-default",
-    "agyByOwner": { "example-org": "example-project" }
+    "agyByOwner": { "example-org": "example-project" },
+    "codexAccountByOwner": { "example-user": "personal" }
   },
   "codexAccounts": {
     "primary": { "codexHome": "/path/to/.codex" },
-    "secondary": { "codexHome": "/path/to/.codex-secondary" }
+    "secondary": { "codexHome": "/path/to/.codex-secondary" },
+    "personal": { "codexHome": "/path/to/.codex-personal" }
   },
   "repos": {
-    "example-org/example-app": { "codex": { "secondary": "example-env-id" }, "agy": "another-project" }
+    "example-org/example-app": { "codex": { "secondary": "example-env-id" }, "agy": "another-project" },
+    "example-org/example-site": { "codexAccount": "secondary" }
   }
 }
 ```
@@ -498,7 +501,16 @@ machine. Without `--cloud` nothing changes: workers run here. It needs herdr, th
   - Claude takes `universal-default` (the one `/remote-env` sets) or a self-hosted `ccpool_...` id.
   - Codex takes no `asenvcfg_...` id, which its web settings show: in the file it counts as no entry, and `--env` refuses it.
   - agy opens this machine's default remote project when it does not know the one named. The spawn warns when agy shows another.
-- **`--codex-account`** names an entry of `codexAccounts`. Without it, the account whose home `CODEX_HOME` names is used, else `primary`.
+- **The Codex account** is an entry of `codexAccounts`, the first of these that is set:
+  1. `--codex-account`;
+  2. `codexAccount` in the repository's entry (`repos.<owner/repo>.codexAccount`);
+  3. the repository owner's in `defaults.codexAccountByOwner`;
+  4. the account whose home `CODEX_HOME` names;
+  5. `primary`.
+
+  Repositories and owners match in any case, by the name GitHub has now, then by `origin`'s. An account that
+  `codexAccounts` lacks, or whose `codexHome` is not a directory, is refused, never passed over for the next. Only
+  `primary` needs no entry, unless `--codex-account` names it; without one, the tab gets no `CODEX_HOME` from the spawn.
 - **`--base`** is a branch `origin` has (default: its default branch). One that was never pushed, or whose local branch has
   commits `origin` lacks, is refused. `--branch` names the worker's branch (default `anderton/<name>`).
 - **Model and effort.** `--mode` and `--speed` are refused. Codex Cloud has no effort option here, so `--effort` does not
